@@ -21,20 +21,20 @@
   },
   "dependencies": {
     "@jinn-network/indexer": "portal:../indexer",
-    "drizzle-orm": "0.45.2",
-    "pg": "^8.23.0"
+    "drizzle-orm": "0.45.3",
+    "pg": "^8.23.1"
   },
   "resolutions": {
     "@jinn-network/task-execution-protocol": "portal:../task-execution/protocol",
     "@jinn-network/trust-core": "portal:../trust/core"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.5.6",
-    "@types/node": "^25.9.5",
+    "@electric-sql/pglite": "^0.5.16",
+    "@types/node": "^22.0.0",
     "@types/pg": "^8.23.1",
     "esbuild": "^0.28.2",
-    "tsx": "^4.23.12",
+    "tsx": "^4.23.15",
     "typescript": "^5.4.0",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   }
 }

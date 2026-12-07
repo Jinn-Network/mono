@@ -1,10 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { QUALIFIED_HARNESS_LOGIN_ARTIFACTS } from "@colophon-claims/core";
 import { describe, expect, test } from "vitest";
 import { BUILD_METADATA_KIND, DEFAULT_QUALIFIED_TARGETS, type ColophonBuildMetadata } from "./build-metadata.js";
-import { browserCommand, localPublishAnswer, runColophonCli, writeQuickstartCompanions } from "./main.js";
+import { browserCommand, localPublishAnswer, runColophonCli, USAGE, writeQuickstartCompanions } from "./main.js";
 
 const TEST_BUILD: ColophonBuildMetadata = {
   kind: BUILD_METADATA_KIND,
@@ -71,6 +72,14 @@ describe("Colophon install surface", () => {
     expect(methodHelp.stdout).toContain("--host");
     expect(methodHelp.stdout).not.toContain("colophon demo");
 
+    // The verbs the claimant path adds reach core's verb help the same way (issue #4943).
+    const initHelp = await runColophonCli(["init", "--help"], context);
+    expect(initHelp).toMatchObject({ exitCode: 0, stdout: "  init             --workspace <dir> --principal <id>\n" });
+    const draftCreateHelp = await runColophonCli(["draft", "create", "--help"], context);
+    expect(draftCreateHelp.exitCode).toBe(0);
+    expect(draftCreateHelp.stdout).toContain("draft create     --workspace <dir> --principal <id> --name <name>");
+    expect(draftCreateHelp.stdout).not.toContain("colophon demo");
+
     const helpMethod = await runColophonCli(["help", "method"], context);
     expect(helpMethod.exitCode).toBe(0);
     expect(helpMethod.stdout).toContain("terminal-bench-2.1");
@@ -86,6 +95,11 @@ describe("Colophon install surface", () => {
     const answer = await runColophonCli(["--help"], context);
     expect(answer.exitCode).toBe(0);
     expect(answer.stdout).toContain("colophon demo");
+    expect(answer.stdout).toContain("Published claimant verbs, in the order a brought run needs:");
+    expect(answer.stdout).toContain(
+      "init, draft create, method, arm add, quote, lock, [anchor], run import, collect, report, publish",
+    );
+    expect(answer.stdout).toContain("service's machinery");
     expect(answer.stdout).not.toContain("terminal-bench-2.1");
   });
 
@@ -153,11 +167,21 @@ describe("Colophon install surface", () => {
       TEST_BUILD,
     );
     expect(receipt.bundleIdentity).toBe(`sha256:${"a".repeat(64)}`);
-    expect(receipt.bundleFormat).toBe("benchmark-product-public-bundle/2");
+    expect(receipt.bundleFormat).toBe("benchmark-product-public-bundle/10");
     expect(receipt.sourceCommit).toBe("b".repeat(40));
     const bytes = readFileSync(join(root, "quickstart-receipt.json"), "utf8");
     expect(bytes).not.toContain("must-not-appear");
     expect(readFileSync(join(root, "NEXT-STEPS.md"), "utf8")).toContain("colophon open");
+  });
+
+  // Issue #4957: `open` acted as a fixed principal and took no way to name another. Only the
+  // refusal is run here: a valid `open` starts the packaged app and waits to be interrupted.
+  test("open takes --principal, and its help says so", async () => {
+    const answer = await runColophonCli(["open", "--principal"], context);
+    expect(answer.exitCode).toBe(2);
+    expect(answer.stderr).toContain("--principal requires a value");
+    expect(answer.stderr).not.toContain("unknown option");
+    expect(USAGE).toContain("colophon open [--workspace <dir>] [--principal <id>] [--port <n>] [--no-browser]");
   });
 
   test("rejects an unqualified OS and architecture before creating the output root", async () => {
@@ -174,6 +198,115 @@ describe("Colophon install surface", () => {
     expect(answer.stderr).toContain("Supported targets: darwin/arm64, linux/x64");
     expect(answer.stderr).toContain("nothing was created");
     expect(existsSync(output)).toBe(false);
+  });
+
+  // Issue #4950: on a platform the package does not qualify, `quote` surfaced a loader error from a
+  // native helper while `demo` named the platform and the supported targets. The workspace named
+  // here does not exist: a refusal on the platform has to come before anything reads or makes it.
+  describe("quote on a platform the package does not qualify", () => {
+    const unqualified = { platform: "linux", architecture: "arm64" } as const;
+    const argv = ["quote", "--workspace", "ws", "--principal", "me", "--draft", "draft-1"];
+
+    function onTarget(runtimeTarget: { readonly platform: NodeJS.Platform; readonly architecture: string }) {
+      const cwd = mkdtempSync(join(tmpdir(), "colophon-unqualified-quote-"));
+      return { cwd, context: { ...context, cwd, buildMetadata: TEST_BUILD, runtimeTarget } };
+    }
+
+    test("refuses in the words demo uses, and creates nothing", async () => {
+      const { cwd, context: target } = onTarget(unqualified);
+      const answer = await runColophonCli(argv, target);
+      expect(answer.exitCode).toBe(1);
+      expect(answer.stdout).toBe("");
+      expect(answer.stderr).toContain("not qualified for linux/arm64");
+      expect(answer.stderr).toContain("Supported targets: darwin/arm64, linux/x64");
+      expect(answer.stderr).toContain("nothing was created");
+      expect(readdirSync(cwd)).toEqual([]);
+    });
+
+    test("refuses with a typed error under --json", async () => {
+      const { context: target } = onTarget(unqualified);
+      const answer = await runColophonCli([...argv, "--json"], target);
+      expect(answer.exitCode).toBe(1);
+      const body = JSON.parse(answer.stdout) as { ok: boolean; error: { code: string; detail: string } };
+      expect(body.ok).toBe(false);
+      expect(body.error.detail).toContain("not qualified for linux/arm64");
+      expect(body.error.detail).toContain("Supported targets: darwin/arm64, linux/x64");
+    });
+
+    // Issue #5046: the refusal keyed on argv[0], so any flag before the verb skipped it and sent
+    // `quote` to the native helper. Core accepts flags and the verb in either order.
+    test("refuses the same way when a flag comes before the verb", async () => {
+      const rest = ["--workspace", "ws", "--principal", "me", "--draft", "draft-1"];
+      const flagFirst = [
+        ["--json", "quote", ...rest],
+        ["--workspace", "ws", "quote", "--principal", "me", "--draft", "draft-1"],
+        ["--principal=me", "quote", "--workspace", "ws", "--draft", "draft-1"],
+      ];
+      for (const flagged of flagFirst) {
+        const { cwd, context: target } = onTarget(unqualified);
+        const answer = await runColophonCli(flagged, target);
+        const shown = flagged.join(" ");
+        expect(answer.exitCode, shown).toBe(1);
+        expect(`${answer.stdout}${answer.stderr}`, shown).toContain("not qualified for linux/arm64");
+        expect(`${answer.stdout}${answer.stderr}`, shown).toContain("Supported targets: darwin/arm64, linux/x64");
+        expect(readdirSync(cwd), shown).toEqual([]);
+      }
+    });
+
+    // Issue #5198: the help exemption read `--help` differently from core's parseArgs.
+    test("refuses when --help comes only after --, where core reads it as a word and runs quote", async () => {
+      const { cwd, context: target } = onTarget(unqualified);
+      const answer = await runColophonCli([...argv, "--", "--help"], target);
+      expect(answer.exitCode).toBe(1);
+      expect(`${answer.stdout}${answer.stderr}`).toContain("not qualified for linux/arm64");
+      expect(readdirSync(cwd)).toEqual([]);
+    });
+
+    test("prints help for --help=<value>, as core does, instead of refusing", async () => {
+      const { context: target } = onTarget(unqualified);
+      const answer = await runColophonCli(["quote", "--help=1"], target);
+      expect(answer.exitCode).toBe(0);
+      expect(answer.stdout).toContain("quote");
+      expect(answer.stderr).toBe("");
+    });
+
+    test("a flag before the verb still reaches core on a qualified platform, and help stays readable", async () => {
+      const { context: qualified } = onTarget({ platform: "linux", architecture: "x64" });
+      const quoted = await runColophonCli(["--json", ...argv], qualified);
+      expect(quoted.exitCode).not.toBe(0);
+      expect(quoted.stdout).toContain("draft draft-1 does not exist");
+      expect(`${quoted.stdout}${quoted.stderr}`).not.toContain("not qualified");
+
+      const { context: target } = onTarget(unqualified);
+      const helped = await runColophonCli(["--json", "quote", "--help"], target);
+      expect(helped.exitCode).toBe(0);
+      expect(helped.stdout).toContain("quote");
+    });
+
+    test("still prints its help, which names no platform and runs nothing", async () => {
+      const { context: target } = onTarget(unqualified);
+      for (const helpArgv of [["quote", "--help"], ["help", "quote"]]) {
+        const answer = await runColophonCli(helpArgv, target);
+        expect(answer.exitCode, helpArgv.join(" ")).toBe(0);
+        expect(answer.stdout, helpArgv.join(" ")).toContain("quote");
+        expect(answer.stderr, helpArgv.join(" ")).toBe("");
+      }
+    });
+
+    test("does not refuse a qualified platform, and leaves the other verbs alone", async () => {
+      const { context: qualified } = onTarget({ platform: "linux", architecture: "x64" });
+      const quoted = await runColophonCli(argv, qualified);
+      // It reaches core, which refuses because the workspace named does not exist.
+      expect(quoted.exitCode).not.toBe(0);
+      expect(quoted.stderr).toContain("draft draft-1 does not exist");
+      expect(quoted.stderr).not.toContain("not qualified");
+
+      // Verbs that never run the native helper are not gated: init works wherever the CLI starts.
+      const { cwd, context: target } = onTarget(unqualified);
+      const initialized = await runColophonCli(["init", "--workspace", "ws", "--principal", "me"], target);
+      expect(initialized.exitCode, initialized.stderr).toBe(0);
+      expect(existsSync(join(cwd, "ws"))).toBe(true);
+    });
   });
 
   // `publication serve` is the one verb the wrapper cannot serve by forwarding flags alone: it
@@ -217,6 +350,35 @@ describe("Colophon install surface", () => {
   });
 });
 
+const SELF_SERVE_SPEC = "spec/2026-08-13-colophon-self-serve.md";
+const SELF_SERVE_SPEC_PATH = fileURLToPath(new URL(`../../../../${SELF_SERVE_SPEC}`, import.meta.url));
+
+function extractSpecTextBlock(specMarkdown: string, marker: string): string {
+  const markerIndex = specMarkdown.indexOf(marker);
+  if (markerIndex < 0) {
+    throw new Error(`${SELF_SERVE_SPEC}: marker not found: ${marker}`);
+  }
+  const after = specMarkdown.slice(markerIndex);
+  const open = after.indexOf("```text\n");
+  if (open < 0) {
+    throw new Error(`${SELF_SERVE_SPEC}: \`\`\`text opening fence not found after marker`);
+  }
+  const contentStart = open + "```text\n".length;
+  const close = after.indexOf("\n```", contentStart);
+  if (close < 0) {
+    throw new Error(`${SELF_SERVE_SPEC}: closing fence not found`);
+  }
+  return after.slice(contentStart, close);
+}
+
+/** Normalizes paths and bundle identity to the spec's §5.2 placeholders. */
+function normalizeSection52Sample(text: string): string {
+  return text
+    .replace(/^Bundle: .+$/m, "Bundle: <absolute-path>/bundle")
+    .replace(/^Receipt: .+$/m, "Receipt: <absolute-path>/quickstart-receipt.json")
+    .replace(/^Identity: sha256:[0-9a-f]{64}$/m, "Identity: sha256:<bundle-id>");
+}
+
 describe("local-publish answer", () => {
   const published = {
     bundle: "/tmp/colophon-sample/bundle",
@@ -245,5 +407,17 @@ describe("local-publish answer", () => {
       + "Recomputed: 6 of 6 checks passed\n"
       + "Complete comparison; no comparative winner stated.\n",
     );
+  });
+
+  test("§5.2 local-publish closing lines match the spec fenced sample", () => {
+    const specBlock = extractSpecTextBlock(
+      readFileSync(SELF_SERVE_SPEC_PATH, "utf8"),
+      "The last lines state what happened and what did not:",
+    );
+    const answer = localPublishAnswer(published);
+    expect(
+      normalizeSection52Sample(answer).trimEnd(),
+      `${SELF_SERVE_SPEC} §5.2`,
+    ).toBe(specBlock.trimEnd());
   });
 });

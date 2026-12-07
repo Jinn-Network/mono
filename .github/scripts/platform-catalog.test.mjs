@@ -5,9 +5,11 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  laneReleaseGroupIds,
   loadCatalogPackages,
   loadPublishableCatalogPackages,
   loadPlatformCatalog,
+  requireLaneReleaseGroup,
   requireStackPublishedReleaseGroup,
   stackPublishedReleaseGroupIds,
   validatePlatformCatalog,
@@ -107,6 +109,76 @@ test('a release group can be atomically disabled in catalog data', () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('a canary-only group can leave the platform stack without changing member policy', () => {
+  const catalog = fixtureCatalog();
+  catalog.releaseGroups['platform-v1'].stackPublished = false;
+  const root = fixtureRepo({ catalog });
+  try {
+    const loaded = loadPlatformCatalog(root);
+    assert.equal(loaded.releaseGroups['platform-v1'].stackPublished, false);
+    assert.equal(loaded.releaseGroups['platform-v1'].canary, true);
+    assert.deepEqual(stackPublishedReleaseGroupIds(loaded), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a canary-only group off the platform stack publishes on the canary lane only', () => {
+  const catalog = fixtureCatalog();
+  catalog.releaseGroups['platform-v1'].stackPublished = false;
+  const root = fixtureRepo({ catalog });
+  try {
+    const loaded = loadPlatformCatalog(root);
+    assert.deepEqual(laneReleaseGroupIds(loaded, 'canary'), ['platform-v1']);
+    assert.deepEqual(laneReleaseGroupIds(loaded, 'stable'), []);
+    assert.equal(requireLaneReleaseGroup(loaded, 'platform-v1', 'canary').canary, true);
+    assert.throws(
+      () => requireLaneReleaseGroup(loaded, 'platform-v1', 'stable'),
+      /release group platform-v1 is not verified on the stable lane/u,
+    );
+    assert.equal(
+      loadPublishableCatalogPackages(root, { releaseGroup: 'platform-v1', lane: 'canary' }).length,
+      catalog.releaseGroups['platform-v1'].expectedPackageCount,
+    );
+    assert.throws(
+      () => loadPublishableCatalogPackages(root, { releaseGroup: 'platform-v1', lane: 'stable' }),
+      /release group platform-v1 is not eligible for stable publication/u,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('stable publication stays reserved to stack-published groups', () => {
+  const catalog = fixtureCatalog();
+  const definition = catalog.releaseGroups['platform-v1'];
+  definition.publishPolicies = ['canary-and-stable'];
+  definition.stackPublished = false;
+  definition.stable = true;
+  for (const pkg of catalog.packages.filter(({ releaseGroup }) => releaseGroup === 'platform-v1')) {
+    pkg.publishPolicy = 'canary-and-stable';
+  }
+  const root = fixtureRepo({ catalog });
+  try {
+    const loaded = loadPlatformCatalog(root);
+    assert.deepEqual(laneReleaseGroupIds(loaded, 'canary'), ['platform-v1']);
+    assert.deepEqual(laneReleaseGroupIds(loaded, 'stable'), []);
+    assert.throws(
+      () => loadPublishableCatalogPackages(root, { releaseGroup: 'platform-v1', lane: 'stable' }),
+      /release group platform-v1 is not eligible for stable publication/u,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('laneReleaseGroupIds refuses an unknown lane', () => {
+  assert.throws(
+    () => laneReleaseGroupIds(fixtureCatalog(), 'nightly'),
+    /lane must be canary or stable, got nightly/u,
+  );
 });
 
 test('stable publication eligibility requires every group member to permit stable publication', () => {
@@ -308,6 +380,193 @@ test('applies the closed schema contract to top-level, package, and nested objec
   for (const entry of cases) {
     await t.test(entry.name, () => {
       const catalog = fixtureCatalog();
+      entry.mutate(catalog);
+      const root = fixtureRepo({ catalog });
+      try {
+        assert.throws(() => loadPlatformCatalog(root), entry.pattern);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+const SHA256_A = 'a'.repeat(64);
+const SHA256_B = 'b'.repeat(64);
+
+function specPin(overrides = {}) {
+  return {
+    tag: 'v0.2.0',
+    groups: { 'platform-v1': { manifestSha256: SHA256_A } },
+    signingKey: { keyId: 'jinn-profile-manifest-2026-09', publicKeySha256: SHA256_B },
+    ...overrides,
+  };
+}
+
+// A catalog that pins a release and marks one package with a document surface as vendored.
+function pinnedFixtureCatalog() {
+  const catalog = fixtureCatalog();
+  catalog.specPin = specPin();
+  catalog.packages[0].publicSurface.schemas = ['schemas'];
+  catalog.packages[0].pinned = true;
+  return catalog;
+}
+
+test('the live catalog states that no spec release is pinned yet', () => {
+  const raw = JSON.parse(readFileSync(join(repoRoot, 'architecture/platform-packages.v1.json'), 'utf8'));
+  assert.ok(Object.hasOwn(raw, 'specPin'), 'the unpinned state is written down, not left out');
+  assert.equal(raw.specPin, null);
+  assert.deepEqual(raw.packages.filter((pkg) => 'pinned' in pkg), []);
+  assert.equal(loadPlatformCatalog(repoRoot).specPin, null);
+});
+
+test('a catalog must say whether a spec release is pinned', () => {
+  const catalog = fixtureCatalog();
+  delete catalog.specPin;
+  const root = fixtureRepo({ catalog });
+  try {
+    assert.throws(
+      () => loadPlatformCatalog(root),
+      /schema validation failed at catalog: missing required field specPin/u,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('accepts a spec pin together with the packages it marks as vendored', () => {
+  const root = fixtureRepo({ catalog: pinnedFixtureCatalog() });
+  try {
+    const catalog = loadPlatformCatalog(root);
+    assert.deepEqual(catalog.specPin, specPin());
+    assert.deepEqual(
+      catalog.packages.filter((pkg) => pkg.pinned === true).map(({ name }) => name),
+      ['@jinn-network/fixture-protocol'],
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('self-test: a malformed spec pin block is refused', async (t) => {
+  const cases = [
+    {
+      name: 'unknown field',
+      mutate(catalog) { catalog.specPin.branch = 'main'; },
+      pattern: /schema validation failed at catalog\.specPin: unknown field branch/u,
+    },
+    {
+      name: 'missing signing key',
+      mutate(catalog) { delete catalog.specPin.signingKey; },
+      pattern: /schema validation failed at catalog\.specPin: missing required field signingKey/u,
+    },
+    {
+      name: 'missing key digest',
+      mutate(catalog) { delete catalog.specPin.signingKey.publicKeySha256; },
+      pattern: /schema validation failed at catalog\.specPin\.signingKey: missing required field publicKeySha256/u,
+    },
+    {
+      name: 'no group digest',
+      mutate(catalog) { catalog.specPin.groups = {}; },
+      pattern: /schema validation failed at catalog\.specPin\.groups: expected at least 1 properties/u,
+    },
+    {
+      name: 'a tag that is not a release version',
+      mutate(catalog) { catalog.specPin.tag = 'main'; },
+      pattern: /schema validation failed at catalog\.specPin\.tag: value does not match/u,
+    },
+    {
+      name: 'a tag without the v prefix',
+      mutate(catalog) { catalog.specPin.tag = '0.2.0'; },
+      pattern: /schema validation failed at catalog\.specPin\.tag: value does not match/u,
+    },
+    {
+      name: 'an uppercase manifest digest',
+      mutate(catalog) { catalog.specPin.groups['platform-v1'].manifestSha256 = 'A'.repeat(64); },
+      pattern: /schema validation failed at catalog\.specPin\.groups\.platform-v1\.manifestSha256: value does not match/u,
+    },
+    {
+      name: 'a truncated key digest',
+      mutate(catalog) { catalog.specPin.signingKey.publicKeySha256 = 'b'.repeat(63); },
+      pattern: /schema validation failed at catalog\.specPin\.signingKey\.publicKeySha256: value does not match/u,
+    },
+    {
+      name: 'a key id that is not one path segment',
+      mutate(catalog) { catalog.specPin.signingKey.keyId = '../key'; },
+      pattern: /schema validation failed at catalog\.specPin\.signingKey\.keyId: value does not match/u,
+    },
+    {
+      name: 'a pin that is neither an object nor null',
+      mutate(catalog) { catalog.specPin = 'v0.2.0'; },
+      pattern: /schema validation failed at catalog\.specPin: expected exactly one of 2 schema branches/u,
+    },
+    {
+      name: 'a package marked not pinned',
+      mutate(catalog) { catalog.packages[1].pinned = false; },
+      pattern: /schema validation failed at catalog\.packages\[1\]\.pinned: expected constant true/u,
+    },
+  ];
+  for (const entry of cases) {
+    await t.test(entry.name, () => {
+      const catalog = pinnedFixtureCatalog();
+      entry.mutate(catalog);
+      const root = fixtureRepo({ catalog });
+      try {
+        assert.throws(() => loadPlatformCatalog(root), entry.pattern);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+test('self-test: a spec pin and pinned markers that disagree are refused', async (t) => {
+  // The near miss: the same catalog before any mutation is a valid pinned catalog.
+  const valid = fixtureRepo({ catalog: pinnedFixtureCatalog() });
+  try {
+    assert.doesNotThrow(() => loadPlatformCatalog(valid));
+  } finally {
+    rmSync(valid, { recursive: true, force: true });
+  }
+  const cases = [
+    {
+      name: 'a package marked pinned while no release is pinned',
+      mutate(catalog) { catalog.specPin = null; },
+      pattern: /@jinn-network\/fixture-protocol: marked pinned but the catalog pins no spec release/u,
+    },
+    {
+      name: 'a pinned release group with no pinned package',
+      mutate(catalog) { delete catalog.packages[0].pinned; },
+      pattern: /specPin pins release group platform-v1 but no package in it is marked pinned/u,
+    },
+    {
+      name: 'a pinned package whose release group carries no manifest digest',
+      mutate(catalog) {
+        const experimental = catalog.packages.find(
+          ({ releaseGroup }) => releaseGroup === 'experimental-environment-supply',
+        );
+        experimental.publicSurface.fixtures = ['fixtures'];
+        experimental.pinned = true;
+      },
+      pattern: /@jinn-network\/record-discovery-facts-environments: marked pinned but specPin carries no manifest digest for its release group experimental-environment-supply/u,
+    },
+    {
+      name: 'a pinned package with nothing to vendor',
+      mutate(catalog) {
+        catalog.packages[0].publicSurface.schemas = [];
+        catalog.packages[0].publicSurface.conformance = ['./conformance'];
+      },
+      pattern: /@jinn-network\/fixture-protocol: marked pinned but declares no schemas, profiles, or fixtures to vendor/u,
+    },
+    {
+      name: 'an unknown release group',
+      mutate(catalog) { catalog.specPin.groups['missing-v1'] = { manifestSha256: SHA256_A }; },
+      pattern: /specPin\.groups names unknown release group missing-v1/u,
+    },
+  ];
+  for (const entry of cases) {
+    await t.test(entry.name, () => {
+      const catalog = pinnedFixtureCatalog();
       entry.mutate(catalog);
       const root = fixtureRepo({ catalog });
       try {
@@ -538,9 +797,9 @@ test('release-group policy is catalog-authored and internally consistent', async
       pattern: /platform-v1\.publishPolicies must exactly equal member package policy union/u,
     },
     {
-      name: 'stack publication flag disagrees with policy',
-      mutate(catalog) { catalog.releaseGroups['platform-v1'].stackPublished = false; },
-      pattern: /platform-v1 publication flags must agree with every member publish policy/u,
+      name: 'stack publication requires canary-eligible member policies',
+      mutate(catalog) { catalog.releaseGroups['legacy-product-lines'].stackPublished = true; },
+      pattern: /legacy-product-lines cannot be stack-published unless every member publish policy is canary-eligible/u,
     },
     {
       name: 'canary flag disagrees with policy',
@@ -800,19 +1059,12 @@ test('records authority status per governing document', () => {
       status: 'ratified',
     });
     assert.equal(pkg.stability, 'candidate');
-    const sealed = new Set([
-      '@jinn-network/benchmarking-protocol',
-      '@jinn-network/benchmarking-records',
-      '@jinn-network/benchmarking-testing',
-    ]);
-    if (sealed.has(pkg.name)) {
-      assert.equal(pkg.publishPolicy, 'canary-and-stable');
-      assert.equal(pkg.releaseGroup, 'sealed-platform-v1');
-    } else {
-      assert.equal(pkg.publishPolicy, 'canary-and-stable');
-      assert.equal(pkg.releaseGroup, 'implementations-v1');
-    }
+    assert.equal(pkg.classification, 'product');
+    assert.equal(pkg.tier, 4);
+    assert.equal(pkg.publishPolicy, 'canary-only');
+    assert.equal(pkg.releaseGroup, 'benchmarking-product-v1');
   }
+  assert.equal(benchmarking.length, 11);
   assert.equal(catalog.releaseGroups['sealed-platform-v1'].stable, true);
   assert.equal(catalog.releaseGroups['implementations-v1'].stable, true);
 });
@@ -853,6 +1105,7 @@ test('the canonical repository catalog validates its topology without a second m
     'releaseGroups',
     'tierRules',
     'packages',
+    'specPin',
   ]);
   assert.doesNotThrow(() => validatePlatformCatalog(catalog, { repoRoot }));
 });
@@ -890,6 +1143,43 @@ test('stackPublishedReleaseGroupIds emits callee groups before dependents', () =
   ]);
 });
 
+test('laneReleaseGroupIds orders a canary-only product group after the stack groups it consumes', () => {
+  const catalog = {
+    releaseGroups: {
+      'benchmarking-product-v1': {
+        stackPublished: false,
+        canary: true,
+        stable: false,
+        allowedDependencyReleaseGroups: ['benchmarking-product-v1', 'implementations-v1', 'sealed-platform-v1'],
+      },
+      'implementations-v1': {
+        stackPublished: true,
+        canary: true,
+        stable: true,
+        allowedDependencyReleaseGroups: ['implementations-v1', 'sealed-platform-v1'],
+      },
+      'sealed-platform-v1': {
+        stackPublished: true,
+        canary: true,
+        stable: true,
+        allowedDependencyReleaseGroups: ['sealed-platform-v1'],
+      },
+      'experimental-policy': {
+        stackPublished: false,
+        canary: false,
+        stable: false,
+        allowedDependencyReleaseGroups: ['experimental-policy'],
+      },
+    },
+  };
+  assert.deepEqual(laneReleaseGroupIds(catalog, 'canary'), [
+    'sealed-platform-v1',
+    'implementations-v1',
+    'benchmarking-product-v1',
+  ]);
+  assert.deepEqual(laneReleaseGroupIds(catalog, 'stable'), stackPublishedReleaseGroupIds(catalog));
+});
+
 test('the live catalog publishes sealed-platform-v1 and implementations-v1', () => {
   const catalog = loadPlatformCatalog(repoRoot);
   assert.deepEqual(stackPublishedReleaseGroupIds(catalog), [
@@ -898,8 +1188,8 @@ test('the live catalog publishes sealed-platform-v1 and implementations-v1', () 
   ]);
   const sealed = catalog.releaseGroups['sealed-platform-v1'];
   const implementations = catalog.releaseGroups['implementations-v1'];
-  assert.equal(sealed.expectedPackageCount, 14);
-  assert.equal(implementations.expectedPackageCount, 63);
+  assert.equal(sealed.expectedPackageCount, 11);
+  assert.equal(implementations.expectedPackageCount, 54);
   assert.deepEqual(sealed.publishPolicies, ['canary-and-stable']);
   assert.deepEqual(implementations.publishPolicies, ['canary-and-stable']);
   assert.equal(sealed.stackPublished, true);
@@ -919,9 +1209,6 @@ test('the live catalog publishes sealed-platform-v1 and implementations-v1', () 
     .map(({ name }) => name.replace('@jinn-network/', ''))
     .sort();
   assert.deepEqual(sealedNames, [
-    'benchmarking-protocol',
-    'benchmarking-records',
-    'benchmarking-testing',
     'chain-environment-record',
     'environment-record',
     'evidence-offer',
@@ -955,10 +1242,75 @@ test('the live catalog publishes sealed-platform-v1 and implementations-v1', () 
   assert.equal(chainRecord.publishPolicy, 'canary-and-stable');
   assert.equal(
     loadPublishableCatalogPackages(repoRoot, { releaseGroup: 'sealed-platform-v1', lane: 'stable' }).length,
-    14,
+    11,
   );
   assert.equal(
     loadPublishableCatalogPackages(repoRoot, { releaseGroup: 'implementations-v1', lane: 'canary' }).length,
-    63,
+    54,
   );
+});
+
+test('the live catalog holds the benchmarking packages in a product canary-only group', () => {
+  const catalog = loadPlatformCatalog(repoRoot);
+  const group = catalog.releaseGroups['benchmarking-product-v1'];
+  assert.equal(group.expectedPackageCount, 11);
+  assert.deepEqual(group.publishPolicies, ['canary-only']);
+  assert.deepEqual(group.requiredGateIds, ['benchmarking-ci']);
+  assert.deepEqual(group.allowedClassifications, ['product']);
+  assert.deepEqual(group.allowedDependencyReleaseGroups, [
+    'benchmarking-product-v1',
+    'implementations-v1',
+    'sealed-platform-v1',
+  ]);
+  assert.equal(group.stackPublished, false);
+  assert.equal(group.canary, true);
+  assert.equal(group.stable, false);
+  // Off the protocol origin: never stack-published, so never served or stable-published.
+  assert.deepEqual(stackPublishedReleaseGroupIds(catalog), ['sealed-platform-v1', 'implementations-v1']);
+  assert.deepEqual(laneReleaseGroupIds(catalog, 'stable'), ['sealed-platform-v1', 'implementations-v1']);
+  assert.throws(
+    () => loadPublishableCatalogPackages(repoRoot, { releaseGroup: 'benchmarking-product-v1', lane: 'stable' }),
+    /benchmarking-product-v1 is not eligible for stable publication/u,
+  );
+  // On the npm canary lane, after the stack groups its packages depend on.
+  assert.deepEqual(laneReleaseGroupIds(catalog, 'canary'), [
+    'sealed-platform-v1',
+    'implementations-v1',
+    'benchmarking-product-v1',
+  ]);
+  assert.equal(
+    loadPublishableCatalogPackages(repoRoot, { releaseGroup: 'benchmarking-product-v1', lane: 'canary' }).length,
+    11,
+  );
+
+  const members = catalog.packages.filter(({ releaseGroup }) => releaseGroup === 'benchmarking-product-v1');
+  assert.equal(members.length, 11);
+  assert.ok(members.every((pkg) => pkg.domain === 'benchmarking'));
+  assert.ok(members.every((pkg) => pkg.classification === 'product'));
+  assert.ok(members.every((pkg) => pkg.tier === 4));
+  assert.ok(members.every((pkg) => pkg.publishPolicy === 'canary-only'));
+  assert.ok(members.every((pkg) => pkg.requiredGateIds.includes('benchmarking-ci')));
+  assert.deepEqual(
+    members.map(({ name }) => name.replace('@jinn-network/', '')).sort(),
+    [
+      'benchmarking-aggregate',
+      'benchmarking-evaluation',
+      'benchmarking-evidence',
+      'benchmarking-interop',
+      'benchmarking-local',
+      'benchmarking-native-capture',
+      'benchmarking-protocol',
+      'benchmarking-publication',
+      'benchmarking-records',
+      'benchmarking-run',
+      'benchmarking-testing',
+    ],
+  );
+
+  for (const groupId of ['colophon-claims-v1', 'transitional-or-private']) {
+    assert.ok(
+      catalog.releaseGroups[groupId].allowedDependencyReleaseGroups.includes('benchmarking-product-v1'),
+      `${groupId} must allow the benchmarking product group`,
+    );
+  }
 });

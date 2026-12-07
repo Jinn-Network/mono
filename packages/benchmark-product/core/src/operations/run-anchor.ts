@@ -46,11 +46,12 @@ import {
   sealAnchorEvidence,
 } from "@jinn-network/trust-core";
 import type { AnchorEvidence, AnchorProofResult, AnchorProofSource } from "@jinn-network/trust-core";
-import { nodeCryptoAnchorPorts } from "@colophon-claims/verify";
+import { nodeCryptoAnchorPorts } from "@colophon-claims/check";
 import {
   anchorProofMediaType,
   encodeAnchorProofContent,
   isProducibleAnchorProfile,
+  PRODUCIBLE_ANCHOR_PROFILES,
   type ProducibleAnchorProfile,
 } from "../anchor/profiles.js";
 import {
@@ -267,7 +268,7 @@ const ADMITTED_ACQUISITION_STATUSES: Readonly<Record<ProducibleAnchorProfile, re
  * producer that trusted its own material here would be grading its own homework. The honest
  * producer-side outcome for a well-formed RFC 3161 token is therefore `present`, never `verified`.
  */
-function verifyAcquiredProof(
+export function verifyAcquiredProof(
   profile: ProducibleAnchorProfile,
   subjectSha256: string,
   proofBytes: Uint8Array,
@@ -323,7 +324,7 @@ function assertWithinSpliceCatch(
   );
 }
 
-function requireVerifiable(
+export function requireVerifiable(
   profile: ProducibleAnchorProfile,
   result: AnchorProofResult,
   spliceCatch: { readonly closeAt: string } | undefined,
@@ -348,7 +349,7 @@ function existingAnchors(state: RunState, subject: AnchorSubject, provider: stri
   return (state.anchors ?? []).filter((anchor) => anchor.subject === subject && anchor.provider === provider);
 }
 
-function buildSource(profile: ProducibleAnchorProfile, deps: RunAnchorDeps): AnchorProofSource {
+export function buildSource(profile: ProducibleAnchorProfile, deps: RunAnchorDeps): AnchorProofSource {
   const injected = deps.sources?.[profile];
   if (injected !== undefined) return injected;
   const options = deps.fetch === undefined ? {} : { fetch: deps.fetch };
@@ -428,15 +429,23 @@ export function runAnchor(
         refuse("venue-unavailable", `drafts.${input.draftId}.anchoring`, "anchoring is disabled for this draft");
       }
       if (resolution.kind === "unconfigured") {
+        // No endpoint ships as a default (§7.3), so the refusal a claimant meets first says what
+        // to supply and names every provider value that would be accepted (issue #4951).
         refuse(
           "venue-unavailable",
           "workspace.anchoring",
-          "no anchor provider endpoint resolves — configure one on the workspace or pass it per invocation",
+          "no anchor provider endpoint resolves — configure one on the workspace or pass it per invocation; "
+          + `an endpoint must be supplied, and the provider is one of ${PRODUCIBLE_ANCHOR_PROFILES.join(", ")}`,
         );
       }
       const { providerProfile, endpoint } = resolution.target;
       if (!isProducibleAnchorProfile(providerProfile)) {
-        refuse("venue-unavailable", "workspace.anchoring", `no acquisition source implements ${providerProfile}`);
+        refuse(
+          "venue-unavailable",
+          "workspace.anchoring",
+          `no acquisition source implements ${providerProfile}; this product can produce anchors for `
+          + PRODUCIBLE_ANCHOR_PROFILES.join(", "),
+        );
       }
 
       const state = requireRunState(context.workspaceDir, input.draftId);

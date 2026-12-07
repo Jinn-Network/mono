@@ -8,6 +8,7 @@ import {
   readFileSync,
   realpathSync,
   writeFileSync,
+  existsSync,
 } from 'node:fs';
 import {
   dirname,
@@ -17,6 +18,7 @@ import {
   resolve,
   sep,
 } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { catalogSha256 } from './build-prepublication-bundle.mjs';
 import {
@@ -25,7 +27,11 @@ import {
   loadPlatformCatalog,
   resolveRequestedReleaseGroup,
 } from './platform-catalog.mjs';
-import { enumeratePublicSurfaceAssets, jinnIdentifierServedPath } from './public-surface-assets.mjs';
+import {
+  enumeratePublicSurfaceAssets,
+  jinnIdentifierServedPath,
+  publicSurfaceServedPath,
+} from './public-surface-assets.mjs';
 
 const MEDIA_TYPES = new Map([
   ['.schema.json', 'application/schema+json'],
@@ -204,11 +210,7 @@ export function buildProfileRoot({
       // sidecar file itself is simply not part of the served profile root.
       if (asset.relativeSource.endsWith('.sha256')) continue;
       const bytes = readFileSync(absolutePath);
-      const fixture = asset.kind === 'fixtures';
-      const fallbackPath = fixture
-        ? `${pkg.name}/${asset.relativeSource}`
-        : asset.relativeSource;
-      const servedPath = asset.claim?.servedPath ?? fallbackPath;
+      const servedPath = publicSurfaceServedPath(asset);
       const claimed = claims.get(servedPath);
       if (claimed) {
         if (claimed !== pkg.name) {
@@ -233,12 +235,16 @@ export function buildProfileRoot({
     documents,
     new Set(packages.map(({ name }) => name)),
   );
+  // `lane` is a verification/receipt identity, not a hosted byte. Embedding it
+  // made a canary-refreshed host unable to byte-match a same-SHA stable
+  // artifact (#4469). The CLI still accepts --lane so the caller names the
+  // verification lane; it does not appear in the served inventory.
+  void lane;
   const manifest = {
     version: 1,
     generatedFrom: { repository: 'Jinn-Network/mono', commit },
     catalog: { path: PLATFORM_CATALOG_PATH, sha256: boundCatalogDigest },
     releaseGroup,
-    lane,
     packages: packages.map(({ name }) => name),
     documents,
   };
@@ -259,7 +265,11 @@ export function manifestBytes(manifest) {
   return `${JSON.stringify(manifest, null, 2)}\n`;
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+if (
+  process.argv[1] &&
+  existsSync(process.argv[1]) &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+) {
   try {
     const args = process.argv.slice(2);
     const outDir = args[args.indexOf('--out') + 1];

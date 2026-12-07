@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import {
   mkdtemp,
   mkdir,
@@ -30,9 +30,12 @@ import {
   openAttemptJournal,
   listProcessGroupPids,
   probeShimAlive,
+  ProcessTableProbeError,
+  readProcessGroupTable,
   readShimFingerprint,
   writeOutcomeFile,
   type JournalEvent,
+  type ProcessGroupTable,
 } from "@jinn-network/task-execution-supervisor";
 import type {
   HarvestResult,
@@ -44,6 +47,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import {
   makeLocalTaskExecutionBackend,
   resolveOutcomeAfterShimDeath,
+  type LocalBackendFaults,
   type LocalProvisionerInput,
   type LocalTaskExecutionBackend,
   type LocalTaskExecutionBackendConfig,
@@ -176,6 +180,7 @@ interface BackendFixtureOptions {
   readonly evidenceRepository?: InMemoryEvidenceRepository;
   readonly secretForwards?: readonly { readonly grantKey: string; readonly target: string }[];
   readonly maxConcurrentAttempts?: number;
+  readonly faults?: Pick<LocalBackendFaults, "processGroupTable">;
 }
 
 function fixture(root: string, options: BackendFixtureOptions = {}): LocalTaskExecutionBackend {
@@ -264,6 +269,7 @@ function fixture(root: string, options: BackendFixtureOptions = {}): LocalTaskEx
           },
         }),
     faults: {
+      ...options.faults,
       async onCompletionPhase(phase: CompletionPhase) {
         const selected = options.completionBarrier;
         if (selected?.phase === phase) {
@@ -315,6 +321,27 @@ function harnessGroupEmpty(metaDir: string): boolean {
   const fingerprint = readShimFingerprint(metaDir);
   if (fingerprint?.harnessPid === undefined) return true;
   return listProcessGroupPids(fingerprint.harnessPid).length === 0;
+}
+
+// A process-table seam that counts reads and throws on the chosen ordinals (#4395/#4396).
+function countingProcessGroupTable(): {
+  readonly count: { value: number };
+  readonly throwOn: Set<number>;
+  readonly faults: Pick<LocalBackendFaults, "processGroupTable">;
+} {
+  const count = { value: 0 };
+  const throwOn = new Set<number>();
+  return {
+    count,
+    throwOn,
+    faults: {
+      processGroupTable(): ProcessGroupTable {
+        count.value += 1;
+        if (throwOn.has(count.value)) throw new ProcessTableProbeError("simulated");
+        return readProcessGroupTable();
+      },
+    },
+  };
 }
 
 async function expectRestartBlocked(
@@ -837,11 +864,82 @@ describe("restart reconstruction and §6.4 actions", () => {
         ? { ...event, details: { ...event.details, manifest: [{ path: "patch", sizeBytes: -1, sha256: "wrong" }] } }
         : event));
 
+    // The shim publishes outcome.json before it exits, so on a loaded host it can still be alive
+    // here. Recovery then truthfully classifies the attempt as live supervision, returns
+    // `matching`, and refuses the malformed event later in the resumed worker (a `lost` terminal,
+    // no Delivery) instead of rejecting this call (#5011). This test pins the synchronous
+    // recording-recovery refusal, which needs the shim gone; its exit is guaranteed, so wait for it.
+    await waitFor(() => !probeShimAlive(paths(root, attempt).meta).alive, "shim did not die");
     const recovered = fixture(root);
     await expect(recovered.recover(attempt)).rejects.toMatchObject({
       category: "invalid-document",
     });
     pause.release();
+  });
+
+  test("a malformed harvested event with the shim still alive resumes supervision, then the worker records lost with no Delivery", async () => {
+    const root = await stateRoot("harvest-validation-live-shim");
+    const ready = join(root, "harness-ready");
+    const release = join(root, "harness-release");
+    // afterEach runs these before it drains, and draining waits for the resumed worker, which
+    // waits for this harness. Release it when a backend worker is waiting on it. With no worker
+    // waiting, afterEach removes the root right after writing the file, so the harness also exits
+    // once its ready file is gone, and when the test process is gone.
+    releaseBarriers.push(() => writeFileSync(release, "1"));
+    const pause = barrier();
+    // The harness blocks on a file this test writes, so the shim is alive for exactly as long as
+    // the test chooses. Nothing here depends on how quickly the shim would otherwise exit.
+    const options: BackendFixtureOptions = {
+      completionBarrier: { phase: "before-outcome-wait", barrier: pause },
+      plan: (_view, workspace) => ({
+        argv: [
+          process.execPath,
+          "-e",
+          `const fs = require('node:fs');`
+          + `fs.writeFileSync(${JSON.stringify(ready)}, '1');`
+          + `const owner = ${process.pid};`
+          + `const timer = setInterval(() => {`
+          + ` let ownerAlive = true; try { process.kill(owner, 0); } catch { ownerAlive = false; }`
+          + ` if (!ownerAlive || fs.existsSync(${JSON.stringify(release)}) || !fs.existsSync(${JSON.stringify(ready)})) { clearInterval(timer); process.exit(0); }`
+          + `}, 10);`,
+        ],
+        env: {},
+        cwd: workspace.work,
+        validExitCodes: [0],
+        resultContract: { envelopeFormat: "recovery-fixture" },
+        interruptionBehavior: "repeatable",
+      }),
+    };
+    const first = fixture(root, options);
+    const { attempt } = await submit(first);
+    await pause.entered;
+    await waitFor(() => existsSync(ready), "harness did not start");
+    const workspace = paths(root, attempt);
+    // Durably record a malformed harvested event while the shim is provably running. The event is
+    // appended out of the backend's normal order on purpose: the realistic state (outcome published,
+    // shim still alive) cannot be held, because the shim exits right after publishing its outcome.
+    const events = await journalEvents(root, attempt);
+    const last = events[events.length - 1]!;
+    await replaceJournal(root, attempt, (current) => [
+      ...current,
+      {
+        ...last,
+        seq: last.seq + 1,
+        type: "harvested",
+        details: { manifest: [{ path: "patch", sizeBytes: -1, sha256: "wrong" }], omissions: [], integrityViolations: [] },
+      },
+    ]);
+    const recovered = await restartWhilePaused(root, first, pause, attempt, options);
+    expect(probeShimAlive(workspace.meta).alive).toBe(true);
+
+    // The shim is alive, so recovery resumes observation instead of rejecting the call.
+    expect(await recovered.recover(attempt)).toEqual({ classification: "matching", retained: true });
+    expect(probeShimAlive(workspace.meta).alive).toBe(true);
+    await writeFile(release, "1");
+
+    // The resumed worker refuses the malformed event: a lost terminal, and nothing was delivered.
+    expect(await terminalState(recovered, attempt)).toBe("lost");
+    expect(await recovered.deliveries(attempt)).toEqual([]);
   });
 
   test("cancellation records once, signals the real shim subtree, then harvests and terminalizes cancelled", async () => {
@@ -923,6 +1021,10 @@ describe("restart reconstruction and §6.4 actions", () => {
     const root = await stateRoot("heartbeat-malformed");
     const ready = join(root, "harness-ready");
     const release = join(root, "harness-release");
+    // afterEach drains before it removes the root, and draining waits for the worker, which waits
+    // for this harness. Release it however the test ends; the harness also exits once its ready
+    // file is gone or the test process is gone.
+    releaseBarriers.push(() => writeFileSync(release, "1"));
     // The harness's lifetime is causal on this test, so the malformed heartbeat is provably on
     // disk while waitForOutcome is still polling rather than racing the shim's outcome write.
     const backend = fixture(root, {
@@ -932,8 +1034,10 @@ describe("restart reconstruction and §6.4 actions", () => {
           "-e",
           `const fs = require('node:fs');`
           + `fs.writeFileSync(${JSON.stringify(ready)}, '1');`
+          + `const owner = ${process.pid};`
           + `const timer = setInterval(() => {`
-          + ` if (fs.existsSync(${JSON.stringify(release)})) { clearInterval(timer); process.exit(0); }`
+          + ` let ownerAlive = true; try { process.kill(owner, 0); } catch { ownerAlive = false; }`
+          + ` if (!ownerAlive || fs.existsSync(${JSON.stringify(release)}) || !fs.existsSync(${JSON.stringify(ready)})) { clearInterval(timer); process.exit(0); }`
           + `}, 10);`,
         ],
         env: {},
@@ -1042,15 +1146,17 @@ describe("restart reconstruction and §6.4 actions", () => {
   });
 
   // The fail-closed third case, and the one the whole-suite-green refactor would otherwise erase.
-  // `attemptProcessAlive` answers "alive" when it cannot tell — an unreadable probe is not proof of
+  // `attemptLiveness` answers "alive" when it cannot tell — an unreadable probe is not proof of
   // death, and keeping the slot is exactly the behavior this Attempt had before #3192. Without this
   // test, deleting the `try`/`catch` would still leave the suite green, because the outer handler in
   // `rebuildIndexes` swallows the throw and takes the opposite branch: the wedge would come back
   // silently, and in the shape that hides best. Be honest about the reach, though — this pins the
   // CODE-level regression by corrupting one Attempt's fingerprint. The environment-level one it
-  // cannot reach is a probe that throws for EVERY Attempt (`listProcessGroupPids` enumerates
-  // `/proc` unguarded on Linux, so a `/proc` this process may not read does exactly that), which
-  // restores the wedge wholesale, is caught by design, and is logged nowhere.
+  // cannot reach is a probe that throws for EVERY Attempt (`readProcessGroupTable`, which
+  // rehydration calls, enumerates `/proc` on Linux, so a `/proc` this process may not read does
+  // exactly that), which restores the wedge wholesale. That one is caught by design and, since
+  // #4395, journaled as a `liveness-unverifiable` progress event — the next test pins both
+  // halves of it.
   test("a rehydrated nonterminal attempt whose liveness cannot be determined keeps its slot", async () => {
     const root = await stateRoot("capacity-rehydration-unreadable");
     const first = fixture(root, { maxConcurrentAttempts: 1 });
@@ -1073,6 +1179,165 @@ describe("restart reconstruction and §6.4 actions", () => {
       category: "backend-unavailable",
       annotations: { capacity: 1, liveAttempts: 1 },
     });
+  });
+
+  // #4395: the two directions of an unreadable process table, made explicit. Rehydration keeps
+  // the slot (an unreadable probe is not proof of death) and says so in the journal.
+  test("a rehydrated nonterminal attempt whose process table cannot be read keeps its slot and journals the degradation", async () => {
+    const root = await stateRoot("capacity-rehydration-probe-failure");
+    const first = fixture(root, { maxConcurrentAttempts: 1 });
+    const { attempt } = await submit(first);
+    await handoffWriter(first);
+    const workspace = paths(root, attempt);
+    await waitFor(
+      () => !probeShimAlive(workspace.meta).alive && harnessGroupEmpty(workspace.meta),
+      "attempt processes did not exit",
+    );
+    await replaceJournal(root, attempt, (events) =>
+      events.filter(({ type }) => type !== "attempt-terminal"));
+
+    const restarted = fixture(root, {
+      maxConcurrentAttempts: 1,
+      faults: { processGroupTable() { throw new ProcessTableProbeError("simulated"); } },
+    });
+    await expect(submit(restarted)).rejects.toMatchObject({
+      category: "backend-unavailable",
+      annotations: { capacity: 1, liveAttempts: 1 },
+    });
+    const degradations = (await journalEvents(root, attempt))
+      .filter((event) => event.type === "progress" && event.details["degradation"] === "liveness-unverifiable");
+    expect(degradations).toHaveLength(1);
+    expect(degradations[0]?.details["reason"]).toBe("process-table-unavailable");
+  });
+
+  // The recovery direction: an unverifiable table is a refusal, never a `lost` terminal.
+  test("recovery never appends a terminal from an unverifiable process table", async () => {
+    const root = await stateRoot("recover-probe-failure");
+    const first = fixture(root, { maxConcurrentAttempts: 1 });
+    const { attempt } = await submit(first);
+    await handoffWriter(first);
+    const workspace = paths(root, attempt);
+    await waitFor(
+      () => !probeShimAlive(workspace.meta).alive && harnessGroupEmpty(workspace.meta),
+      "attempt processes did not exit",
+    );
+    await replaceJournal(root, attempt, (events) =>
+      events.filter(({ type }) => type !== "attempt-terminal"));
+
+    const restarted = fixture(root, {
+      maxConcurrentAttempts: 1,
+      faults: { processGroupTable() { throw new ProcessTableProbeError("simulated"); } },
+    });
+    await expect(restarted.recover(attempt)).rejects.toMatchObject({
+      category: "backend-unavailable",
+      detail: expect.stringMatching(/process table unavailable/u),
+    });
+    expect((await restarted.observe(attempt)).descriptor.derived.terminal).toBe(false);
+    await expect(restarted.recover(attempt)).rejects.toMatchObject({ category: "backend-unavailable" });
+    const degradations = (await journalEvents(root, attempt))
+      .filter((event) => event.type === "progress" && event.details["degradation"] === "liveness-unverifiable");
+    expect(degradations).toHaveLength(1);
+  });
+
+  // A transient failure inside the kill ladder's polls is "not yet empty", not an abort.
+  test("a transient process-table failure mid kill ladder does not abort orphan recovery", async () => {
+    const root = await stateRoot("orphan-probe-flicker");
+    const pause = barrier();
+    const first = fixture(root, {
+      processDelayMs: 30_000,
+      completionBarrier: { phase: "before-outcome-wait", barrier: pause },
+    });
+    const { attempt } = await submit(first);
+    await pause.entered;
+    const workspace = paths(root, attempt);
+    const fingerprint = readShimFingerprint(workspace.meta);
+    if (fingerprint?.harnessPid === undefined) throw new Error("fixture shim did not publish harness PID");
+    process.kill(fingerprint.pid, "SIGKILL");
+    await waitFor(() => !probeShimAlive(workspace.meta).alive, "shim did not die");
+    const probe = countingProcessGroupTable();
+    const recovered = await restartWhilePaused(root, first, pause, attempt, { faults: probe.faults });
+    // Reads from here: 1 = reconcile listing, 2 = kill ladder's initial listing, 3+ = SIGTERM polls.
+    probe.count.value = 0;
+    probe.throwOn.add(3);
+    probe.throwOn.add(4);
+    expect((await recovered.recover(attempt)).detail).toBe("orphaned");
+    expect(await terminalState(recovered, attempt)).toBe("lost");
+    const reconciliation = (await journalEvents(root, attempt))
+      .find(({ type }) => type === "reconciliation");
+    expect(reconciliation?.details["killedPids"]).toContain(fingerprint.harnessPid);
+    expect(probe.count.value).toBeGreaterThanOrEqual(5);
+    pause.release();
+  });
+
+  // #4396: rehydration takes one process-table snapshot per boot, not one per attempt.
+  test("rehydration reads the process table at most once regardless of how many nonterminal attempts are on disk", async () => {
+    const probe = countingProcessGroupTable();
+    fixture(await stateRoot("bound-empty"), { maxConcurrentAttempts: 3, faults: probe.faults });
+    expect(probe.count.value).toBe(0);
+    const root = await stateRoot("bound-three");
+    const first = fixture(root, { maxConcurrentAttempts: 3 });
+    const attempts = [await submit(first), await submit(first), await submit(first)].map(({ attempt }) => attempt);
+    await handoffWriter(first);
+    for (const attempt of attempts) {
+      const workspace = paths(root, attempt);
+      await waitFor(
+        () => !probeShimAlive(workspace.meta).alive && harnessGroupEmpty(workspace.meta),
+        "attempt processes did not exit",
+      );
+      await replaceJournal(root, attempt, (events) =>
+        events.filter(({ type }) => type !== "attempt-terminal"));
+    }
+    probe.count.value = 0;
+    fixture(root, { maxConcurrentAttempts: 3, faults: probe.faults });
+    // Read synchronously by the constructor, before any worker runs.
+    expect(probe.count.value).toBe(1);
+  });
+
+  // #4397: attempts no coordinator will ever `recover` converge at boot through the same
+  // reconciliation, in both directions — a dead one terminals, a live one resumes supervision.
+  test("reconcileNonterminal terminals a nonterminal attempt no caller will recover", async () => {
+    const root = await stateRoot("sweep-absent");
+    const pause = barrier();
+    const first = fixture(root, {
+      maxConcurrentAttempts: 1,
+      completionBarrier: { phase: "after-outcome", barrier: pause },
+    });
+    const { attempt } = await submit(first);
+    await pause.entered;
+    const workspace = paths(root, attempt);
+    await rm(join(workspace.meta, "outcome.json"));
+    const recovered = await restartWhilePaused(root, first, pause, attempt, { maxConcurrentAttempts: 1 });
+    await waitFor(
+      () => !probeShimAlive(workspace.meta).alive && harnessGroupEmpty(workspace.meta),
+      "completed harness did not relinquish its process group",
+    );
+
+    expect(await recovered.reconcileNonterminal()).toEqual([
+      { attempt, outcome: "reconciled", classification: "absent", detail: "absent" },
+    ]);
+    expect((await recovered.observe(attempt)).descriptor.derived).toMatchObject({ terminal: true, state: "lost" });
+    await expect(submit(recovered)).resolves.toBeDefined();
+    pause.release();
+  });
+
+  test("reconcileNonterminal resumes supervision of live work instead of killing it", async () => {
+    const root = await stateRoot("sweep-matching");
+    const pause = barrier();
+    const first = fixture(root, {
+      processDelayMs: 2_000,
+      completionBarrier: { phase: "before-outcome-wait", barrier: pause },
+    });
+    const { attempt } = await submit(first);
+    await pause.entered;
+    const workspace = paths(root, attempt);
+    const recovered = await restartWhilePaused(root, first, pause, attempt, { processDelayMs: 2_000 });
+
+    expect(await recovered.reconcileNonterminal()).toEqual([
+      { attempt, outcome: "reconciled", classification: "matching" },
+    ]);
+    expect(probeShimAlive(workspace.meta).alive).toBe(true);
+    expect(harnessGroupEmpty(workspace.meta)).toBe(false);
+    expect(await terminalState(recovered, attempt)).toBe("delivered");
   });
 });
 

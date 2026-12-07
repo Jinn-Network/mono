@@ -1,5 +1,16 @@
 import { BENCHMARKING_METHOD_IDS, type BenchmarkRecord, type MatrixRecord, type ReportRecord, type RunRecord } from "@jinn-network/benchmarking-records";
-import { firstDifference, type ClaimAnchor, type ClaimDisclosureSection } from "@colophon-claims/verify";
+import {
+  OWNER_CONTROLLED_PUBLICATION_LIMIT,
+  TERMINAL_BENCH_21_COMPARABILITY_CAPABILITY,
+  TERMINAL_BENCH_21_COMPARABILITY_LIMIT,
+  assertOwnerControlledPublicationLimitations,
+  assertTerminalBench21ComparabilityLimitations,
+  deriveClaimTerminalBench21Comparability,
+  firstDifference,
+  type ClaimAnchor,
+  type ClaimDisclosureSection,
+  type ClaimExternalImportSection,
+} from "@colophon-claims/check";
 import { canonicalJsonBytes } from "@jinn-network/trust-core";
 import { refuse } from "../errors.js";
 import { buildLocalVenueHonesty, localVenueLimitsForRun } from "../operations/run-results.js";
@@ -7,6 +18,7 @@ import { buildClaimPackage, type BuildClaimPackageInput, type ClaimPackage } fro
 import { binaryInstrumentReportLimitations } from "../run/binary-instrument-profile.js";
 import { previewDisclosureSummaryLine } from "../run/preview-log.js";
 import { venueIsolationPostureForPolicy } from "../venue/isolation.js";
+import { EXTERNAL_IMPORT_CAPABILITY, OWNER_CONTROLLED_PUBLICATION_CAPABILITY } from "@colophon-claims/check";
 
 /** Mirrors `operations/report.ts`'s own (unexported) copy of this exact string -- see the comment
  * at its use below. Not shared via export: `operations/publication-report.ts` already carries its
@@ -47,20 +59,24 @@ export function assertClaimConsistency(input: {
    * verification path authenticated, never read out of the claim being checked. Empty rebuilds the
    * unanchored claim, so a stored claim asserting an anchor nobody carries fails here. */
   readonly anchors?: readonly ClaimAnchor[];
-  /** issue #4191: which anchored bundle format the manifest declares, so the rebuilt claim pins the
-   * reader line that format pins. Read from the BUNDLE, never from the claim under test — that is
-   * what makes a mismatched pin a difference rather than a tautology. */
-  readonly anchoredBundleFormat?: BuildClaimPackageInput["anchoredBundleFormat"];
+  /** issue #3403: the capability vector of the composed bundle this claim is for, so the rebuilt
+   * claim is the composed generation's, with the id, check list, and reader line that vector
+   * derives. Derived from the run's own facts, never read from the claim under test — that is what
+   * makes a section the vector does not declare a difference rather than a tautology. */
+  readonly composedCapabilities?: BuildClaimPackageInput["composedCapabilities"];
   /** disclosure-specification-record design §7 step 10 (issue #2839): the disclosure section
    * re-derived from the sealed record's own bytes, never read from the claim under test. */
   readonly disclosure?: ClaimDisclosureSection;
+  /** issue #3417: the external-import section re-derived from the authenticated marker, never
+   * read from the claim under test. */
+  readonly externalImport?: ClaimExternalImportSection;
   readonly suiteComparability?: {
     readonly executionConformance: boolean;
     readonly coverage: "one_task" | "ten_task" | "full" | "custom";
     readonly leaderboardSubmitReady: boolean;
   };
 }): void {
-  const { claim, identities, runRecord, matrixRecord, reportRecord } = input;
+  const { claim, identities, benchmarkRecord, runRecord, matrixRecord, reportRecord } = input;
   if (identities.reportSha256 === undefined) {
     refuse("record-integrity", "claim-consistency", "verified Report identity is absent");
   }
@@ -78,6 +94,20 @@ export function assertClaimConsistency(input: {
   if (minVerdicts === undefined || distinctEvaluator === undefined) {
     refuse("record-integrity", "claim-consistency", "sealed Run carries no complete evaluation-assurance primitives");
   }
+  const imported = input.composedCapabilities?.includes(EXTERNAL_IMPORT_CAPABILITY) === true;
+  // issue #3401: the sixth venue sentence and its section, rebuilt from the declared vector.
+  const ownerControlledPublication =
+    input.composedCapabilities?.includes(OWNER_CONTROLLED_PUBLICATION_CAPABILITY) === true;
+  // The comparability section, rebuilt from the run's own Benchmark and import marker and never from
+  // the claim under test. Deriving it is what holds the Benchmark to the checker's pinned official
+  // slate: an extension or a Task digest off the pin, or an import that does not name Harbor,
+  // refuses here, before the claim is compared. Mirrors the checker's copy exactly.
+  const comparability = input.composedCapabilities?.includes(TERMINAL_BENCH_21_COMPARABILITY_CAPABILITY) === true
+    ? deriveClaimTerminalBench21Comparability({
+      benchmarkRecord,
+      importSourceHarness: input.externalImport?.source.harness,
+    })
+    : undefined;
   const expected = buildClaimPackage({
     draftId: input.draftId,
     benchmarkSha256: identities.benchmarkSha256,
@@ -88,7 +118,13 @@ export function assertClaimConsistency(input: {
     reportRecord,
     reportSha256: identities.reportSha256,
     reportEnvelopeSha256: identities.reportEnvelopeSha256,
-    venueHonesty: buildLocalVenueHonesty(matrixRecord.cells, runRecord, input.anchors ?? []),
+    venueHonesty: buildLocalVenueHonesty(
+      matrixRecord.cells,
+      runRecord,
+      input.anchors ?? [],
+      imported,
+      ownerControlledPublication,
+    ),
     verificationCommandVerb: "bundle verify",
     assurance: {
       preset: input.assurancePreset,
@@ -101,8 +137,11 @@ export function assertClaimConsistency(input: {
     },
     ...(input.rehearsal === undefined ? {} : { previewDisclosure: input.rehearsal }),
     ...(input.anchors === undefined ? {} : { anchors: input.anchors }),
-    ...(input.anchoredBundleFormat === undefined ? {} : { anchoredBundleFormat: input.anchoredBundleFormat }),
+    ...(input.composedCapabilities === undefined ? {} : { composedCapabilities: input.composedCapabilities }),
     ...(input.disclosure === undefined ? {} : { disclosure: input.disclosure }),
+    ...(input.externalImport === undefined ? {} : { externalImport: input.externalImport }),
+    ...(ownerControlledPublication ? { ownerControlledPublication: OWNER_CONTROLLED_PUBLICATION_LIMIT } : {}),
+    ...(comparability === undefined ? {} : { terminalBench21Comparability: comparability }),
     ...(input.suiteComparability === undefined ? {} : { suiteComparability: input.suiteComparability }),
   });
   if (!bytesEqual(canonicalJsonBytes(claim), canonicalJsonBytes(expected))) {
@@ -123,7 +162,7 @@ export function assertClaimConsistency(input: {
   // (coordinator ruling, packet #2837) -- mirrors `operations/report.ts`'s own method-conditional
   // exactly, so the cold rebuild here agrees with what `report` actually sealed. Computed from
   // `reportRecord.method.id` directly (like the portable verifier's own `binaryLimitations`,
-  // `verify/src/profile/claim-consistency.ts`) rather than threaded through
+  // `check/src/profile/claim-consistency.ts`) rather than threaded through
   // `input.additionalLimitations`, since it depends on WHICH method produced this Report, not on
   // venue/suite facts shared across every Report a run carries.
   const pairedEstimateLimitation =
@@ -131,13 +170,28 @@ export function assertClaimConsistency(input: {
     || reportRecord.method.id === BENCHMARKING_METHOD_IDS.pairedMajorityDelta
       ? [PAIRED_ESTIMATE_LIMITATION]
       : [];
+  const venueLimits = localVenueLimitsForRun(runRecord, imported, ownerControlledPublication);
+  // The comparability sentence's slot: after the binary-instrument lines, before the
+  // paired-estimate line. `operations/report.ts` seals it there, directly after any suite line.
+  const beforeComparability = [...venueLimits, ...(input.additionalLimitations ?? []), ...binaryLimitations];
   const expectedLimitations = [
-    ...localVenueLimitsForRun(runRecord),
-    ...(input.additionalLimitations ?? []),
-    ...binaryLimitations,
+    ...beforeComparability,
+    ...(comparability === undefined ? [] : [TERMINAL_BENCH_21_COMPARABILITY_LIMIT]),
     ...pairedEstimateLimitation,
     ...(rehearsalLine === undefined ? [] : [rehearsalLine]),
   ];
+  assertOwnerControlledPublicationLimitations({
+    reportLimitations,
+    venueLimits,
+    declared: ownerControlledPublication,
+  });
+  // The whole-list compare below runs only under its gate, so the capability settles its own
+  // sentence on every Report: once and in its slot when declared, nowhere when not.
+  assertTerminalBench21ComparabilityLimitations({
+    reportLimitations,
+    precedingLimitations: beforeComparability,
+    declared: comparability !== undefined,
+  });
   const isolationPosture = venueIsolationPostureForPolicy(
     runRecord.policy.submissionBaseline?.["isolationPolicy"],
   );

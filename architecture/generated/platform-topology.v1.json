@@ -2,11 +2,11 @@
   "counts": {
     "adjacentEntries": 6,
     "experimentalPolicy": 2,
-    "implementationsV1": 63,
+    "implementationsV1": 54,
     "inventory": 100,
-    "otherPackagesRootEntries": 15,
+    "otherPackagesRootEntries": 27,
     "packagesRootEntries": 94,
-    "sealedPlatformV1": 14
+    "sealedPlatformV1": 11
   },
   "graph": {
     "edgeSections": {
@@ -16,19 +16,79 @@
     },
     "edges": [
       {
+        "from": "@colophon-claims/check",
+        "kind": "runtime",
+        "to": "@jinn-network/benchmarking-aggregate"
+      },
+      {
+        "from": "@colophon-claims/check",
+        "kind": "runtime",
+        "to": "@jinn-network/benchmarking-evidence"
+      },
+      {
+        "from": "@colophon-claims/check",
+        "kind": "runtime",
+        "to": "@jinn-network/benchmarking-interop"
+      },
+      {
+        "from": "@colophon-claims/check",
+        "kind": "runtime",
+        "to": "@jinn-network/benchmarking-local"
+      },
+      {
+        "from": "@colophon-claims/check",
+        "kind": "runtime",
+        "to": "@jinn-network/benchmarking-protocol"
+      },
+      {
+        "from": "@colophon-claims/check",
+        "kind": "runtime",
+        "to": "@jinn-network/benchmarking-records"
+      },
+      {
+        "from": "@colophon-claims/check",
+        "kind": "runtime",
+        "to": "@jinn-network/benchmarking-run"
+      },
+      {
+        "from": "@colophon-claims/check",
+        "kind": "runtime",
+        "to": "@jinn-network/task-admission"
+      },
+      {
+        "from": "@colophon-claims/check",
+        "kind": "runtime",
+        "to": "@jinn-network/task-execution-profiles"
+      },
+      {
+        "from": "@colophon-claims/check",
+        "kind": "runtime",
+        "to": "@jinn-network/task-execution-protocol"
+      },
+      {
+        "from": "@colophon-claims/check",
+        "kind": "runtime",
+        "to": "@jinn-network/trust-core"
+      },
+      {
+        "from": "@colophon-claims/check",
+        "kind": "runtime",
+        "to": "@jinn-network/verify"
+      },
+      {
+        "from": "@colophon-claims/cli",
+        "kind": "runtime",
+        "to": "@colophon-claims/check"
+      },
+      {
         "from": "@colophon-claims/cli",
         "kind": "runtime",
         "to": "@colophon-claims/core"
       },
       {
-        "from": "@colophon-claims/cli",
-        "kind": "runtime",
-        "to": "@colophon-claims/verify"
-      },
-      {
         "from": "@colophon-claims/core",
         "kind": "runtime",
-        "to": "@colophon-claims/verify"
+        "to": "@colophon-claims/check"
       },
       {
         "from": "@colophon-claims/core",
@@ -168,57 +228,7 @@
       {
         "from": "@colophon-claims/verify",
         "kind": "runtime",
-        "to": "@jinn-network/benchmarking-aggregate"
-      },
-      {
-        "from": "@colophon-claims/verify",
-        "kind": "runtime",
-        "to": "@jinn-network/benchmarking-evidence"
-      },
-      {
-        "from": "@colophon-claims/verify",
-        "kind": "runtime",
-        "to": "@jinn-network/benchmarking-interop"
-      },
-      {
-        "from": "@colophon-claims/verify",
-        "kind": "runtime",
-        "to": "@jinn-network/benchmarking-local"
-      },
-      {
-        "from": "@colophon-claims/verify",
-        "kind": "runtime",
-        "to": "@jinn-network/benchmarking-protocol"
-      },
-      {
-        "from": "@colophon-claims/verify",
-        "kind": "runtime",
-        "to": "@jinn-network/benchmarking-records"
-      },
-      {
-        "from": "@colophon-claims/verify",
-        "kind": "runtime",
-        "to": "@jinn-network/benchmarking-run"
-      },
-      {
-        "from": "@colophon-claims/verify",
-        "kind": "runtime",
-        "to": "@jinn-network/task-admission"
-      },
-      {
-        "from": "@colophon-claims/verify",
-        "kind": "runtime",
-        "to": "@jinn-network/task-execution-profiles"
-      },
-      {
-        "from": "@colophon-claims/verify",
-        "kind": "runtime",
-        "to": "@jinn-network/task-execution-protocol"
-      },
-      {
-        "from": "@colophon-claims/verify",
-        "kind": "runtime",
-        "to": "@jinn-network/trust-core"
+        "to": "@colophon-claims/check"
       },
       {
         "from": "@colophon-claims/web",
@@ -314,31 +324,6 @@
         "from": "@jinn-network/benchmarking-local",
         "kind": "runtime",
         "to": "@jinn-network/benchmarking-run"
-      },
-      {
-        "from": "@jinn-network/benchmarking-marketplace",
-        "kind": "runtime",
-        "to": "@jinn-network/benchmarking-records"
-      },
-      {
-        "from": "@jinn-network/benchmarking-marketplace",
-        "kind": "runtime",
-        "to": "@jinn-network/benchmarking-run"
-      },
-      {
-        "from": "@jinn-network/benchmarking-marketplace",
-        "kind": "runtime",
-        "to": "@jinn-network/marketplace-binding"
-      },
-      {
-        "from": "@jinn-network/benchmarking-marketplace",
-        "kind": "runtime",
-        "to": "@jinn-network/marketplace-projector"
-      },
-      {
-        "from": "@jinn-network/benchmarking-marketplace",
-        "kind": "runtime",
-        "to": "@jinn-network/task-execution-protocol"
       },
       {
         "from": "@jinn-network/benchmarking-native-capture",
@@ -1191,21 +1176,6 @@
         "to": "@jinn-network/trust-core"
       },
       {
-        "from": "@jinn-network/record-discovery-facts-benchmarking",
-        "kind": "runtime",
-        "to": "@jinn-network/benchmarking-records"
-      },
-      {
-        "from": "@jinn-network/record-discovery-facts-benchmarking",
-        "kind": "runtime",
-        "to": "@jinn-network/record-discovery-protocol"
-      },
-      {
-        "from": "@jinn-network/record-discovery-facts-benchmarking",
-        "kind": "runtime",
-        "to": "@jinn-network/trust-core"
-      },
-      {
         "from": "@jinn-network/record-discovery-facts-chain-environments",
         "kind": "runtime",
         "to": "@jinn-network/chain-environment-record"
@@ -1599,9 +1569,40 @@
         "from": "@jinn-network/trust-testing",
         "kind": "runtime",
         "to": "@jinn-network/trust-resolve"
+      },
+      {
+        "from": "@jinn-network/verify",
+        "kind": "runtime",
+        "to": "@jinn-network/evidence-offer"
+      },
+      {
+        "from": "@jinn-network/verify",
+        "kind": "runtime",
+        "to": "@jinn-network/evidence-protocol"
+      },
+      {
+        "from": "@jinn-network/verify",
+        "kind": "runtime",
+        "to": "@jinn-network/record-discovery-protocol"
+      },
+      {
+        "from": "@jinn-network/verify",
+        "kind": "runtime",
+        "to": "@jinn-network/task-execution-profiles"
+      },
+      {
+        "from": "@jinn-network/verify",
+        "kind": "runtime",
+        "to": "@jinn-network/task-execution-protocol"
+      },
+      {
+        "from": "@jinn-network/verify",
+        "kind": "runtime",
+        "to": "@jinn-network/trust-core"
       }
     ],
     "nodes": [
+      "@colophon-claims/check",
       "@colophon-claims/cli",
       "@colophon-claims/core",
       "@colophon-claims/verify",
@@ -1612,7 +1613,6 @@
       "@jinn-network/benchmarking-evidence",
       "@jinn-network/benchmarking-interop",
       "@jinn-network/benchmarking-local",
-      "@jinn-network/benchmarking-marketplace",
       "@jinn-network/benchmarking-native-capture",
       "@jinn-network/benchmarking-protocol",
       "@jinn-network/benchmarking-publication",
@@ -1667,7 +1667,6 @@
       "@jinn-network/policy-outcomes",
       "@jinn-network/read-plane",
       "@jinn-network/record-discovery-client",
-      "@jinn-network/record-discovery-facts-benchmarking",
       "@jinn-network/record-discovery-facts-chain-environments",
       "@jinn-network/record-discovery-facts-environments",
       "@jinn-network/record-discovery-facts-evidence",
@@ -1701,6 +1700,7 @@
       "@jinn-network/trust-observation",
       "@jinn-network/trust-resolve",
       "@jinn-network/trust-testing",
+      "@jinn-network/verify",
       "@jinn-network/website"
     ],
     "stackPublished": {
@@ -1709,35 +1709,6 @@
           "@jinn-network/attestation-issuer": [
             "@jinn-network/evidence-repository"
           ],
-          "@jinn-network/benchmarking-aggregate": [],
-          "@jinn-network/benchmarking-evaluation": [
-            "@jinn-network/attestation-issuer",
-            "@jinn-network/evidence-repository"
-          ],
-          "@jinn-network/benchmarking-evidence": [
-            "@jinn-network/benchmarking-aggregate"
-          ],
-          "@jinn-network/benchmarking-interop": [],
-          "@jinn-network/benchmarking-local": [
-            "@jinn-network/benchmarking-run"
-          ],
-          "@jinn-network/benchmarking-marketplace": [
-            "@jinn-network/benchmarking-run",
-            "@jinn-network/contract-abis",
-            "@jinn-network/marketplace-binding",
-            "@jinn-network/marketplace-projector",
-            "@jinn-network/record-discovery-serve",
-            "@jinn-network/task-execution-backend",
-            "@jinn-network/trust-resolve"
-          ],
-          "@jinn-network/benchmarking-native-capture": [
-            "@jinn-network/execution-evidence-builder"
-          ],
-          "@jinn-network/benchmarking-publication": [
-            "@jinn-network/record-discovery-serve",
-            "@jinn-network/record-publication"
-          ],
-          "@jinn-network/benchmarking-run": [],
           "@jinn-network/chain-environment-verification": [],
           "@jinn-network/chain-scenarios": [
             "@jinn-network/task-admission",
@@ -1840,7 +1811,6 @@
             "@jinn-network/trust-resolve"
           ],
           "@jinn-network/record-discovery-client": [],
-          "@jinn-network/record-discovery-facts-benchmarking": [],
           "@jinn-network/record-discovery-facts-chain-environments": [
             "@jinn-network/information-world"
           ],
@@ -1938,13 +1908,11 @@
           "@jinn-network/trust-resolve": [],
           "@jinn-network/trust-testing": [
             "@jinn-network/trust-resolve"
-          ]
+          ],
+          "@jinn-network/verify": []
         },
         "waves": [
           [
-            "@jinn-network/benchmarking-aggregate",
-            "@jinn-network/benchmarking-interop",
-            "@jinn-network/benchmarking-run",
             "@jinn-network/chain-environment-verification",
             "@jinn-network/contract-abis",
             "@jinn-network/environment-verification",
@@ -1954,7 +1922,6 @@
             "@jinn-network/execution-evidence-builder",
             "@jinn-network/information-world",
             "@jinn-network/record-discovery-client",
-            "@jinn-network/record-discovery-facts-benchmarking",
             "@jinn-network/record-discovery-facts-environments",
             "@jinn-network/record-discovery-facts-offers",
             "@jinn-network/record-discovery-facts-task-execution",
@@ -1965,13 +1932,11 @@
             "@jinn-network/task-execution-backend",
             "@jinn-network/task-execution-workspace",
             "@jinn-network/trust-observation",
-            "@jinn-network/trust-resolve"
+            "@jinn-network/trust-resolve",
+            "@jinn-network/verify"
           ],
           [
             "@jinn-network/attestation-issuer",
-            "@jinn-network/benchmarking-evidence",
-            "@jinn-network/benchmarking-local",
-            "@jinn-network/benchmarking-native-capture",
             "@jinn-network/chain-state-extraction",
             "@jinn-network/evidence-discovery",
             "@jinn-network/evidence-gate",
@@ -1987,8 +1952,6 @@
             "@jinn-network/trust-testing"
           ],
           [
-            "@jinn-network/benchmarking-evaluation",
-            "@jinn-network/benchmarking-publication",
             "@jinn-network/chain-scenarios",
             "@jinn-network/evidence-catalog-sqlite",
             "@jinn-network/evidence-publication",
@@ -2001,7 +1964,6 @@
             "@jinn-network/task-posting"
           ],
           [
-            "@jinn-network/benchmarking-marketplace",
             "@jinn-network/evidence-contribution",
             "@jinn-network/evidence-local-runtime",
             "@jinn-network/marketplace-venue-base",
@@ -2020,19 +1982,6 @@
       },
       "sealed-platform-v1": {
         "closure": {
-          "@jinn-network/benchmarking-protocol": [
-            "@jinn-network/evidence-protocol"
-          ],
-          "@jinn-network/benchmarking-records": [
-            "@jinn-network/task-execution-protocol",
-            "@jinn-network/trust-core"
-          ],
-          "@jinn-network/benchmarking-testing": [
-            "@jinn-network/benchmarking-records",
-            "@jinn-network/task-execution-profiles",
-            "@jinn-network/task-execution-protocol",
-            "@jinn-network/trust-core"
-          ],
           "@jinn-network/chain-environment-record": [],
           "@jinn-network/environment-record": [],
           "@jinn-network/evidence-offer": [
@@ -2068,8 +2017,6 @@
             "@jinn-network/trust-core"
           ],
           [
-            "@jinn-network/benchmarking-protocol",
-            "@jinn-network/benchmarking-records",
             "@jinn-network/evidence-offer",
             "@jinn-network/evidence-trace",
             "@jinn-network/record-discovery-protocol",
@@ -2077,7 +2024,6 @@
             "@jinn-network/trust-authoring"
           ],
           [
-            "@jinn-network/benchmarking-testing",
             "@jinn-network/record-discovery-testing"
           ]
         ]
@@ -2290,7 +2236,7 @@
           "@opentelemetry/exporter-trace-otlp-http",
           "@opentelemetry/resources",
           "@opentelemetry/sdk-node",
-          "@opentelemetry/sdk-trace-base",
+          "@opentelemetry/sdk-trace",
           "@safe-global/protocol-kit",
           "@safe-global/safe-deployments",
           "@safe-global/types-kit",
@@ -2344,7 +2290,7 @@
       "requiredGateIds": [
         "client-ci"
       ],
-      "role": "operator daemon and application",
+      "role": "operator daemon and application, and the requester CLI (consumer class 1)",
       "stability": "transitional",
       "supersedes": [],
       "tier": 4,
@@ -2365,8 +2311,59 @@
         "optional": [],
         "peer": [],
         "runtime": [
+          "@fontsource-variable/newsreader",
+          "@fontsource-variable/public-sans",
+          "@fontsource/ibm-plex-mono",
+          "@jinn-network/benchmarking-aggregate",
+          "@jinn-network/benchmarking-evidence",
+          "@jinn-network/benchmarking-interop",
+          "@jinn-network/benchmarking-local",
+          "@jinn-network/benchmarking-protocol",
+          "@jinn-network/benchmarking-records",
+          "@jinn-network/benchmarking-run",
+          "@jinn-network/task-admission",
+          "@jinn-network/task-execution-profiles",
+          "@jinn-network/task-execution-protocol",
+          "@jinn-network/trust-core",
+          "@jinn-network/verify",
+          "zod"
+        ]
+      },
+      "domain": "benchmark-product",
+      "name": "@colophon-claims/check",
+      "ownerGroup": "architecture-control",
+      "path": "packages/benchmark-product/check",
+      "publicSurface": {
+        "conformance": [],
+        "fixtures": [],
+        "profiles": [],
+        "schemas": []
+      },
+      "publishPolicy": "independent",
+      "releaseGroup": "colophon-claims-v1",
+      "replacedBy": [],
+      "requiredGateIds": [
+        "benchmark-product-ci"
+      ],
+      "role": "standalone Colophon public-bundle reader checker",
+      "stability": "experimental",
+      "supersedes": [],
+      "tier": 4,
+      "transition": null,
+      "version": "0.2.2"
+    },
+    {
+      "boundaryPolicy": {
+        "kind": "source-boundary",
+        "path": ".github/scripts/benchmark-product-source-boundaries.test.mjs"
+      },
+      "classification": "product",
+      "dependencies": {
+        "optional": [],
+        "peer": [],
+        "runtime": [
+          "@colophon-claims/check",
           "@colophon-claims/core",
-          "@colophon-claims/verify",
           "next",
           "react",
           "react-dom"
@@ -2382,8 +2379,8 @@
         "profiles": [],
         "schemas": []
       },
-      "publishPolicy": "never",
-      "releaseGroup": "transitional-or-private",
+      "publishPolicy": "independent",
+      "releaseGroup": "colophon-claims-v1",
       "replacedBy": [],
       "requiredGateIds": [
         "benchmark-product-ci"
@@ -2393,7 +2390,7 @@
       "supersedes": [],
       "tier": 4,
       "transition": null,
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     {
       "boundaryPolicy": {
@@ -2405,7 +2402,7 @@
         "optional": [],
         "peer": [],
         "runtime": [
-          "@colophon-claims/verify",
+          "@colophon-claims/check",
           "@fontsource-variable/newsreader",
           "@fontsource-variable/public-sans",
           "@fontsource/ibm-plex-mono",
@@ -2449,8 +2446,8 @@
         "profiles": [],
         "schemas": []
       },
-      "publishPolicy": "never",
-      "releaseGroup": "transitional-or-private",
+      "publishPolicy": "independent",
+      "releaseGroup": "colophon-claims-v1",
       "replacedBy": [],
       "requiredGateIds": [
         "benchmark-product-ci"
@@ -2460,7 +2457,7 @@
       "supersedes": [],
       "tier": 4,
       "transition": null,
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     {
       "boundaryPolicy": {
@@ -2472,21 +2469,7 @@
         "optional": [],
         "peer": [],
         "runtime": [
-          "@fontsource-variable/newsreader",
-          "@fontsource-variable/public-sans",
-          "@fontsource/ibm-plex-mono",
-          "@jinn-network/benchmarking-aggregate",
-          "@jinn-network/benchmarking-evidence",
-          "@jinn-network/benchmarking-interop",
-          "@jinn-network/benchmarking-local",
-          "@jinn-network/benchmarking-protocol",
-          "@jinn-network/benchmarking-records",
-          "@jinn-network/benchmarking-run",
-          "@jinn-network/task-admission",
-          "@jinn-network/task-execution-profiles",
-          "@jinn-network/task-execution-protocol",
-          "@jinn-network/trust-core",
-          "zod"
+          "@colophon-claims/check"
         ]
       },
       "domain": "benchmark-product",
@@ -2501,16 +2484,22 @@
       },
       "publishPolicy": "independent",
       "releaseGroup": "colophon-claims-v1",
-      "replacedBy": [],
+      "replacedBy": [
+        "@colophon-claims/check"
+      ],
       "requiredGateIds": [
         "benchmark-product-ci"
       ],
-      "role": "standalone Colophon public-bundle reader verifier",
-      "stability": "experimental",
+      "role": "deprecated passthrough alias for @colophon-claims/check",
+      "stability": "deprecated",
       "supersedes": [],
       "tier": 4,
-      "transition": null,
-      "version": "0.2.1"
+      "transition": {
+        "reason": "The checker publishes as @colophon-claims/check; this name stays as a permanent passthrough alias so sealed bundle instructions never 404 (issue #4188).",
+        "status": "permanent passthrough alias re-released with every checker version",
+        "sunsetCondition": "none planned"
+      },
+      "version": "0.2.3"
     },
     {
       "boundaryPolicy": {
@@ -2565,7 +2554,7 @@
         "kind": "source-boundary",
         "path": ".github/scripts/benchmarking-source-boundaries.test.mjs"
       },
-      "classification": "platform",
+      "classification": "product",
       "dependencies": {
         "optional": [],
         "peer": [],
@@ -2584,8 +2573,8 @@
         "profiles": [],
         "schemas": []
       },
-      "publishPolicy": "canary-and-stable",
-      "releaseGroup": "implementations-v1",
+      "publishPolicy": "canary-only",
+      "releaseGroup": "benchmarking-product-v1",
       "replacedBy": [],
       "requiredGateIds": [
         "benchmarking-ci"
@@ -2593,7 +2582,7 @@
       "role": "aggregation capability",
       "stability": "candidate",
       "supersedes": [],
-      "tier": 3,
+      "tier": 4,
       "transition": null,
       "version": "0.1.0"
     },
@@ -2602,12 +2591,10 @@
         "kind": "source-boundary",
         "path": ".github/scripts/benchmarking-source-boundaries.test.mjs"
       },
-      "classification": "platform",
+      "classification": "product",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/attestation-issuer",
           "@jinn-network/benchmarking-protocol",
@@ -2626,8 +2613,8 @@
         "profiles": [],
         "schemas": []
       },
-      "publishPolicy": "canary-and-stable",
-      "releaseGroup": "implementations-v1",
+      "publishPolicy": "canary-only",
+      "releaseGroup": "benchmarking-product-v1",
       "replacedBy": [],
       "requiredGateIds": [
         "benchmarking-ci"
@@ -2635,7 +2622,7 @@
       "role": "TEP-free exact subject evaluation issuance",
       "stability": "candidate",
       "supersedes": [],
-      "tier": 3,
+      "tier": 4,
       "transition": null,
       "version": "0.1.0"
     },
@@ -2644,12 +2631,10 @@
         "kind": "source-boundary",
         "path": ".github/scripts/benchmarking-source-boundaries.test.mjs"
       },
-      "classification": "platform",
+      "classification": "product",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/benchmarking-aggregate",
           "@jinn-network/benchmarking-protocol",
@@ -2667,8 +2652,8 @@
         "profiles": [],
         "schemas": []
       },
-      "publishPolicy": "canary-and-stable",
-      "releaseGroup": "implementations-v1",
+      "publishPolicy": "canary-only",
+      "releaseGroup": "benchmarking-product-v1",
       "replacedBy": [],
       "requiredGateIds": [
         "benchmarking-ci"
@@ -2676,7 +2661,7 @@
       "role": "evidence-native cohort verification and matrix assembly",
       "stability": "candidate",
       "supersedes": [],
-      "tier": 3,
+      "tier": 4,
       "transition": null,
       "version": "0.1.0"
     },
@@ -2685,7 +2670,7 @@
         "kind": "source-boundary",
         "path": ".github/scripts/benchmarking-source-boundaries.test.mjs"
       },
-      "classification": "platform",
+      "classification": "product",
       "dependencies": {
         "optional": [],
         "peer": [],
@@ -2707,8 +2692,8 @@
         "profiles": [],
         "schemas": []
       },
-      "publishPolicy": "canary-and-stable",
-      "releaseGroup": "implementations-v1",
+      "publishPolicy": "canary-only",
+      "releaseGroup": "benchmarking-product-v1",
       "replacedBy": [],
       "requiredGateIds": [
         "benchmarking-ci"
@@ -2716,7 +2701,7 @@
       "role": "task-execution import and export",
       "stability": "candidate",
       "supersedes": [],
-      "tier": 3,
+      "tier": 4,
       "transition": null,
       "version": "0.1.0"
     },
@@ -2725,7 +2710,7 @@
         "kind": "source-boundary",
         "path": ".github/scripts/benchmarking-source-boundaries.test.mjs"
       },
-      "classification": "platform",
+      "classification": "product",
       "dependencies": {
         "optional": [],
         "peer": [],
@@ -2744,8 +2729,8 @@
         "profiles": [],
         "schemas": []
       },
-      "publishPolicy": "canary-and-stable",
-      "releaseGroup": "implementations-v1",
+      "publishPolicy": "canary-only",
+      "releaseGroup": "benchmarking-product-v1",
       "replacedBy": [],
       "requiredGateIds": [
         "benchmarking-ci"
@@ -2753,7 +2738,7 @@
       "role": "local venue adapter",
       "stability": "candidate",
       "supersedes": [],
-      "tier": 3,
+      "tier": 4,
       "transition": null,
       "version": "0.1.0"
     },
@@ -2762,54 +2747,10 @@
         "kind": "source-boundary",
         "path": ".github/scripts/benchmarking-source-boundaries.test.mjs"
       },
-      "classification": "platform",
+      "classification": "product",
       "dependencies": {
         "optional": [],
         "peer": [],
-        "runtime": [
-          "@jinn-network/benchmarking-records",
-          "@jinn-network/benchmarking-run",
-          "@jinn-network/marketplace-binding",
-          "@jinn-network/marketplace-projector",
-          "@jinn-network/task-execution-protocol"
-        ]
-      },
-      "domain": "benchmarking",
-      "name": "@jinn-network/benchmarking-marketplace",
-      "ownerGroup": "architecture-control",
-      "path": "packages/benchmarking/marketplace",
-      "publicSurface": {
-        "conformance": [],
-        "fixtures": [
-          "fixtures"
-        ],
-        "profiles": [],
-        "schemas": []
-      },
-      "publishPolicy": "canary-and-stable",
-      "releaseGroup": "implementations-v1",
-      "replacedBy": [],
-      "requiredGateIds": [
-        "benchmarking-ci"
-      ],
-      "role": "marketplace adapter",
-      "stability": "candidate",
-      "supersedes": [],
-      "tier": 3,
-      "transition": null,
-      "version": "0.1.0"
-    },
-    {
-      "boundaryPolicy": {
-        "kind": "source-boundary",
-        "path": ".github/scripts/benchmarking-source-boundaries.test.mjs"
-      },
-      "classification": "platform",
-      "dependencies": {
-        "optional": [],
-        "peer": [
-          "vitest"
-        ],
         "runtime": [
           "@jinn-network/benchmarking-protocol",
           "@jinn-network/evidence-protocol",
@@ -2826,8 +2767,8 @@
         "profiles": [],
         "schemas": []
       },
-      "publishPolicy": "canary-and-stable",
-      "releaseGroup": "implementations-v1",
+      "publishPolicy": "canary-only",
+      "releaseGroup": "benchmarking-product-v1",
       "replacedBy": [],
       "requiredGateIds": [
         "benchmarking-ci"
@@ -2835,7 +2776,7 @@
       "role": "resumable native execution capture coordinator",
       "stability": "candidate",
       "supersedes": [],
-      "tier": 3,
+      "tier": 4,
       "transition": null,
       "version": "0.1.0"
     },
@@ -2844,12 +2785,10 @@
         "kind": "source-boundary",
         "path": ".github/scripts/benchmarking-source-boundaries.test.mjs"
       },
-      "classification": "platform",
+      "classification": "product",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/evidence-protocol",
           "@noble/hashes",
@@ -2866,8 +2805,8 @@
         "profiles": [],
         "schemas": []
       },
-      "publishPolicy": "canary-and-stable",
-      "releaseGroup": "sealed-platform-v1",
+      "publishPolicy": "canary-only",
+      "releaseGroup": "benchmarking-product-v1",
       "replacedBy": [],
       "requiredGateIds": [
         "benchmarking-ci"
@@ -2875,7 +2814,7 @@
       "role": "evidence-native benchmarking record protocol",
       "stability": "candidate",
       "supersedes": [],
-      "tier": 2,
+      "tier": 4,
       "transition": null,
       "version": "0.1.0"
     },
@@ -2884,7 +2823,7 @@
         "kind": "source-boundary",
         "path": ".github/scripts/benchmarking-source-boundaries.test.mjs"
       },
-      "classification": "platform",
+      "classification": "product",
       "dependencies": {
         "optional": [],
         "peer": [],
@@ -2904,8 +2843,8 @@
         "profiles": [],
         "schemas": []
       },
-      "publishPolicy": "canary-and-stable",
-      "releaseGroup": "implementations-v1",
+      "publishPolicy": "canary-only",
+      "releaseGroup": "benchmarking-product-v1",
       "replacedBy": [],
       "requiredGateIds": [
         "benchmarking-ci"
@@ -2913,7 +2852,7 @@
       "role": "benchmark publication planning and accounting verification",
       "stability": "candidate",
       "supersedes": [],
-      "tier": 3,
+      "tier": 4,
       "transition": null,
       "version": "0.1.0"
     },
@@ -2922,7 +2861,7 @@
         "kind": "source-boundary",
         "path": ".github/scripts/benchmarking-source-boundaries.test.mjs"
       },
-      "classification": "platform",
+      "classification": "product",
       "dependencies": {
         "optional": [],
         "peer": [],
@@ -2947,8 +2886,8 @@
           "schemas"
         ]
       },
-      "publishPolicy": "canary-and-stable",
-      "releaseGroup": "sealed-platform-v1",
+      "publishPolicy": "canary-only",
+      "releaseGroup": "benchmarking-product-v1",
       "replacedBy": [],
       "requiredGateIds": [
         "benchmarking-ci"
@@ -2956,7 +2895,7 @@
       "role": "benchmark record family",
       "stability": "candidate",
       "supersedes": [],
-      "tier": 2,
+      "tier": 4,
       "transition": null,
       "version": "0.1.0"
     },
@@ -2965,7 +2904,7 @@
         "kind": "source-boundary",
         "path": ".github/scripts/benchmarking-source-boundaries.test.mjs"
       },
-      "classification": "platform",
+      "classification": "product",
       "dependencies": {
         "optional": [],
         "peer": [],
@@ -2985,8 +2924,8 @@
         "profiles": [],
         "schemas": []
       },
-      "publishPolicy": "canary-and-stable",
-      "releaseGroup": "implementations-v1",
+      "publishPolicy": "canary-only",
+      "releaseGroup": "benchmarking-product-v1",
       "replacedBy": [],
       "requiredGateIds": [
         "benchmarking-ci"
@@ -2994,7 +2933,7 @@
       "role": "benchmark orchestration",
       "stability": "candidate",
       "supersedes": [],
-      "tier": 3,
+      "tier": 4,
       "transition": null,
       "version": "0.1.0"
     },
@@ -3003,12 +2942,10 @@
         "kind": "source-boundary",
         "path": ".github/scripts/benchmarking-source-boundaries.test.mjs"
       },
-      "classification": "platform-support",
+      "classification": "product",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/benchmarking-records",
           "@jinn-network/task-execution-profiles",
@@ -3029,8 +2966,8 @@
         "profiles": [],
         "schemas": []
       },
-      "publishPolicy": "canary-and-stable",
-      "releaseGroup": "sealed-platform-v1",
+      "publishPolicy": "canary-only",
+      "releaseGroup": "benchmarking-product-v1",
       "replacedBy": [],
       "requiredGateIds": [
         "benchmarking-ci"
@@ -3038,7 +2975,7 @@
       "role": "benchmarking conformance kit",
       "stability": "candidate",
       "supersedes": [],
-      "tier": null,
+      "tier": 4,
       "transition": null,
       "version": "0.1.0"
     },
@@ -3083,14 +3020,13 @@
       },
       "classification": "legacy",
       "dependencies": {
-        "optional": [],
-        "peer": [
-          "vitest"
+        "optional": [
+          "@lmoe/gliner-onnx"
         ],
+        "peer": [],
         "runtime": [
           "@huggingface/transformers",
           "@jinn-network/plugin",
-          "@lmoe/gliner-onnx",
           "@noble/hashes",
           "@secretlint/core",
           "@secretlint/secretlint-rule-preset-recommend",
@@ -3158,46 +3094,6 @@
         "record-discovery-ci"
       ],
       "role": "discovery client and resolution",
-      "stability": "candidate",
-      "supersedes": [],
-      "tier": 3,
-      "transition": null,
-      "version": "0.1.0"
-    },
-    {
-      "boundaryPolicy": {
-        "kind": "source-boundary",
-        "path": ".github/scripts/record-discovery-source-boundaries.test.mjs"
-      },
-      "classification": "platform",
-      "dependencies": {
-        "optional": [],
-        "peer": [],
-        "runtime": [
-          "@jinn-network/benchmarking-records",
-          "@jinn-network/record-discovery-protocol",
-          "@jinn-network/trust-core"
-        ]
-      },
-      "domain": "discovery",
-      "name": "@jinn-network/record-discovery-facts-benchmarking",
-      "ownerGroup": "architecture-control",
-      "path": "packages/discovery/facts/benchmarking",
-      "publicSurface": {
-        "conformance": [],
-        "fixtures": [],
-        "profiles": [
-          "profiles"
-        ],
-        "schemas": []
-      },
-      "publishPolicy": "canary-and-stable",
-      "releaseGroup": "implementations-v1",
-      "replacedBy": [],
-      "requiredGateIds": [
-        "record-discovery-ci"
-      ],
-      "role": "benchmarking facts projection",
       "stability": "candidate",
       "supersedes": [],
       "tier": 3,
@@ -3610,9 +3506,7 @@
       "classification": "platform-support",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/record-discovery-protocol",
           "zod"
@@ -3686,14 +3580,53 @@
     {
       "boundaryPolicy": {
         "kind": "source-boundary",
+        "path": ".github/scripts/record-discovery-source-boundaries.test.mjs"
+      },
+      "classification": "platform",
+      "dependencies": {
+        "optional": [],
+        "peer": [],
+        "runtime": [
+          "@jinn-network/evidence-offer",
+          "@jinn-network/evidence-protocol",
+          "@jinn-network/record-discovery-protocol",
+          "@jinn-network/task-execution-profiles",
+          "@jinn-network/task-execution-protocol",
+          "@jinn-network/trust-core"
+        ]
+      },
+      "domain": "discovery",
+      "name": "@jinn-network/verify",
+      "ownerGroup": "architecture-control",
+      "path": "packages/discovery/verification",
+      "publicSurface": {
+        "conformance": [],
+        "fixtures": [],
+        "profiles": [],
+        "schemas": []
+      },
+      "publishPolicy": "canary-and-stable",
+      "releaseGroup": "implementations-v1",
+      "replacedBy": [],
+      "requiredGateIds": [
+        "record-discovery-ci"
+      ],
+      "role": "checks Jinn records by the rules in the specification",
+      "stability": "experimental",
+      "supersedes": [],
+      "tier": 3,
+      "transition": null,
+      "version": "0.1.0"
+    },
+    {
+      "boundaryPolicy": {
+        "kind": "source-boundary",
         "path": ".github/scripts/environments-source-boundaries.test.mjs"
       },
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/chain-environment-record",
           "@jinn-network/chain-environment-verification",
@@ -3737,9 +3670,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@noble/hashes",
           "zod"
@@ -3782,9 +3713,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/chain-environment-record",
           "@jinn-network/trust-core",
@@ -3827,9 +3756,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@noble/hashes",
           "zod"
@@ -3872,9 +3799,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@noble/hashes",
           "zod"
@@ -3917,9 +3842,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/environment-record",
           "@jinn-network/trust-core",
@@ -3961,9 +3884,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/evidence-protocol",
           "@jinn-network/evidence-repository"
@@ -4042,9 +3963,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/evidence-derivation",
           "@jinn-network/evidence-protocol",
@@ -4086,9 +4005,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/evidence-protocol",
           "@noble/hashes",
@@ -4131,9 +4048,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/evidence-protocol",
           "@jinn-network/evidence-repository"
@@ -4172,9 +4087,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/evidence-protocol"
         ]
@@ -4210,9 +4123,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/evidence-protocol",
           "@jinn-network/evidence-repository",
@@ -4291,9 +4202,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/evidence-offer",
           "@jinn-network/evidence-repository",
@@ -4376,9 +4285,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/trust-core",
           "zod"
@@ -4462,9 +4369,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/evidence-repository",
           "@jinn-network/record-publication"
@@ -4503,9 +4408,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/evidence-protocol"
         ]
@@ -4627,9 +4530,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/evidence-discovery",
           "@jinn-network/evidence-protocol",
@@ -4669,9 +4570,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/evidence-protocol",
           "@jinn-network/trust-core",
@@ -4719,9 +4618,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/evidence-trace"
         ]
@@ -5105,9 +5002,7 @@
       "classification": "platform-support",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/evidence-protocol",
           "@jinn-network/marketplace-binding",
@@ -5199,9 +5094,7 @@
       "classification": "legacy",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "zod"
         ]
@@ -5862,9 +5755,7 @@
       "classification": "platform-support",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/task-execution-backend",
           "@jinn-network/task-execution-backend-local",
@@ -5909,9 +5800,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/environment-record",
           "@jinn-network/task-execution-profiles",
@@ -5955,9 +5844,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/chain-environment-record",
           "@jinn-network/task-admission",
@@ -6041,9 +5928,7 @@
       "classification": "platform",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/environment-record",
           "@jinn-network/task-admission",
@@ -6277,9 +6162,7 @@
       "classification": "platform-support",
       "dependencies": {
         "optional": [],
-        "peer": [
-          "vitest"
-        ],
+        "peer": [],
         "runtime": [
           "@jinn-network/trust-core",
           "@jinn-network/trust-resolve",
@@ -6618,24 +6501,6 @@
         "packedTargets": [],
         "path": "packages/benchmarking/interop/fixtures/swebench/rows.multi-repo.json",
         "relativeSource": "fixtures/swebench/rows.multi-repo.json"
-      },
-      {
-        "claim": null,
-        "export": null,
-        "kind": "fixtures",
-        "package": "@jinn-network/benchmarking-marketplace",
-        "packedTargets": [],
-        "path": "packages/benchmarking/marketplace/fixtures/manifest.sha256.json",
-        "relativeSource": "fixtures/manifest.sha256.json"
-      },
-      {
-        "claim": null,
-        "export": null,
-        "kind": "fixtures",
-        "package": "@jinn-network/benchmarking-marketplace",
-        "packedTargets": [],
-        "path": "packages/benchmarking/marketplace/fixtures/projector/golden-events/revised-task-created.json",
-        "relativeSource": "fixtures/projector/golden-events/revised-task-created.json"
       },
       {
         "claim": null,
@@ -7617,136 +7482,6 @@
         ],
         "path": "packages/benchmarking/testing/src/index.ts",
         "relativeSource": "src/index.ts"
-      },
-      {
-        "claim": {
-          "field": "profile",
-          "identifier": "https://spec.jinn.network/facts/benchmark-accounting/v1",
-          "servedPath": "facts/benchmark-accounting/v1"
-        },
-        "export": null,
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "packedTargets": [],
-        "path": "packages/discovery/facts/benchmarking/profiles/benchmark-accounting.v1.json",
-        "relativeSource": "profiles/benchmark-accounting.v1.json"
-      },
-      {
-        "claim": {
-          "field": "profile",
-          "identifier": "https://spec.jinn.network/facts/benchmark-accounting/v2",
-          "servedPath": "facts/benchmark-accounting/v2"
-        },
-        "export": null,
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "packedTargets": [],
-        "path": "packages/discovery/facts/benchmarking/profiles/benchmark-accounting.v2.json",
-        "relativeSource": "profiles/benchmark-accounting.v2.json"
-      },
-      {
-        "claim": {
-          "field": "profile",
-          "identifier": "https://spec.jinn.network/facts/benchmark/v1",
-          "servedPath": "facts/benchmark/v1"
-        },
-        "export": null,
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "packedTargets": [],
-        "path": "packages/discovery/facts/benchmarking/profiles/benchmark.v1.json",
-        "relativeSource": "profiles/benchmark.v1.json"
-      },
-      {
-        "claim": {
-          "field": "profile",
-          "identifier": "https://spec.jinn.network/facts/benchmark/v2",
-          "servedPath": "facts/benchmark/v2"
-        },
-        "export": null,
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "packedTargets": [],
-        "path": "packages/discovery/facts/benchmarking/profiles/benchmark.v2.json",
-        "relativeSource": "profiles/benchmark.v2.json"
-      },
-      {
-        "claim": {
-          "field": "profile",
-          "identifier": "https://spec.jinn.network/facts/benchmark-matrix/v1",
-          "servedPath": "facts/benchmark-matrix/v1"
-        },
-        "export": null,
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "packedTargets": [],
-        "path": "packages/discovery/facts/benchmarking/profiles/matrix.v1.json",
-        "relativeSource": "profiles/matrix.v1.json"
-      },
-      {
-        "claim": {
-          "field": "profile",
-          "identifier": "https://spec.jinn.network/facts/benchmark-matrix/v2",
-          "servedPath": "facts/benchmark-matrix/v2"
-        },
-        "export": null,
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "packedTargets": [],
-        "path": "packages/discovery/facts/benchmarking/profiles/matrix.v2.json",
-        "relativeSource": "profiles/matrix.v2.json"
-      },
-      {
-        "claim": {
-          "field": "profile",
-          "identifier": "https://spec.jinn.network/facts/benchmark-report/v1",
-          "servedPath": "facts/benchmark-report/v1"
-        },
-        "export": null,
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "packedTargets": [],
-        "path": "packages/discovery/facts/benchmarking/profiles/report.v1.json",
-        "relativeSource": "profiles/report.v1.json"
-      },
-      {
-        "claim": {
-          "field": "profile",
-          "identifier": "https://spec.jinn.network/facts/benchmark-report/v2",
-          "servedPath": "facts/benchmark-report/v2"
-        },
-        "export": null,
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "packedTargets": [],
-        "path": "packages/discovery/facts/benchmarking/profiles/report.v2.json",
-        "relativeSource": "profiles/report.v2.json"
-      },
-      {
-        "claim": {
-          "field": "profile",
-          "identifier": "https://spec.jinn.network/facts/benchmark-run/v1",
-          "servedPath": "facts/benchmark-run/v1"
-        },
-        "export": null,
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "packedTargets": [],
-        "path": "packages/discovery/facts/benchmarking/profiles/run.v1.json",
-        "relativeSource": "profiles/run.v1.json"
-      },
-      {
-        "claim": {
-          "field": "profile",
-          "identifier": "https://spec.jinn.network/facts/benchmark-run/v2",
-          "servedPath": "facts/benchmark-run/v2"
-        },
-        "export": null,
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "packedTargets": [],
-        "path": "packages/discovery/facts/benchmarking/profiles/run.v2.json",
-        "relativeSource": "profiles/run.v2.json"
       },
       {
         "claim": {
@@ -8833,6 +8568,87 @@
         "packedTargets": [],
         "path": "packages/discovery/testing/fixtures/vectors/source-conformance-unpublished-profile/vector.json",
         "relativeSource": "fixtures/vectors/source-conformance-unpublished-profile/vector.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/record-discovery-testing",
+        "packedTargets": [],
+        "path": "packages/discovery/testing/fixtures/vectors/source-head-revalidation-head-issued-ahead/vector.json",
+        "relativeSource": "fixtures/vectors/source-head-revalidation-head-issued-ahead/vector.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/record-discovery-testing",
+        "packedTargets": [],
+        "path": "packages/discovery/testing/fixtures/vectors/source-head-revalidation-head-origin-mismatch/vector.json",
+        "relativeSource": "fixtures/vectors/source-head-revalidation-head-origin-mismatch/vector.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/record-discovery-testing",
+        "packedTargets": [],
+        "path": "packages/discovery/testing/fixtures/vectors/source-head-revalidation-head-payload-mismatch/vector.json",
+        "relativeSource": "fixtures/vectors/source-head-revalidation-head-payload-mismatch/vector.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/record-discovery-testing",
+        "packedTargets": [],
+        "path": "packages/discovery/testing/fixtures/vectors/source-head-revalidation-identical-head-ok/vector.json",
+        "relativeSource": "fixtures/vectors/source-head-revalidation-identical-head-ok/vector.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/record-discovery-testing",
+        "packedTargets": [],
+        "path": "packages/discovery/testing/fixtures/vectors/source-head-revalidation-invalid-head-envelope/vector.json",
+        "relativeSource": "fixtures/vectors/source-head-revalidation-invalid-head-envelope/vector.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/record-discovery-testing",
+        "packedTargets": [],
+        "path": "packages/discovery/testing/fixtures/vectors/source-head-revalidation-refresh-by-ceiling/vector.json",
+        "relativeSource": "fixtures/vectors/source-head-revalidation-refresh-by-ceiling/vector.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/record-discovery-testing",
+        "packedTargets": [],
+        "path": "packages/discovery/testing/fixtures/vectors/source-head-revalidation-signer-rotated-since-issue/vector.json",
+        "relativeSource": "fixtures/vectors/source-head-revalidation-signer-rotated-since-issue/vector.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/record-discovery-testing",
+        "packedTargets": [],
+        "path": "packages/discovery/testing/fixtures/vectors/source-head-revalidation-stale/vector.json",
+        "relativeSource": "fixtures/vectors/source-head-revalidation-stale/vector.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/record-discovery-testing",
+        "packedTargets": [],
+        "path": "packages/discovery/testing/fixtures/vectors/source-head-revalidation-unauthorized-signer/vector.json",
+        "relativeSource": "fixtures/vectors/source-head-revalidation-unauthorized-signer/vector.json"
       },
       {
         "claim": null,
@@ -10679,6 +10495,15 @@
         "packedTargets": [],
         "path": "packages/evidence/offer/fixtures/offer/invalid-spoofable-rail-destination.json",
         "relativeSource": "fixtures/offer/invalid-spoofable-rail-destination.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/evidence-offer",
+        "packedTargets": [],
+        "path": "packages/evidence/offer/fixtures/offer/invalid-tag-carrier-rail-destination.json",
+        "relativeSource": "fixtures/offer/invalid-tag-carrier-rail-destination.json"
       },
       {
         "claim": null,
@@ -13174,6 +12999,78 @@
         "kind": "fixtures",
         "package": "@jinn-network/task-execution-profiles",
         "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/evaluation-spec/adversarial/external-verifier-boolean-measurement.json",
+        "relativeSource": "fixtures/evaluation-spec/adversarial/external-verifier-boolean-measurement.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/evaluation-spec/adversarial/external-verifier-grader-inlined-content.json",
+        "relativeSource": "fixtures/evaluation-spec/adversarial/external-verifier-grader-inlined-content.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/evaluation-spec/adversarial/external-verifier-grader-list.json",
+        "relativeSource": "fixtures/evaluation-spec/adversarial/external-verifier-grader-list.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/evaluation-spec/adversarial/external-verifier-grader-prefixed-digest.json",
+        "relativeSource": "fixtures/evaluation-spec/adversarial/external-verifier-grader-prefixed-digest.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/evaluation-spec/adversarial/external-verifier-grader-without-digest.json",
+        "relativeSource": "fixtures/evaluation-spec/adversarial/external-verifier-grader-without-digest.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/evaluation-spec/adversarial/external-verifier-no-measurements.json",
+        "relativeSource": "fixtures/evaluation-spec/adversarial/external-verifier-no-measurements.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/evaluation-spec/adversarial/external-verifier-wrong-block.json",
+        "relativeSource": "fixtures/evaluation-spec/adversarial/external-verifier-wrong-block.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/evaluation-spec/adversarial/unknown-family.json",
+        "relativeSource": "fixtures/evaluation-spec/adversarial/unknown-family.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
         "path": "packages/task-execution/profiles/fixtures/evaluation-spec/adversarial/wrong-protocol.json",
         "relativeSource": "fixtures/evaluation-spec/adversarial/wrong-protocol.json"
       },
@@ -13194,6 +13091,24 @@
         "packedTargets": [],
         "path": "packages/task-execution/profiles/fixtures/evaluation-spec/golden/deterministic-minimal.sha256",
         "relativeSource": "fixtures/evaluation-spec/golden/deterministic-minimal.sha256"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/evaluation-spec/golden/external-verifier-minimal.json",
+        "relativeSource": "fixtures/evaluation-spec/golden/external-verifier-minimal.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/evaluation-spec/golden/external-verifier-minimal.sha256",
+        "relativeSource": "fixtures/evaluation-spec/golden/external-verifier-minimal.sha256"
       },
       {
         "claim": null,
@@ -13275,6 +13190,330 @@
         "packedTargets": [],
         "path": "packages/task-execution/profiles/fixtures/evaluation-task-derivation/golden/derive-TD.json",
         "relativeSource": "fixtures/evaluation-task-derivation/golden/derive-TD.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-block/adversarial/declared-image-descriptor.json",
+        "relativeSource": "fixtures/external-verifier-block/adversarial/declared-image-descriptor.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-block/adversarial/declared-image-empty.json",
+        "relativeSource": "fixtures/external-verifier-block/adversarial/declared-image-empty.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-block/adversarial/image-key.json",
+        "relativeSource": "fixtures/external-verifier-block/adversarial/image-key.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-block/adversarial/missing-semantics-version.json",
+        "relativeSource": "fixtures/external-verifier-block/adversarial/missing-semantics-version.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-block/adversarial/platform-key.json",
+        "relativeSource": "fixtures/external-verifier-block/adversarial/platform-key.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-block/adversarial/test-material-duplicate-name.json",
+        "relativeSource": "fixtures/external-verifier-block/adversarial/test-material-duplicate-name.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-block/adversarial/test-material-empty.json",
+        "relativeSource": "fixtures/external-verifier-block/adversarial/test-material-empty.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-block/adversarial/test-material-inlined-content.json",
+        "relativeSource": "fixtures/external-verifier-block/adversarial/test-material-inlined-content.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-block/adversarial/test-material-prefixed-digest.json",
+        "relativeSource": "fixtures/external-verifier-block/adversarial/test-material-prefixed-digest.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-block/adversarial/test-material-unsorted.json",
+        "relativeSource": "fixtures/external-verifier-block/adversarial/test-material-unsorted.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-block/adversarial/test-material-without-digest.json",
+        "relativeSource": "fixtures/external-verifier-block/adversarial/test-material-without-digest.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-block/adversarial/test-material-without-name.json",
+        "relativeSource": "fixtures/external-verifier-block/adversarial/test-material-without-name.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-block/adversarial/timeout-fractional.json",
+        "relativeSource": "fixtures/external-verifier-block/adversarial/timeout-fractional.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-block/adversarial/timeout-zero.json",
+        "relativeSource": "fixtures/external-verifier-block/adversarial/timeout-zero.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-block/adversarial/unknown-harness.json",
+        "relativeSource": "fixtures/external-verifier-block/adversarial/unknown-harness.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-block/adversarial/unknown-semantics-version.json",
+        "relativeSource": "fixtures/external-verifier-block/adversarial/unknown-semantics-version.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-block/golden/declared-image-tag.json",
+        "relativeSource": "fixtures/external-verifier-block/golden/declared-image-tag.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-block/golden/minimal.json",
+        "relativeSource": "fixtures/external-verifier-block/golden/minimal.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-block/golden/namespaced-extra-key.json",
+        "relativeSource": "fixtures/external-verifier-block/golden/namespaced-extra-key.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-measurements/adversarial/non-numeric-value.json",
+        "relativeSource": "fixtures/external-verifier-measurements/adversarial/non-numeric-value.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-measurements/adversarial/not-a-map.json",
+        "relativeSource": "fixtures/external-verifier-measurements/adversarial/not-a-map.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-measurements/adversarial/out-of-range-value.json",
+        "relativeSource": "fixtures/external-verifier-measurements/adversarial/out-of-range-value.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-measurements/golden/fractional-reward.json",
+        "relativeSource": "fixtures/external-verifier-measurements/golden/fractional-reward.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-measurements/golden/large-whole-reward.json",
+        "relativeSource": "fixtures/external-verifier-measurements/golden/large-whole-reward.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-measurements/golden/nearest-digits-reward.json",
+        "relativeSource": "fixtures/external-verifier-measurements/golden/nearest-digits-reward.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-measurements/golden/required-key-absent.json",
+        "relativeSource": "fixtures/external-verifier-measurements/golden/required-key-absent.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-measurements/golden/small-fractional-reward.json",
+        "relativeSource": "fixtures/external-verifier-measurements/golden/small-fractional-reward.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-measurements/golden/tied-digits-reward.json",
+        "relativeSource": "fixtures/external-verifier-measurements/golden/tied-digits-reward.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-measurements/golden/undeclared-key-dropped.json",
+        "relativeSource": "fixtures/external-verifier-measurements/golden/undeclared-key-dropped.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-measurements/golden/unsafe-whole-reward.json",
+        "relativeSource": "fixtures/external-verifier-measurements/golden/unsafe-whole-reward.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-measurements/golden/whole-reward.json",
+        "relativeSource": "fixtures/external-verifier-measurements/golden/whole-reward.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-package-digest/adversarial/duplicate-path.json",
+        "relativeSource": "fixtures/external-verifier-package-digest/adversarial/duplicate-path.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-package-digest/adversarial/malformed-file-digest.json",
+        "relativeSource": "fixtures/external-verifier-package-digest/adversarial/malformed-file-digest.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-package-digest/golden/code-point-order.json",
+        "relativeSource": "fixtures/external-verifier-package-digest/golden/code-point-order.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-package-digest/golden/input-order-ignored.json",
+        "relativeSource": "fixtures/external-verifier-package-digest/golden/input-order-ignored.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/task-execution-profiles",
+        "packedTargets": [],
+        "path": "packages/task-execution/profiles/fixtures/external-verifier-package-digest/golden/two-files.json",
+        "relativeSource": "fixtures/external-verifier-package-digest/golden/two-files.json"
       },
       {
         "claim": null,
@@ -15736,6 +15975,240 @@
         "kind": "fixtures",
         "package": "@jinn-network/trust-testing",
         "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/commitment-after-a-third-resource.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/commitment-after-a-third-resource.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/commitment-in-upper-case.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/commitment-in-upper-case.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/commitment-not-last.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/commitment-not-last.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/commitment-of-an-unknown-version.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/commitment-of-an-unknown-version.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/committed-after-the-cutover.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/committed-after-the-cutover.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/committed-with-an-expiry.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/committed-with-an-expiry.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/committed.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/committed.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/domain-in-upper-case.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/domain-in-upper-case.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/end-moved.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/end-moved.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/end-removed.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/end-removed.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/no-commitment-and-no-cutover.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/no-commitment-and-no-cutover.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/no-commitment-at-the-cutover.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/no-commitment-at-the-cutover.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/no-commitment-before-the-cutover.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/no-commitment-before-the-cutover.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/other-domain.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/other-domain.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/other-relationship.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/other-relationship.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/other-start.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/other-start.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/other-uri.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/other-uri.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/README.md",
+        "relativeSource": "fixtures/ceremony-currency-v1/README.md"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/takes-effect-after-the-expiration.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/takes-effect-after-the-expiration.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/takes-effect-at-the-expiration.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/takes-effect-at-the-expiration.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/takes-effect-before-the-account-vouched.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/takes-effect-before-the-account-vouched.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/two-commitments.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/two-commitments.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/unreadable-expiration.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/unreadable-expiration.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/unreadable-issued-at.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/unreadable-issued-at.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/verified-long-after-the-expiration.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/verified-long-after-the-expiration.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
+        "path": "packages/trust/testing/fixtures/ceremony-currency-v1/wider-scope.json",
+        "relativeSource": "fixtures/ceremony-currency-v1/wider-scope.json"
+      },
+      {
+        "claim": null,
+        "export": null,
+        "kind": "fixtures",
+        "package": "@jinn-network/trust-testing",
+        "packedTargets": [],
         "path": "packages/trust/testing/fixtures/ceremony-v1/README.md",
         "relativeSource": "fixtures/ceremony-v1/README.md"
       },
@@ -15931,10 +16404,19 @@
       {
         "conformance": [],
         "fixtures": [],
+        "name": "@colophon-claims/check",
+        "path": "packages/benchmark-product/check",
+        "profiles": [],
+        "releaseGroup": "colophon-claims-v1",
+        "schemas": []
+      },
+      {
+        "conformance": [],
+        "fixtures": [],
         "name": "@colophon-claims/cli",
         "path": "packages/benchmark-product/cli",
         "profiles": [],
-        "releaseGroup": "transitional-or-private",
+        "releaseGroup": "colophon-claims-v1",
         "schemas": []
       },
       {
@@ -15943,7 +16425,7 @@
         "name": "@colophon-claims/core",
         "path": "packages/benchmark-product/core",
         "profiles": [],
-        "releaseGroup": "transitional-or-private",
+        "releaseGroup": "colophon-claims-v1",
         "schemas": []
       },
       {
@@ -15970,7 +16452,7 @@
         "name": "@jinn-network/benchmarking-aggregate",
         "path": "packages/benchmarking/aggregate",
         "profiles": [],
-        "releaseGroup": "implementations-v1",
+        "releaseGroup": "benchmarking-product-v1",
         "schemas": []
       },
       {
@@ -15979,7 +16461,7 @@
         "name": "@jinn-network/benchmarking-evaluation",
         "path": "packages/benchmarking/evaluation",
         "profiles": [],
-        "releaseGroup": "implementations-v1",
+        "releaseGroup": "benchmarking-product-v1",
         "schemas": []
       },
       {
@@ -15988,7 +16470,7 @@
         "name": "@jinn-network/benchmarking-evidence",
         "path": "packages/benchmarking/evidence",
         "profiles": [],
-        "releaseGroup": "implementations-v1",
+        "releaseGroup": "benchmarking-product-v1",
         "schemas": []
       },
       {
@@ -15999,7 +16481,7 @@
         "name": "@jinn-network/benchmarking-interop",
         "path": "packages/benchmarking/interop",
         "profiles": [],
-        "releaseGroup": "implementations-v1",
+        "releaseGroup": "benchmarking-product-v1",
         "schemas": []
       },
       {
@@ -16008,18 +16490,7 @@
         "name": "@jinn-network/benchmarking-local",
         "path": "packages/benchmarking/local",
         "profiles": [],
-        "releaseGroup": "implementations-v1",
-        "schemas": []
-      },
-      {
-        "conformance": [],
-        "fixtures": [
-          "fixtures"
-        ],
-        "name": "@jinn-network/benchmarking-marketplace",
-        "path": "packages/benchmarking/marketplace",
-        "profiles": [],
-        "releaseGroup": "implementations-v1",
+        "releaseGroup": "benchmarking-product-v1",
         "schemas": []
       },
       {
@@ -16028,7 +16499,7 @@
         "name": "@jinn-network/benchmarking-native-capture",
         "path": "packages/benchmarking/native-capture",
         "profiles": [],
-        "releaseGroup": "implementations-v1",
+        "releaseGroup": "benchmarking-product-v1",
         "schemas": []
       },
       {
@@ -16037,7 +16508,7 @@
         "name": "@jinn-network/benchmarking-protocol",
         "path": "packages/benchmarking/protocol",
         "profiles": [],
-        "releaseGroup": "sealed-platform-v1",
+        "releaseGroup": "benchmarking-product-v1",
         "schemas": []
       },
       {
@@ -16046,7 +16517,7 @@
         "name": "@jinn-network/benchmarking-publication",
         "path": "packages/benchmarking/publication",
         "profiles": [],
-        "releaseGroup": "implementations-v1",
+        "releaseGroup": "benchmarking-product-v1",
         "schemas": []
       },
       {
@@ -16057,7 +16528,7 @@
         "name": "@jinn-network/benchmarking-records",
         "path": "packages/benchmarking/records",
         "profiles": [],
-        "releaseGroup": "sealed-platform-v1",
+        "releaseGroup": "benchmarking-product-v1",
         "schemas": [
           "schemas"
         ]
@@ -16068,7 +16539,7 @@
         "name": "@jinn-network/benchmarking-run",
         "path": "packages/benchmarking/run",
         "profiles": [],
-        "releaseGroup": "implementations-v1",
+        "releaseGroup": "benchmarking-product-v1",
         "schemas": []
       },
       {
@@ -16081,7 +16552,7 @@
         "name": "@jinn-network/benchmarking-testing",
         "path": "packages/benchmarking/testing",
         "profiles": [],
-        "releaseGroup": "sealed-platform-v1",
+        "releaseGroup": "benchmarking-product-v1",
         "schemas": []
       },
       {
@@ -16108,17 +16579,6 @@
         "name": "@jinn-network/record-discovery-client",
         "path": "packages/discovery/client",
         "profiles": [],
-        "releaseGroup": "implementations-v1",
-        "schemas": []
-      },
-      {
-        "conformance": [],
-        "fixtures": [],
-        "name": "@jinn-network/record-discovery-facts-benchmarking",
-        "path": "packages/discovery/facts/benchmarking",
-        "profiles": [
-          "profiles"
-        ],
         "releaseGroup": "implementations-v1",
         "schemas": []
       },
@@ -16248,6 +16708,15 @@
         "fixtures": [],
         "name": "@jinn-network/record-discovery-transport-http",
         "path": "packages/discovery/transport-http",
+        "profiles": [],
+        "releaseGroup": "implementations-v1",
+        "schemas": []
+      },
+      {
+        "conformance": [],
+        "fixtures": [],
+        "name": "@jinn-network/verify",
+        "path": "packages/discovery/verification",
         "profiles": [],
         "releaseGroup": "implementations-v1",
         "schemas": []
@@ -16989,76 +17458,6 @@
       },
       {
         "field": "profile",
-        "identifier": "https://spec.jinn.network/facts/benchmark-accounting/v1",
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "path": "packages/discovery/facts/benchmarking/profiles/benchmark-accounting.v1.json"
-      },
-      {
-        "field": "profile",
-        "identifier": "https://spec.jinn.network/facts/benchmark-accounting/v2",
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "path": "packages/discovery/facts/benchmarking/profiles/benchmark-accounting.v2.json"
-      },
-      {
-        "field": "profile",
-        "identifier": "https://spec.jinn.network/facts/benchmark-matrix/v1",
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "path": "packages/discovery/facts/benchmarking/profiles/matrix.v1.json"
-      },
-      {
-        "field": "profile",
-        "identifier": "https://spec.jinn.network/facts/benchmark-matrix/v2",
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "path": "packages/discovery/facts/benchmarking/profiles/matrix.v2.json"
-      },
-      {
-        "field": "profile",
-        "identifier": "https://spec.jinn.network/facts/benchmark-report/v1",
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "path": "packages/discovery/facts/benchmarking/profiles/report.v1.json"
-      },
-      {
-        "field": "profile",
-        "identifier": "https://spec.jinn.network/facts/benchmark-report/v2",
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "path": "packages/discovery/facts/benchmarking/profiles/report.v2.json"
-      },
-      {
-        "field": "profile",
-        "identifier": "https://spec.jinn.network/facts/benchmark-run/v1",
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "path": "packages/discovery/facts/benchmarking/profiles/run.v1.json"
-      },
-      {
-        "field": "profile",
-        "identifier": "https://spec.jinn.network/facts/benchmark-run/v2",
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "path": "packages/discovery/facts/benchmarking/profiles/run.v2.json"
-      },
-      {
-        "field": "profile",
-        "identifier": "https://spec.jinn.network/facts/benchmark/v1",
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "path": "packages/discovery/facts/benchmarking/profiles/benchmark.v1.json"
-      },
-      {
-        "field": "profile",
-        "identifier": "https://spec.jinn.network/facts/benchmark/v2",
-        "kind": "profiles",
-        "package": "@jinn-network/record-discovery-facts-benchmarking",
-        "path": "packages/discovery/facts/benchmarking/profiles/benchmark.v2.json"
-      },
-      {
-        "field": "profile",
         "identifier": "https://spec.jinn.network/facts/chain-environment/v1",
         "kind": "profiles",
         "package": "@jinn-network/record-discovery-facts-chain-environments",
@@ -17488,15 +17887,6 @@
         "implementations-v1": {
           "packages": [
             "@jinn-network/attestation-issuer",
-            "@jinn-network/benchmarking-aggregate",
-            "@jinn-network/benchmarking-evaluation",
-            "@jinn-network/benchmarking-evidence",
-            "@jinn-network/benchmarking-interop",
-            "@jinn-network/benchmarking-local",
-            "@jinn-network/benchmarking-marketplace",
-            "@jinn-network/benchmarking-native-capture",
-            "@jinn-network/benchmarking-publication",
-            "@jinn-network/benchmarking-run",
             "@jinn-network/chain-environment-verification",
             "@jinn-network/chain-scenarios",
             "@jinn-network/chain-state-extraction",
@@ -17523,7 +17913,6 @@
             "@jinn-network/marketplace-testing",
             "@jinn-network/marketplace-venue-base",
             "@jinn-network/record-discovery-client",
-            "@jinn-network/record-discovery-facts-benchmarking",
             "@jinn-network/record-discovery-facts-chain-environments",
             "@jinn-network/record-discovery-facts-environments",
             "@jinn-network/record-discovery-facts-evidence",
@@ -17549,7 +17938,8 @@
             "@jinn-network/task-posting",
             "@jinn-network/trust-observation",
             "@jinn-network/trust-resolve",
-            "@jinn-network/trust-testing"
+            "@jinn-network/trust-testing",
+            "@jinn-network/verify"
           ],
           "policy": {
             "canary": true,
@@ -17563,9 +17953,6 @@
         },
         "sealed-platform-v1": {
           "packages": [
-            "@jinn-network/benchmarking-protocol",
-            "@jinn-network/benchmarking-records",
-            "@jinn-network/benchmarking-testing",
             "@jinn-network/chain-environment-record",
             "@jinn-network/environment-record",
             "@jinn-network/evidence-offer",
@@ -17591,18 +17978,6 @@
       },
       "packages": [
         "@jinn-network/attestation-issuer",
-        "@jinn-network/benchmarking-aggregate",
-        "@jinn-network/benchmarking-evaluation",
-        "@jinn-network/benchmarking-evidence",
-        "@jinn-network/benchmarking-interop",
-        "@jinn-network/benchmarking-local",
-        "@jinn-network/benchmarking-marketplace",
-        "@jinn-network/benchmarking-native-capture",
-        "@jinn-network/benchmarking-protocol",
-        "@jinn-network/benchmarking-publication",
-        "@jinn-network/benchmarking-records",
-        "@jinn-network/benchmarking-run",
-        "@jinn-network/benchmarking-testing",
         "@jinn-network/chain-environment-record",
         "@jinn-network/chain-environment-verification",
         "@jinn-network/chain-scenarios",
@@ -17634,7 +18009,6 @@
         "@jinn-network/marketplace-testing",
         "@jinn-network/marketplace-venue-base",
         "@jinn-network/record-discovery-client",
-        "@jinn-network/record-discovery-facts-benchmarking",
         "@jinn-network/record-discovery-facts-chain-environments",
         "@jinn-network/record-discovery-facts-environments",
         "@jinn-network/record-discovery-facts-evidence",
@@ -17666,7 +18040,8 @@
         "@jinn-network/trust-core",
         "@jinn-network/trust-observation",
         "@jinn-network/trust-resolve",
-        "@jinn-network/trust-testing"
+        "@jinn-network/trust-testing",
+        "@jinn-network/verify"
       ],
       "trustedPublishers": [
         {
@@ -17731,17 +18106,6 @@
           "environment": "npm-publish",
           "organization": "Jinn-Network",
           "package": "@jinn-network/benchmarking-local",
-          "provider": "GitHub Actions",
-          "repository": "mono",
-          "workflow": "stack-npm-publish.yml"
-        },
-        {
-          "allowedActions": [
-            "npm publish"
-          ],
-          "environment": "npm-publish",
-          "organization": "Jinn-Network",
-          "package": "@jinn-network/benchmarking-marketplace",
           "provider": "GitHub Actions",
           "repository": "mono",
           "workflow": "stack-npm-publish.yml"
@@ -18159,17 +18523,6 @@
           ],
           "environment": "npm-publish",
           "organization": "Jinn-Network",
-          "package": "@jinn-network/record-discovery-facts-benchmarking",
-          "provider": "GitHub Actions",
-          "repository": "mono",
-          "workflow": "stack-npm-publish.yml"
-        },
-        {
-          "allowedActions": [
-            "npm publish"
-          ],
-          "environment": "npm-publish",
-          "organization": "Jinn-Network",
           "package": "@jinn-network/record-discovery-facts-chain-environments",
           "provider": "GitHub Actions",
           "repository": "mono",
@@ -18515,23 +18868,71 @@
           "provider": "GitHub Actions",
           "repository": "mono",
           "workflow": "stack-npm-publish.yml"
+        },
+        {
+          "allowedActions": [
+            "npm publish"
+          ],
+          "environment": "npm-publish",
+          "organization": "Jinn-Network",
+          "package": "@jinn-network/verify",
+          "provider": "GitHub Actions",
+          "repository": "mono",
+          "workflow": "stack-npm-publish.yml"
         }
       ]
     }
   },
   "releaseGroups": {
+    "benchmarking-product-v1": {
+      "allowedClassifications": [
+        "product"
+      ],
+      "allowedDependencyReleaseGroups": [
+        "benchmarking-product-v1",
+        "implementations-v1",
+        "sealed-platform-v1"
+      ],
+      "canary": true,
+      "expectedPackageCount": 11,
+      "packages": [
+        "@jinn-network/benchmarking-aggregate",
+        "@jinn-network/benchmarking-evaluation",
+        "@jinn-network/benchmarking-evidence",
+        "@jinn-network/benchmarking-interop",
+        "@jinn-network/benchmarking-local",
+        "@jinn-network/benchmarking-native-capture",
+        "@jinn-network/benchmarking-protocol",
+        "@jinn-network/benchmarking-publication",
+        "@jinn-network/benchmarking-records",
+        "@jinn-network/benchmarking-run",
+        "@jinn-network/benchmarking-testing"
+      ],
+      "publishPolicies": [
+        "canary-only"
+      ],
+      "requiredGateIds": [
+        "benchmarking-ci"
+      ],
+      "stable": false,
+      "stackPublished": false
+    },
     "colophon-claims-v1": {
       "allowedClassifications": [
         "product"
       ],
       "allowedDependencyReleaseGroups": [
+        "benchmarking-product-v1",
         "colophon-claims-v1",
         "implementations-v1",
         "sealed-platform-v1"
       ],
       "canary": false,
-      "expectedPackageCount": 1,
+      "expectedPackageCount": 4,
       "packages": [
+        "@colophon-claims/check",
+        "@colophon-claims/cli",
+        "@colophon-claims/core",
         "@colophon-claims/verify"
       ],
       "publishPolicies": [
@@ -18623,18 +19024,9 @@
         "sealed-platform-v1"
       ],
       "canary": true,
-      "expectedPackageCount": 63,
+      "expectedPackageCount": 54,
       "packages": [
         "@jinn-network/attestation-issuer",
-        "@jinn-network/benchmarking-aggregate",
-        "@jinn-network/benchmarking-evaluation",
-        "@jinn-network/benchmarking-evidence",
-        "@jinn-network/benchmarking-interop",
-        "@jinn-network/benchmarking-local",
-        "@jinn-network/benchmarking-marketplace",
-        "@jinn-network/benchmarking-native-capture",
-        "@jinn-network/benchmarking-publication",
-        "@jinn-network/benchmarking-run",
         "@jinn-network/chain-environment-verification",
         "@jinn-network/chain-scenarios",
         "@jinn-network/chain-state-extraction",
@@ -18661,7 +19053,6 @@
         "@jinn-network/marketplace-testing",
         "@jinn-network/marketplace-venue-base",
         "@jinn-network/record-discovery-client",
-        "@jinn-network/record-discovery-facts-benchmarking",
         "@jinn-network/record-discovery-facts-chain-environments",
         "@jinn-network/record-discovery-facts-environments",
         "@jinn-network/record-discovery-facts-evidence",
@@ -18687,13 +19078,13 @@
         "@jinn-network/task-posting",
         "@jinn-network/trust-observation",
         "@jinn-network/trust-resolve",
-        "@jinn-network/trust-testing"
+        "@jinn-network/trust-testing",
+        "@jinn-network/verify"
       ],
       "publishPolicies": [
         "canary-and-stable"
       ],
       "requiredGateIds": [
-        "benchmarking-ci",
         "contracts-ci",
         "environments-ci",
         "evidence-ci",
@@ -18753,11 +19144,8 @@
         "sealed-platform-v1"
       ],
       "canary": true,
-      "expectedPackageCount": 14,
+      "expectedPackageCount": 11,
       "packages": [
-        "@jinn-network/benchmarking-protocol",
-        "@jinn-network/benchmarking-records",
-        "@jinn-network/benchmarking-testing",
         "@jinn-network/chain-environment-record",
         "@jinn-network/environment-record",
         "@jinn-network/evidence-offer",
@@ -18774,7 +19162,6 @@
         "canary-and-stable"
       ],
       "requiredGateIds": [
-        "benchmarking-ci",
         "environments-ci",
         "evidence-ci",
         "record-discovery-ci",
@@ -18792,6 +19179,7 @@
         "transitional"
       ],
       "allowedDependencyReleaseGroups": [
+        "benchmarking-product-v1",
         "colophon-claims-v1",
         "experimental-lifecycle-notifications",
         "experimental-policy",
@@ -18802,10 +19190,8 @@
         "transitional-or-private"
       ],
       "canary": false,
-      "expectedPackageCount": 12,
+      "expectedPackageCount": 10,
       "packages": [
-        "@colophon-claims/cli",
-        "@colophon-claims/core",
         "@colophon-claims/web",
         "@jinn-network/broadcast-bot",
         "@jinn-network/chain-only-gate-harness",
@@ -18856,6 +19242,22 @@
         "reason": "The operator is being recomposed onto cataloged platform applications.",
         "status": "independently published during recomposition",
         "sunsetCondition": "The operator-daemon cutover is complete and the legacy release coupling is retired."
+      }
+    },
+    {
+      "name": "@colophon-claims/verify",
+      "path": "packages/benchmark-product/verify",
+      "publishPolicy": "independent",
+      "releaseGroup": "colophon-claims-v1",
+      "replacedBy": [
+        "@colophon-claims/check"
+      ],
+      "stability": "deprecated",
+      "supersedes": [],
+      "transition": {
+        "reason": "The checker publishes as @colophon-claims/check; this name stays as a permanent passthrough alias so sealed bundle instructions never 404 (issue #4188).",
+        "status": "permanent passthrough alias re-released with every checker version",
+        "sunsetCondition": "none planned"
       }
     },
     {

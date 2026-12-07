@@ -44,10 +44,13 @@ jobs:
     name: Publish package
     if: (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success') || github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'client-v') || startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
-    # Stable publish reruns the CI-safe release gates. The live olas-rails-smoke
-    # execute mode and app-first testnet gates require local operator config and
-    # funding; those stay in `yarn release:client --prepare` before Captain
-    # publishes the GitHub Release.
+    # Stable publish verifies the release gates, never re-runs them: the
+    # two-gate guard below queries the SHA-bound hermetic-gate and
+    # environment-suite check-runs on the release commit and executes none of
+    # their tests. The live olas-rails-smoke execute mode and app-first testnet
+    # gates require local operator config and funding; those stay in
+    # `yarn release:client --prepare` before Captain publishes the GitHub
+    # Release.
     timeout-minutes: 90
     environment: npm-publish
     env:
@@ -95,8 +98,12 @@ jobs:
           cache-dependency-path: operator/yarn.lock
       # Trusted publishing requires npm >=11.5.1. Pin a newer CLI so recovery
       # dispatches pick up npm registry/provenance fixes without changing the
-      # release candidate payload.
-      - run: npm install -g npm@11.16.0
+      # release candidate payload. The pin is 11.19.0 because `yarn pack:smoke`
+      # installs the packed packages with this npm, and an npm older than 11.19.0 can
+      # die with "Cannot read properties of null (reading 'edgesOut')" on the
+      # conflicting optional peers of `vitest@4.1.12` (#5079, #5094). The other
+      # package lanes pin the same version.
+      - run: npm install -g npm@11.19.0
       - run: corepack enable
       - run: yarn install --immutable
       # Keep the publish test environment aligned with CI. Some client unit
@@ -316,17 +323,20 @@ jobs:
           npm publish --access public --tag canary
 
       - name: Validate client canary gitHead
+        # npm processes a publish asynchronously, so the version can reach
+        # `npm view` minutes after `npm publish` returns. Poll for up to 10
+        # minutes, the same budget as the SDK lane in sdk-npm-publish.yml.
         if: steps.meta.outputs.dist_tag == 'canary'
         shell: bash
         env:
           PACKAGE_SPEC: '@jinn-network/operator@${{ steps.meta.outputs.publish_version }}'
         run: |
-          for _ in $(seq 1 30); do
+          for _ in $(seq 1 120); do
             PUBLISHED_HEAD="$(npm view "${PACKAGE_SPEC}" gitHead 2>/dev/null || true)"
             if [ "${PUBLISHED_HEAD}" = "${JINN_BUILD_COMMIT}" ]; then
               exit 0
             fi
-            sleep 2
+            sleep 5
           done
           echo "::error::${PACKAGE_SPEC} gitHead did not resolve to ${JINN_BUILD_COMMIT}"
           exit 1
@@ -517,17 +527,19 @@ jobs:
           npm publish --access public
 
       - name: Validate stable client gitHead
+        # Same asynchronous publish processing as the canary validation above:
+        # poll for up to 10 minutes.
         if: steps.meta.outputs.dist_tag == 'latest'
         shell: bash
         env:
           PACKAGE_SPEC: '@jinn-network/operator@${{ steps.meta.outputs.publish_version }}'
         run: |
-          for _ in $(seq 1 30); do
+          for _ in $(seq 1 120); do
             PUBLISHED_HEAD="$(npm view "${PACKAGE_SPEC}" gitHead 2>/dev/null || true)"
             if [ "${PUBLISHED_HEAD}" = "${JINN_BUILD_COMMIT}" ]; then
               exit 0
             fi
-            sleep 2
+            sleep 5
           done
           echo "::error::${PACKAGE_SPEC} gitHead did not resolve to ${JINN_BUILD_COMMIT}"
           exit 1

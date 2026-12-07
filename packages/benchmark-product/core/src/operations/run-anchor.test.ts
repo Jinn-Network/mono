@@ -22,17 +22,17 @@ import {
   parseExactAnchorEvidence,
 } from "@jinn-network/trust-core";
 import type { AnchorProofSource } from "@jinn-network/trust-core";
-import { nodeCryptoAnchorPorts } from "@colophon-claims/verify";
+import { nodeCryptoAnchorPorts } from "@colophon-claims/check";
 import {
   KIT_AUTHORITY_SEED,
   KIT_BITCOIN_BLOCK_HEIGHT,
   KIT_CALENDAR_URI,
-  buildLinearOtsProof,
+  buildOtsCalendarNodeBody,
   createFixtureAuthority,
 } from "@jinn-network/trust-testing";
 import { readAuditEntries } from "../audit/journal.js";
 import { atomicWriteFileSync } from "../fs/atomic.js";
-import { OPENTIMESTAMPS_PROOF_MEDIA_TYPE, RFC3161_TOKEN_MEDIA_TYPE } from "../anchor/profiles.js";
+import { OPENTIMESTAMPS_PROOF_MEDIA_TYPE, PRODUCIBLE_ANCHOR_PROFILES, RFC3161_TOKEN_MEDIA_TYPE } from "../anchor/profiles.js";
 import { parseDetachedOtsProof, toHex } from "../anchor/opentimestamps.js";
 import type { AnchorHttpFetch } from "../anchor/sources.js";
 import { readRunState, writeRunState } from "../run/state.js";
@@ -114,15 +114,15 @@ function rfc3161SourceFor(
   };
 }
 
-/** A calendar's bare-node answer: the kit's proof minus its 36-byte detached-file header. */
+/** A calendar's bare-node answer: the kit's proof minus its detached-file header. */
 function calendarBody(height?: number): Uint8Array {
-  return buildLinearOtsProof({
+  return buildOtsCalendarNodeBody({
     fileDigest: new Uint8Array(32),
     operations: [{ kind: "append", argument: Uint8Array.of(0x6a, 0x69, 0x6e, 0x6e) }, { kind: "sha256" }],
     attestations: height === undefined
       ? [{ kind: "pending", uri: KIT_CALENDAR_URI }]
       : [{ kind: "bitcoin", height }],
-  }).subarray(31 + 1 + 1 + 32);
+  });
 }
 
 /** A transport that stamps, then answers the upgrade query once `confirmed` flips. */
@@ -461,6 +461,10 @@ describe("runAnchor — refusal matrix", () => {
     expect(outcome.ok).toBe(false);
     if (outcome.ok) return;
     expect(outcome.error.code).toBe("venue-unavailable");
+    // Issue #4951: the refusal a claimant meets first has to say what to supply. No endpoint ships
+    // as a default, so it says one must be given, and it names every provider value that works.
+    expect(outcome.error.detail).toContain("an endpoint must be supplied");
+    for (const profile of PRODUCIBLE_ANCHOR_PROFILES) expect(outcome.error.detail).toContain(profile);
   }, 60_000);
 
   test("refuses venue-unavailable when the draft disables anchoring and the caller names nothing", async () => {
@@ -497,6 +501,9 @@ describe("runAnchor — refusal matrix", () => {
     expect(outcome.ok).toBe(false);
     if (outcome.ok) return;
     expect(outcome.error.code).toBe("venue-unavailable");
+    // Issue #4951: a guessed provider is answered with the values that are accepted, the same list
+    // the `anchoring configure` refusal gives.
+    for (const profile of PRODUCIBLE_ANCHOR_PROFILES) expect(outcome.error.detail).toContain(profile);
   }, 60_000);
 
   test("verify-before-store: a tampered proof is refused venue-unverifiable and nothing is written", async () => {

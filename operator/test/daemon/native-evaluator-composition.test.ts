@@ -37,6 +37,7 @@ import {
   type NativeEvaluatorCompositionInput,
 } from "../../src/daemon/native-evaluator-composition.js";
 import { openRoleIdentitySet } from "../../src/daemon/role-identities.js";
+import { fakeTrust } from "../_support/native-trust.js";
 
 const AGENT = "urn:jinn:evaluator:golden";
 const EVALUATOR_ADDRESS = `0x${"2".repeat(40)}` as const;
@@ -123,6 +124,7 @@ async function fixture(input: {
     password: "operator-password",
     agent: AGENT,
     bindingResolver: resolver,
+    revocationAuthority: fakeTrust({ bindingResolver: resolver }),
     now: () => new Date("2026-08-02T12:00:00.000Z"),
   });
   const modulePath = join(root, "prediction-evaluator-deployment.mjs");
@@ -146,6 +148,7 @@ async function fixture(input: {
   const backend = {
     shutdown: vi.fn(async () => { lifecycle.push("backend"); }),
     getDeliverySignature: vi.fn(),
+    reconcileNonterminal: vi.fn(async () => []),
   } as unknown as LocalTaskExecutionBackend;
   const evidence = {
     repository: {
@@ -213,6 +216,9 @@ describe("native evaluator production composition", () => {
   it("selects evaluator custody and the exact prediction deployment without solver runtime fallbacks", async () => {
     const value = await fixture();
     const composition = await buildNativeEvaluatorComposition(value.config);
+    // #4397: untracked nonterminal attempts converge at boot, before any coordinator runs.
+    expect((value.backend as unknown as { reconcileNonterminal: ReturnType<typeof vi.fn> }).reconcileNonterminal)
+      .toHaveBeenCalledTimes(1);
     const config = value.backendConfigs[0]!;
     expect(config.launchers).toHaveLength(1);
     expect(config.launchers[0]!.capabilities().taskProfiles).toEqual([

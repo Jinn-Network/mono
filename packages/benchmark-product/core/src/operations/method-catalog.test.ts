@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { BenchmarkProductError } from "../errors.js";
+import { officialTerminalBench21TaskNames } from "../intake/terminal-bench-2-1.js";
 import {
   HARBOR_SELECTION_SCHEMA,
   INSPECT_SELECTION_SCHEMA,
@@ -372,6 +373,117 @@ describe("resolveMethodOperand", () => {
     const error = refuse(() => resolveMethodOperand({ ref: "apex-agents", cwd: dir, n: "3", hostPath }));
     expect(error.code).toBe("invalid-invocation");
     expect(error.issues[0]?.path).toBe("--n");
+  });
+
+  test("--n 1 on Terminal-Bench 2.1 slices the official slate without a Harbor registry", () => {
+    const dir = cwd();
+    const hostPath = join(dir, "host.json");
+    writeFileSync(hostPath, "{}");
+    const one = resolveMethodOperand({
+      ref: "terminal-bench-2.1",
+      cwd: dir,
+      n: "1",
+      hostPath,
+    });
+    expect(one).toMatchObject({
+      kind: "catalog",
+      catalogId: "terminal-bench-2.1",
+      coverage: "one_task",
+    });
+    if (one.kind !== "catalog") return;
+    expect(one.selectedIds).toBeUndefined();
+
+    const two = resolveMethodOperand({
+      ref: "terminal-bench-2.1",
+      cwd: dir,
+      n: "2",
+      hostPath,
+    });
+    expect(two).toMatchObject({
+      kind: "catalog",
+      coverage: "custom",
+      selectedIds: officialTerminalBench21TaskNames().slice(0, 2),
+    });
+
+    const error = refuse(() => resolveMethodOperand({ ref: "terminal-bench-2.1", cwd: dir, hostPath, n: "90" }));
+    expect(error.code).toBe("invalid-invocation");
+    expect(error.issues[0]?.path).toBe("--n");
+    expect(error.message).toMatch(/official Terminal-Bench 2\.1 slate \(89\)/u);
+  });
+
+  test("terminal-bench-2.1 binds without --host, because it reads nothing from it (issue #4949)", () => {
+    const dir = cwd();
+    const withoutHost = resolveMethodOperand({ ref: "terminal-bench-2.1", cwd: dir, slice: "10" });
+    expect(withoutHost).toMatchObject({
+      kind: "catalog",
+      catalogId: "terminal-bench-2.1",
+      coverage: "ten_task",
+      host: {},
+    });
+    expect(resolveMethodOperand({ ref: "terminal-bench-2.1", cwd: dir, n: "1" })).toMatchObject({ coverage: "one_task" });
+    expect(resolveMethodOperand({ ref: "terminal-bench-2.1", cwd: dir, ids: "fix-git" })).toMatchObject({
+      coverage: "custom",
+      selectedIds: ["fix-git"],
+    });
+
+    // The flag stays accepted, and a file that was named is still read: a path that does not exist
+    // is a typo the claimant should hear about, not a value to drop silently.
+    const hostPath = join(dir, "host.json");
+    writeFileSync(hostPath, JSON.stringify({ executable: "/bin/harbor" }));
+    expect(resolveMethodOperand({ ref: "terminal-bench-2.1", cwd: dir, slice: "10", hostPath })).toMatchObject({
+      coverage: "ten_task",
+      host: { executable: "/bin/harbor" },
+    });
+    const missing = refuse(() => resolveMethodOperand({
+      ref: "terminal-bench-2.1",
+      cwd: dir,
+      slice: "10",
+      hostPath: join(dir, "missing.json"),
+    }));
+    expect(missing.code).toBe("validation");
+    expect(missing.issues[0]?.path).toBe("--host");
+  });
+
+  test("only terminal-bench-2.1 declares --host optional; every other catalog id still requires it", () => {
+    expect(listMethodCatalog().filter((row) => !row.hostRequired).map((row) => row.id)).toEqual(["terminal-bench-2.1"]);
+    const dir = cwd();
+    for (const row of listMethodCatalog()) {
+      if (!row.hostRequired) continue;
+      const error = refuse(() => resolveMethodOperand({ ref: row.id, cwd: dir, slice: "1" }));
+      expect(error.code, row.id).toBe("invalid-invocation");
+      expect(error.issues[0]?.path, row.id).toBe("--host");
+    }
+  });
+
+  test("--replicates is a positive integer that only the terminal-bench-2.1 catalog id carries", () => {
+    const dir = cwd();
+    // Absent, the resolved method carries no count: the bind then leaves the draft's own.
+    expect(resolveMethodOperand({ ref: "terminal-bench-2.1", cwd: dir, slice: "10" })).not.toHaveProperty("replicates");
+    for (const coverage of [{ slice: "all" }, { ids: "fix-git" }, { n: "1" }, { n: "20" }]) {
+      expect(resolveMethodOperand({ ref: "terminal-bench-2.1", cwd: dir, ...coverage, replicates: "5" }))
+        .toMatchObject({ kind: "catalog", catalogId: "terminal-bench-2.1", replicates: 5 });
+    }
+    for (const replicates of ["0", "01", "-1", "1.5", "five", ""]) {
+      const error = refuse(() => resolveMethodOperand({ ref: "terminal-bench-2.1", cwd: dir, slice: "10", replicates }));
+      expect(error.code, replicates).toBe("invalid-invocation");
+      expect(error.issues[0]?.path, replicates).toBe("--replicates");
+    }
+  });
+
+  test("refuses --replicates on every other catalog id and on a file, which would ignore it", () => {
+    const dir = cwd();
+    const hostPath = join(dir, "host.json");
+    writeFileSync(hostPath, JSON.stringify({ executable: "/bin/true" }));
+    for (const row of listMethodCatalog()) {
+      if (row.id === "terminal-bench-2.1") continue;
+      const error = refuse(() => resolveMethodOperand({ ref: row.id, cwd: dir, slice: "1", hostPath, replicates: "5" }));
+      expect(error.code, row.id).toBe("invalid-invocation");
+      expect(error.issues[0]?.path, row.id).toBe("--replicates");
+      expect(error.message, row.id).toContain("only valid with the terminal-bench-2.1 catalog id");
+    }
+    const filePath = join(dir, "method.json");
+    writeFileSync(filePath, JSON.stringify({ schema: TERMINAL_BENCH_2_1_SELECTION_SCHEMA, coverage: "ten_task" }));
+    expect(refuse(() => resolveMethodOperand({ ref: filePath, cwd: dir, replicates: "5" })).issues[0]?.path).toBe("--replicates");
   });
 
   test("relative file refs resolve from cwd", () => {

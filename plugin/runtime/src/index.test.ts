@@ -56,13 +56,15 @@ describe("public surface", () => {
       "SESSION_ID_PROPERTY",
       "STOPWORDS",
       "SUMMARY_TERM_WEIGHT",
+      "SYNC_ABORTED_REASON",
+      "SYNC_TRUNCATED_REASON",
       "TARGET_BASE_PROPERTY",
       "TRACE_ARTIFACT_MEDIA_TYPE",
       "TRACE_BUILDER_ID",
       "TRACE_BUILDER_VERSION",
       "TRACE_RECORD_IDENTIFIER_PROPERTY",
       "TRUNCATION_TAIL",
-      "UNVERIFIED_CHAIN_ACKNOWLEDGEMENT",
+      "UNVERIFIED_CHAIN_ACKNOWLEDGMENT",
       "adaptAnnouncementEntry",
       "assertSafeSessionId",
       "buildFinalizeInput",
@@ -141,6 +143,43 @@ describe("public surface", () => {
   test("does not export the binary's entry point", () => {
     expect("main" in runtime).toBe(false);
     expect("BinIo" in runtime).toBe(false);
+  });
+
+  test("the chain-verification truncation vocabulary is reachable from the root (#4481)", () => {
+    // `ChainVerificationInput.truncation` is typed as `WalkTruncation`; a
+    // consumer naming that field needs the type and its reason constants
+    // from the same surface. The type-level reference is proven by `tsc`.
+    const truncation: runtime.WalkTruncation = "bound";
+    expect(truncation).toBe("bound");
+    expect(runtime.SYNC_TRUNCATED_REASON).toBe("sync-truncated");
+    expect(runtime.SYNC_ABORTED_REASON).toBe("sync-aborted");
+  });
+
+  test("the chain-verification vocabulary is reachable through the mirror options (#4581)", () => {
+    // The recorded posture (`plugin/runtime/README.md`, Chain verification) is that the
+    // five chain-verification types are named from the root, so a consumer annotating an
+    // implementation of `CreateCorpusMirrorOptions["chainVerification"]` can import
+    // `ChainVerificationInput`, `HeadRevalidationInput` and `ChainVerificationOutcome`
+    // instead of deriving them. `tsc` proves that; it does not prove any caller must, and
+    // the sibling-package types those inputs carry (`SourceIdentity`, `SourceHead`,
+    // `DsseEnvelope`, `SyncedEntry`) are not re-exported, so this block does not name them.
+    // The one runtime assertion below just keeps the block executable.
+    const verification: runtime.CreateCorpusMirrorOptions["chainVerification"] = {
+      mode: "unverified",
+      async verify(
+        input: runtime.ChainVerificationInput,
+      ): Promise<runtime.ChainVerificationOutcome> {
+        return input.truncation === "none"
+          ? { status: "ok" }
+          : { status: "rejected", reason: runtime.SYNC_TRUNCATED_REASON };
+      },
+      async revalidateHead(
+        _input: runtime.HeadRevalidationInput,
+      ): Promise<runtime.ChainVerificationOutcome> {
+        return { status: "rejected", reason: runtime.SYNC_ABORTED_REASON };
+      },
+    };
+    expect(verification.mode).toBe("unverified");
   });
 
   test("a consumer can build and run a runtime from the public surface alone", async () => {

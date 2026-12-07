@@ -70,6 +70,9 @@ const REQUIRED_PACKAGE_FIELDS = [
   'replacedBy',
 ];
 const PUBLIC_SURFACE_FIELDS = ['schemas', 'profiles', 'fixtures', 'conformance'];
+// The public-surface kinds that hold documents. A conformance entry is an export of code,
+// so it is never vendored from a spec release.
+const VENDORED_SURFACE_FIELDS = ['schemas', 'profiles', 'fixtures'];
 const MANIFEST_EXCLUSION_CLASSIFICATIONS = new Set([
   'vendored',
   'fixture',
@@ -375,6 +378,10 @@ function validateTopLevel(catalog) {
   requireObject(catalog.tierRules, 'tierRules');
   requireObject(catalog.tierRules.allowedDependencies, 'tierRules.allowedDependencies');
   if (!Array.isArray(catalog.packages)) throw new Error('packages must be an array');
+  if (!Object.hasOwn(catalog, 'specPin')) {
+    throw new Error('specPin must be present; it is null while no spec release is pinned');
+  }
+  if (catalog.specPin !== null) requireObject(catalog.specPin, 'specPin');
   if (catalog.resolvableIdentifiers !== undefined && !Array.isArray(catalog.resolvableIdentifiers)) {
     throw new Error('resolvableIdentifiers must be an array');
   }
@@ -521,6 +528,9 @@ function validatePackageShape(pkg, index, catalog, repoRoot) {
       }
     }
   }
+  if ('pinned' in pkg && pkg.pinned !== true) {
+    throw new Error(`${pkg.name}.pinned must be true when present; leave it out for a package that is not vendored`);
+  }
   requireStringArray(pkg.supersedes, `${pkg.name}.supersedes`);
   requireStringArray(pkg.replacedBy, `${pkg.name}.replacedBy`);
   if (['deprecated', 'transitional'].includes(pkg.stability)) {
@@ -533,6 +543,40 @@ function validatePackageShape(pkg, index, catalog, repoRoot) {
   if (!group) throw new Error(`${pkg.name}: unknown release group ${pkg.releaseGroup}`);
   if (!group.publishPolicies.includes(pkg.publishPolicy)) {
     throw new Error(`${pkg.name}: publish policy ${pkg.publishPolicy} is not permitted by ${pkg.releaseGroup}`);
+  }
+}
+
+// DR-2026-09-03 decision 1: the catalog carries the pinned release of Jinn-Network/spec and
+// marks each package whose document surface is vendored from it. The block and the markers
+// are one statement, so they must agree in both directions: `specPin: null` with no marker
+// is the explicit "no release is pinned yet" state, and a pin names at least one pinned
+// package in every release group it carries a manifest digest for.
+function validateSpecPin(catalog) {
+  const pin = catalog.specPin;
+  const pinned = catalog.packages.filter((pkg) => pkg.pinned === true);
+  if (pin === null) {
+    if (pinned.length > 0) {
+      throw new Error(`${pinned[0].name}: marked pinned but the catalog pins no spec release (specPin is null)`);
+    }
+    return;
+  }
+  for (const groupId of Object.keys(pin.groups)) {
+    if (!Object.hasOwn(catalog.releaseGroups, groupId)) {
+      throw new Error(`specPin.groups names unknown release group ${groupId}`);
+    }
+    if (!pinned.some((pkg) => pkg.releaseGroup === groupId)) {
+      throw new Error(`specPin pins release group ${groupId} but no package in it is marked pinned`);
+    }
+  }
+  for (const pkg of pinned) {
+    if (!Object.hasOwn(pin.groups, pkg.releaseGroup)) {
+      throw new Error(
+        `${pkg.name}: marked pinned but specPin carries no manifest digest for its release group ${pkg.releaseGroup}`,
+      );
+    }
+    if (VENDORED_SURFACE_FIELDS.every((field) => pkg.publicSurface[field].length === 0)) {
+      throw new Error(`${pkg.name}: marked pinned but declares no schemas, profiles, or fixtures to vendor`);
+    }
   }
 }
 
@@ -574,11 +618,15 @@ function validateReleaseGroups(catalog) {
       && members.every(({ publishPolicy }) => CANARY_PUBLISH_POLICIES.has(publishPolicy));
     const stableEligible = members.length > 0
       && members.every(({ publishPolicy }) => STABLE_PUBLISH_POLICIES.has(publishPolicy));
-    if (definition.stackPublished !== canaryEligible
-      || definition.canary !== canaryEligible
+    if (definition.canary !== canaryEligible
       || definition.stable !== stableEligible) {
       throw new Error(
         `releaseGroups.${groupId} publication flags must agree with every member publish policy`,
+      );
+    }
+    if (definition.stackPublished && !canaryEligible) {
+      throw new Error(
+        `releaseGroups.${groupId} cannot be stack-published unless every member publish policy is canary-eligible`,
       );
     }
   }
@@ -717,6 +765,7 @@ export function validatePlatformCatalog(catalog, { repoRoot, schemaPath = PLATFO
   validateTopLevel(catalog);
   validateDefinitions(catalog, root);
   catalog.packages.forEach((pkg, index) => validatePackageShape(pkg, index, catalog, root));
+  validateSpecPin(catalog);
   validateReleaseGroups(catalog);
   const manifests = validateManifestAgreement(catalog, root);
   validateDependencies(catalog, manifests, root);
@@ -753,9 +802,10 @@ export function loadCatalogPackages(repoRoot, { releaseGroup } = {}) {
     .sort((left, right) => (left.directory < right.directory ? -1 : left.directory > right.directory ? 1 : 0));
 }
 
-export function stackPublishedReleaseGroupIds(catalog) {
+// Callee groups before their dependents, so a group packs after the groups it compiles against.
+function orderedReleaseGroupIds(catalog, selected, label) {
   const ids = Object.entries(catalog.releaseGroups)
-    .filter(([, group]) => group.stackPublished === true)
+    .filter(([, group]) => selected(group))
     .map(([groupId]) => groupId);
   const idSet = new Set(ids);
   const remaining = new Set(ids);
@@ -769,13 +819,47 @@ export function stackPublishedReleaseGroupIds(catalog) {
       .sort();
     if (wave.length === 0) {
       throw new Error(
-        `dependency cycle among stack-published release groups: ${[...remaining].sort().join(', ')}`,
+        `dependency cycle among ${label} release groups: ${[...remaining].sort().join(', ')}`,
       );
     }
     for (const id of wave) remaining.delete(id);
     ordered.push(...wave);
   }
   return ordered;
+}
+
+// Stack-published groups are served at the protocol origin (spec.jinn.network) and are the
+// only groups eligible for a stable cut.
+export function stackPublishedReleaseGroupIds(catalog) {
+  return orderedReleaseGroupIds(catalog, (group) => group.stackPublished === true, 'stack-published');
+}
+
+function requireLane(lane) {
+  if (lane !== 'canary' && lane !== 'stable') {
+    throw new Error(`lane must be canary or stable, got ${lane ?? '<missing>'}`);
+  }
+}
+
+function inLane(group, lane) {
+  return lane === 'canary' ? group?.canary === true : group?.stackPublished === true;
+}
+
+// The groups platform verification builds, packs, and receipts on a lane. The canary lane is
+// every canary-eligible group: the stack-published groups plus any canary-only group that
+// publishes npm canaries but is never stack-published, such as benchmarking-product-v1
+// (DR-2026-09-03 section 3). The stable lane is exactly the stack-published groups.
+export function laneReleaseGroupIds(catalog, lane) {
+  requireLane(lane);
+  return orderedReleaseGroupIds(catalog, (group) => inLane(group, lane), `${lane}-lane`);
+}
+
+export function requireLaneReleaseGroup(catalog, releaseGroup, lane) {
+  requireLane(lane);
+  const definition = catalog.releaseGroups?.[releaseGroup];
+  if (!inLane(definition, lane)) {
+    throw new Error(`release group ${releaseGroup} is not verified on the ${lane} lane`);
+  }
+  return definition;
 }
 
 export function requireStackPublishedReleaseGroup(catalog, releaseGroup) {
@@ -806,8 +890,8 @@ export function resolveRequestedReleaseGroup(catalog, releaseGroup) {
   return defaultStackPublishedReleaseGroup(catalog);
 }
 
-export function stackPublishedRewriteNames(catalog, releaseGroup) {
-  requireStackPublishedReleaseGroup(catalog, releaseGroup);
+export function releaseGroupRewriteNames(catalog, releaseGroup, lane) {
+  requireLaneReleaseGroup(catalog, releaseGroup, lane);
   const allowed = new Set(catalog.releaseGroups[releaseGroup].allowedDependencyReleaseGroups);
   return new Set(
     catalog.packages
@@ -828,17 +912,22 @@ export function stackPublishedGroupArtifactPaths(verificationRoot, releaseGroup)
   };
 }
 
-export function loadStackPublishedCatalogPackages(repoRoot, { lane } = {}) {
+export function loadStackPublishedCatalogPackages(repoRoot) {
   const catalog = loadPlatformCatalog(repoRoot);
   const groups = stackPublishedReleaseGroupIds(catalog);
   if (groups.length === 0) {
     throw new Error('no stack-published release group is cataloged');
   }
-  return groups.flatMap((releaseGroup) => (
-    lane === undefined
-      ? loadCatalogPackages(repoRoot, { releaseGroup })
-      : loadPublishableCatalogPackages(repoRoot, { releaseGroup, lane })
-  ));
+  return groups.flatMap((releaseGroup) => loadCatalogPackages(repoRoot, { releaseGroup }));
+}
+
+// Every package that publishes on the lane: the union the npm trusted-publisher list covers.
+export function loadLanePublishableCatalogPackages(repoRoot, lane) {
+  const groups = laneReleaseGroupIds(loadPlatformCatalog(repoRoot), lane);
+  if (groups.length === 0) {
+    throw new Error(`no release group is eligible for ${lane} publication`);
+  }
+  return groups.flatMap((releaseGroup) => loadPublishableCatalogPackages(repoRoot, { releaseGroup, lane }));
 }
 
 export function loadPublishableCatalogPackages(repoRoot, {
@@ -856,7 +945,7 @@ export function loadPublishableCatalogPackages(repoRoot, {
       ? STABLE_PUBLISH_POLICIES
       : null;
   if (!allowedPolicies) throw new Error(`publication lane must be canary or stable, got ${lane}`);
-  const enabled = definition?.stackPublished === true && definition?.[lane] === true;
+  const enabled = definition?.[lane] === true && inLane(definition, lane);
   const members = catalog.packages.filter((pkg) => pkg.releaseGroup === releaseGroup);
   if (!enabled || members.length === 0
     || members.some(({ publishPolicy }) => !allowedPolicies.has(publishPolicy))) {

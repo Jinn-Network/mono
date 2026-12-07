@@ -2,7 +2,7 @@
 
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -13,6 +13,7 @@ import {
   spawnShim,
   writeShimCancellationCommand,
 } from "./shim.js";
+import { REMOVE_BUDGET_MS, removeAttemptTree } from "./attempt-tree-teardown.js";
 
 const dirs: string[] = [];
 const waitForJson = async (path: string): Promise<Record<string, unknown>> => {
@@ -32,7 +33,10 @@ const waitForExit = async (child: ChildProcess): Promise<void> => {
   if (child.exitCode !== null || child.signalCode !== null) return;
   await once(child, "exit");
 };
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => {
+  const deadline = Date.now() + REMOVE_BUDGET_MS;
+  for (const dir of dirs.splice(0)) removeAttemptTree(dir, deadline);
+});
 
 it("runs the real shim with fork-time attempt tags and records a natural exit 0", async () => {
   const root = mkdtempSync(join(tmpdir(), "jinn-shim-integration-"));
@@ -60,8 +64,10 @@ it("survives SIGTERM aimed at its group and remains the outcome recorder", async
   mkdirSync(metaDir, { recursive: true });
   mkdirSync(secretsDir, { recursive: true });
   // The harness's lifetime is causal on this test, not on a timer: it announces itself, then
-  // blocks until the test releases it. A timed harness can be reaped before the signal lands,
-  // which turns the assertion below into ESRCH noise instead of a statement about the shim.
+  // blocks until the test releases it. If the test fails first, afterEach removes the root, and
+  // the harness exits once its ready file is gone or the test process is gone. A timed harness
+  // can be reaped before the signal lands, which turns the assertion below into ESRCH noise
+  // instead of a statement about the shim.
   const child = spawnShim(
     { attemptId: "attempt-2", nonce: "nonce-2", metaDir, secretsDir },
     {
@@ -70,8 +76,10 @@ it("survives SIGTERM aimed at its group and remains the outcome recorder", async
         "-e",
         `const fs = require('node:fs');`
         + `fs.writeFileSync(${JSON.stringify(ready)}, '1');`
+        + `const owner = ${process.pid};`
         + `const timer = setInterval(() => {`
-        + ` if (fs.existsSync(${JSON.stringify(release)})) { clearInterval(timer); process.exit(0); }`
+        + ` let ownerAlive = true; try { process.kill(owner, 0); } catch { ownerAlive = false; }`
+        + ` if (!ownerAlive || fs.existsSync(${JSON.stringify(release)}) || !fs.existsSync(${JSON.stringify(ready)})) { clearInterval(timer); process.exit(0); }`
         + `}, 10);`,
       ],
       env: {},

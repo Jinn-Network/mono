@@ -18,13 +18,19 @@ const COLOPHON_SCOPE = '@colophon-claims/';
 const PRODUCT_PACKAGES = [
   ['core', '@colophon-claims/core', 'public'],
   ['cli', '@colophon-claims/cli', 'public'],
+  ['check', '@colophon-claims/check', 'public'],
+  // The name the checker published under first, kept as a passthrough alias so no sealed bundle
+  // instruction stops resolving. It is public, and it is built from nothing (issue #4188).
   ['verify', '@colophon-claims/verify', 'public'],
   ['web', '@colophon-claims/web', 'private'],
 ];
 const PACKAGE_VERSIONS = new Map([
-  ['@colophon-claims/core', '0.1.0'],
-  ['@colophon-claims/cli', '0.1.0'],
-  ['@colophon-claims/verify', '0.2.1'],
+  ['@colophon-claims/core', '0.1.1'],
+  ['@colophon-claims/cli', '0.1.1'],
+  ['@colophon-claims/check', '0.2.2'],
+  // The next free patch under @0.2: 0.2.1 is immutable on npm, and anything in 0.3.x would leave
+  // `npx @colophon-claims/verify@0.2` resolving to the pre-rename real package, not the alias.
+  ['@colophon-claims/verify', '0.2.3'],
   ['@colophon-claims/web', '0.1.0'],
 ]);
 
@@ -50,16 +56,18 @@ const CORE_JINN = [
   // published package.
   '@jinn-network/trust-testing',
 ];
-const VERIFY_JINN = [
+const CHECK_JINN = [
   '@jinn-network/benchmarking-aggregate', '@jinn-network/benchmarking-evidence', '@jinn-network/benchmarking-interop',
   '@jinn-network/benchmarking-local', '@jinn-network/benchmarking-records',
   '@jinn-network/benchmarking-run', '@jinn-network/benchmarking-protocol', '@jinn-network/task-admission',
   '@jinn-network/task-execution-profiles', '@jinn-network/task-execution-protocol',
-  // `trust-testing` is the Trust layer's conformance kit and a devDependency only: verify runs
+  // `trust-testing` is the Trust layer's conformance kit and a devDependency only: the checker runs
   // the anchor-proof contract suite (anchor-evidence design §11) against its own node:crypto
   // ports. The source-boundaries guard pins it to `src/**/*.test.ts`, which `tsconfig.build.json`
   // excludes from `dist/`, so it never reaches the published package.
   '@jinn-network/trust-core', '@jinn-network/trust-testing',
+  // The checker's general record checks: DSSE signatures, did:key, and anchors (#5120).
+  '@jinn-network/verify',
 ];
 const TRANSITIVE_PORTALS = [
   '@jinn-network/attestation-issuer', '@jinn-network/benchmarking-aggregate',
@@ -77,43 +85,53 @@ const TRANSITIVE_PORTALS = [
   '@jinn-network/task-execution-profiles', '@jinn-network/task-execution-protocol',
   '@jinn-network/task-execution-supervisor', '@jinn-network/task-execution-workspace',
   '@jinn-network/trust-core',
+  // Reached through the checker's runtime dependency on `verify`, which brings `evidence-offer`.
+  '@jinn-network/evidence-offer', '@jinn-network/verify',
 ];
 const PUBLICATION_PORTALS = [
   '@jinn-network/benchmarking-publication', '@jinn-network/record-discovery-client',
   '@jinn-network/record-discovery-protocol', '@jinn-network/record-discovery-serve',
   '@jinn-network/record-discovery-transport-http', '@jinn-network/record-publication',
 ];
-const VERIFY_PORTALS = [
+const CHECK_PORTALS = [
   '@jinn-network/benchmarking-aggregate', '@jinn-network/benchmarking-evidence', '@jinn-network/benchmarking-interop',
   '@jinn-network/benchmarking-local', '@jinn-network/benchmarking-records',
   '@jinn-network/benchmarking-run', '@jinn-network/benchmarking-protocol', '@jinn-network/environment-record', '@jinn-network/evidence-protocol',
   '@jinn-network/task-admission',
   '@jinn-network/task-execution-profiles', '@jinn-network/task-execution-protocol',
-  // `trust-resolve` is not imported anywhere in verify: it arrives as a declared dependency of
-  // the `trust-testing` devDependency, and a portal resolution is what keeps it pointed at the
+  // `trust-resolve` is not imported anywhere in the checker: it arrives as a declared dependency
+  // of the `trust-testing` devDependency, and a portal resolution is what keeps it pointed at the
   // live tree rather than at a registry version that does not exist.
   '@jinn-network/trust-core', '@jinn-network/trust-resolve', '@jinn-network/trust-testing',
+  // What `verify` brings beside what the checker already holds, and `verify` itself.
+  '@jinn-network/evidence-offer', '@jinn-network/record-discovery-protocol',
+  '@jinn-network/verify',
 ];
 
 const APPROVED = new Map([
-  ['core', { colophon: ['@colophon-claims/verify'], jinn: CORE_JINN, portals: [
-    '@colophon-claims/verify', ...CORE_JINN, '@jinn-network/environment-record', '@jinn-network/evidence-discovery',
+  ['core', { colophon: ['@colophon-claims/check'], jinn: CORE_JINN, portals: [
+    '@colophon-claims/check', ...CORE_JINN, '@jinn-network/environment-record', '@jinn-network/evidence-discovery',
     '@jinn-network/evidence-protocol',
     '@jinn-network/evidence-repository', '@jinn-network/execution-recorder',
     '@jinn-network/record-discovery-client',
-    // As in `verify`: `trust-resolve` is imported nowhere in core, and arrives only as a declared
+    // As in `check`: `trust-resolve` is imported nowhere in core, and arrives only as a declared
     // dependency of the `trust-testing` devDependency. A portal resolution is what keeps it
     // pointed at the live tree rather than at a registry version that does not exist.
     '@jinn-network/trust-resolve',
+    // Reached through the checker's runtime dependency on `verify`.
+    '@jinn-network/evidence-offer', '@jinn-network/verify',
   ] }],
-  ['cli', { colophon: ['@colophon-claims/core', '@colophon-claims/verify'], jinn: [], portals: [
-    '@colophon-claims/core', '@colophon-claims/verify', ...TRANSITIVE_PORTALS, ...PUBLICATION_PORTALS,
+  ['cli', { colophon: ['@colophon-claims/check', '@colophon-claims/core'], jinn: [], portals: [
+    '@colophon-claims/check', '@colophon-claims/core', ...TRANSITIVE_PORTALS, ...PUBLICATION_PORTALS,
   ] }],
-  ['verify', { colophon: [], jinn: VERIFY_JINN, portals: VERIFY_PORTALS }],
+  ['check', { colophon: [], jinn: CHECK_JINN, portals: CHECK_PORTALS }],
+  // The alias declares the checker and nothing else: no Jinn closure and no portal, because it is
+  // never built from the live tree. Six files of re-export are its whole published surface.
+  ['verify', { colophon: ['@colophon-claims/check'], jinn: [], portals: [] }],
   ['web', { colophon: ['@colophon-claims/core'], jinn: [], portals: [
-    // Verify is core's public runtime dependency. Web resolves it only as portal plumbing;
+    // The checker is core's public runtime dependency. Web resolves it only as portal plumbing;
     // source-boundaries still permits web to import core alone.
-    '@colophon-claims/core', '@colophon-claims/verify', ...TRANSITIVE_PORTALS, ...PUBLICATION_PORTALS,
+    '@colophon-claims/core', '@colophon-claims/check', ...TRANSITIVE_PORTALS, ...PUBLICATION_PORTALS,
   ] }],
 ]);
 
@@ -132,6 +150,7 @@ const SIBLING_TREE_DIRS = new Map([
   ['@jinn-network/benchmarking-run', join(root, 'packages/benchmarking/run')],
   ['@jinn-network/environment-record', join(root, 'packages/environments/record')],
   ['@jinn-network/evidence-discovery', join(root, 'packages/evidence/discovery')],
+  ['@jinn-network/evidence-offer', join(root, 'packages/evidence/offer')],
   ['@jinn-network/execution-evidence-builder', join(root, 'packages/evidence/execution-evidence-builder')],
   ['@jinn-network/evidence-protocol', join(root, 'packages/evidence/protocol')],
   ['@jinn-network/evidence-repository', join(root, 'packages/evidence/repository')],
@@ -155,6 +174,7 @@ const SIBLING_TREE_DIRS = new Map([
   ['@jinn-network/trust-core', join(root, 'packages/trust/core')],
   ['@jinn-network/trust-resolve', join(root, 'packages/trust/resolve')],
   ['@jinn-network/trust-testing', join(root, 'packages/trust/testing')],
+  ['@jinn-network/verify', join(root, 'packages/discovery/verification')],
 ]);
 
 function readPackage(directory) {
@@ -196,7 +216,8 @@ test('the Colophon claims inventory is explicit and derives its membership from 
     assert.equal(manifest.private === true, visibility === 'private', `${name} visibility drifted`);
     for (const dependency of dependencyNames(manifest, COLOPHON_SCOPE)) {
       // Core and CLI remain at product version 0.1, while their current-artifact dependency
-      // closure uses verifier 0.2 for the prompted-screening admission surface.
+      // closure uses checker 0.2 for the prompted-screening admission surface. The alias pins the
+      // checker exactly for the same reason every public sibling does.
       const expectedVersion = PACKAGE_VERSIONS.get(dependency);
       assert.equal(manifest.dependencies?.[dependency], expectedVersion, `${name} must pin public sibling ${dependency} exactly`);
     }
@@ -207,7 +228,9 @@ test('the public Colophon members and private web have the intended publication 
   const expectedBins = new Map([
     ['core', undefined],
     ['cli', { colophon: './dist/bin.js' }],
-    ['verify', { 'colophon-verify': './dist/bin.js' }],
+    ['check', { 'colophon-check': './dist/bin.js' }],
+    // The alias has no build, so its executable ships from the package root rather than `dist/`.
+    ['verify', { 'colophon-verify': './bin.js' }],
   ]);
   for (const [directory, name, visibility] of PRODUCT_PACKAGES) {
     const manifest = readPackage(directory);
@@ -251,6 +274,20 @@ test('the cross-runner distribution artifact retains the private Next runtime wi
   }
 });
 
+// inspect-ai 0.3.255 requires agent-client-protocol>=0.12.0 with no upper bound, and 1.0.0 removed
+// the acp.helpers module it imports at start (issue #5171). Every place that installs the supported
+// Inspect runtime pins the protocol too, so a fresh install cannot resolve a release it does not run on.
+test('every install of the supported Inspect runtime pins agent-client-protocol', () => {
+  const installs = [
+    ['.github/workflows/benchmark-product-ci.yml', /inspect_ai-0\.3\.255-py3-none-any\.whl"? agent-client-protocol==0\.12\.1\b/u],
+    ['packages/benchmark-product/core/src/runtime/inspect/Dockerfile', /inspect-ai==0\.3\.255 \\\n\s*agent-client-protocol==0\.12\.1 \\/u],
+    ['packages/benchmark-product/INSPECT-RUNTIME.md', /`inspect-ai==0\.3\.255` with `agent-client-protocol==0\.12\.1`/u],
+  ];
+  for (const [path, pinned] of installs) {
+    assert.match(readFileSync(join(root, path), 'utf8'), pinned, `${path} must pin agent-client-protocol==0.12.1 beside inspect-ai==0.3.255`);
+  }
+});
+
 test('Colophon and Jinn dependencies and portal resolutions match the approved graph', () => {
   for (const [directory] of PRODUCT_PACKAGES) {
     const manifest = readPackage(directory);
@@ -287,4 +324,16 @@ test('no package outside this Tier 4 product depends on Colophon', () => {
     return dependencyNames(manifest, COLOPHON_SCOPE).map((name) => `${relative(root, manifestPath)} -> ${name}`);
   });
   assert.deepEqual(offenders.sort(), [], 'a non-product package depends on a Tier 4 Colophon package');
+});
+
+test('Benchmark Product CI runs when the reader-facing vocabulary spec changes', () => {
+  const workflow = readFileSync(join(root, '.github', 'workflows', 'benchmark-product-ci.yml'), 'utf8');
+  const spec = '      - "docs/superpowers/specs/2026-09-02-reader-facing-vocabulary.md"';
+  const pushStart = workflow.indexOf('\n  push:');
+  assert.notEqual(pushStart, -1, 'workflow must declare a push trigger');
+  const concurrencyStart = workflow.indexOf('\nconcurrency:', pushStart);
+  const pullRequest = workflow.slice(workflow.indexOf('\n  pull_request:'), pushStart);
+  const push = workflow.slice(pushStart, concurrencyStart);
+  assert.ok(pullRequest.includes(spec), 'pull_request paths must include the reader-facing vocabulary spec');
+  assert.ok(push.includes(spec), 'push paths must include the reader-facing vocabulary spec');
 });

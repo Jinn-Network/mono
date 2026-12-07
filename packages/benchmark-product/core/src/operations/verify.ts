@@ -30,6 +30,12 @@
  *    that quietly drifted from its own cited records — the exact failure mode `../report/claim.ts`'s
  *    own header calls out as "worse than one that failed to build" — is caught here, after the
  *    fact, by a party other than whoever built it.
+ *
+ * These are not the reader's whole list. The reader (`@colophon-claims/check`) also authenticates
+ * the bundle manifest, closes the evidence the claim cites, and checks the trust material, and
+ * `publish` runs all of it on the bundle it materializes -- so `verify` can pass a run that
+ * `publish` then refuses (issue #4940). A reported run's result therefore carries
+ * `readerChecksNotRun`: the reader checks its own sealed claim names that this operation did not run.
  */
 
 import { readFileSync } from "node:fs";
@@ -41,13 +47,21 @@ import {
   parseRun,
   type ReportRecord,
 } from "@jinn-network/benchmarking-records";
-import { evaluateIntegrityAnchors, type IntegrityAnchorsReport } from "@colophon-claims/verify";
+import {
+  DISCLOSURE_SPECIFICATION_CAPABILITY,
+  EXTERNAL_IMPORT_CAPABILITY,
+  activeCapabilityVector,
+  carriesOfficialTerminalBench21Slate,
+  deriveClaimTaskSelection,
+  evaluateIntegrityAnchors,
+  type IntegrityAnchorsReport,
+} from "@colophon-claims/check";
 import { verifyMatrix } from "@jinn-network/benchmarking-run";
 import { verifyReport } from "@jinn-network/benchmarking-aggregate";
 import { readRunAnchorCarriage } from "../anchor/carriage.js";
 import { readRunDisclosureCarriage } from "../disclosure/carriage.js";
 import { refuse } from "../errors.js";
-import { additionalClaimPackagePath, ClaimPackageSchema } from "../report/claim.js";
+import { additionalClaimPackagePath, ClaimPackageSchema, COMPOSED_CLAIM_PACKAGE_SCHEMA_ID } from "../report/claim.js";
 import { buildMethodPorts } from "../report/ports.js";
 import {
   inspectRuntimeMethodForBinding,
@@ -78,6 +92,7 @@ import { scanPredictionSnapshotAdmissionReceipts } from "../run/admission-receip
 import { buildRunAssemblyPorts } from "../run/assembly-ports.js";
 import { foldRunJournal, readRunJournalEntries } from "../run/journal.js";
 import { readPreviewLog } from "../run/preview-log.js";
+import { loadPublicExternalImport } from "../run/imported-run.js";
 import { requireRunState } from "../run/state.js";
 import { artifactsDir, claimPackageArtifactPath } from "../workspace/layout.js";
 import { getSealedBytes } from "../workspace/sealed-store.js";
@@ -124,7 +139,9 @@ export interface RunVerifyResult {
   /** The shared portable-verifier result for every stored anchor and declared subject. Absent for
    * legacy runs that neither carry anchor evidence nor declare anchoring intent. */
   readonly anchors?: IntegrityAnchorsReport;
-  /** Present only while at least one pending proof has no completed successor. */
+  /** Present while at least one pending proof has no completed successor, and only before
+   * `report`. After `report`, `assertNotReported` in `run-anchor.ts` refuses further acquisition,
+   * so the hint would be false; the reported return omits the field for that reason. */
   readonly anchoringWindow?: {
     readonly closingOperation: "report";
   };
@@ -134,6 +151,13 @@ export interface RunVerifyResult {
   /** N-1 additional sealed Reports this invocation also verified, in plan order. Absent when this
    * run's Report has no additional siblings (packet P5, spec §8.3 option 5). */
   readonly additionalReports?: readonly AdditionalRunVerifyResult[];
+  /** The reader checks the sealed claim package names that this operation did NOT run, in the
+   * claim's order: `publish` runs them on the bundle it materializes and refuses if one fails, so a
+   * pass here does not predict that `publish` will succeed (issue #4940). Read from the claim
+   * after `claim-consistency` has proved its check list is the one the reader runs; across the
+   * canonical Report and every additional one, each name once. Present only when a Report was
+   * verified: a run that has not reported has no claim package to name them. */
+  readonly readerChecksNotRun?: readonly string[];
   readonly runtimeMethod?: InspectRuntimeMethodDisclosure;
 }
 
@@ -263,10 +287,11 @@ export async function verifyRunWorkspace(
       // above so closed runs receive the same pre-report surface.
       let sharedContext: {
         readonly previewLog: ReturnType<typeof readPreviewLog>;
-        readonly carriage: ReturnType<typeof readRunAnchorCarriage>;
+        readonly anchorCarriage: ReturnType<typeof readRunAnchorCarriage>;
         /** issue #2839: the disclosure section re-derived from the sealed record's own bytes, so
          * this workspace-side rebuild compares the same projection the portable reader does. */
         readonly disclosureCarriage: ReturnType<typeof readRunDisclosureCarriage>;
+        readonly importedCarriage: ReturnType<typeof loadPublicExternalImport>;
         readonly additionalLimitations: readonly string[];
         readonly suiteComparability?: {
           readonly executionConformance: boolean;
@@ -287,7 +312,7 @@ export async function verifyRunWorkspace(
         readonly reportSha256: string | undefined;
         readonly reportEnvelopeSha256: string;
         readonly claimPath: string;
-      }, label: string): Promise<void> {
+      }, label: string): Promise<readonly string[]> {
         const envelopeBytes = getSealedBytes(context.workspaceDir, entryIdentities.reportEnvelopeSha256);
         const verifiedReport = await verifyReport(
           { envelopeBytes, subjects: [matrixBytes], effectiveTime: runState.reportedAt! },
@@ -332,8 +357,8 @@ export async function verifyRunWorkspace(
           // anchor, and an anchored claim whose section drifted from its own records, both fail
           // below. Computed once — the anchors are a property of the Run/Matrix, not of any one
           // Report.
-          const carriage = anchorCarriage;
           const disclosureCarriage = readRunDisclosureCarriage(context.workspaceDir, runState);
+          const importedCarriage = loadPublicExternalImport(context.workspaceDir, input.draftId, runState);
           const inspectAdditional = document.spec.evaluationRuntime?.adapterId === INSPECT_ADAPTER_ID
             && deriveInspectEvaluationStrategy(runRecord.policy.evaluation) === "separate-log-verification"
             ? [...INSPECT_SEPARATE_ASSURANCE_LIMITATIONS]
@@ -402,8 +427,9 @@ export async function verifyRunWorkspace(
                   : undefined;
           sharedContext = {
             previewLog,
-            carriage,
+            anchorCarriage,
             disclosureCarriage,
+            importedCarriage,
             additionalLimitations: [
               ...inspectAdditional,
               ...(suiteFacts?.limitation === undefined ? [] : [suiteFacts.limitation]),
@@ -417,7 +443,24 @@ export async function verifyRunWorkspace(
             }),
           };
         }
-        const { previewLog, carriage, disclosureCarriage, additionalLimitations, suiteComparability } = sharedContext;
+        const { previewLog, disclosureCarriage, importedCarriage, additionalLimitations, suiteComparability } = sharedContext;
+        // Which generation `report` was asked for is the one fact taken from the stored claim: it is
+        // the operator's choice, recorded nowhere else, and no record could contradict it.
+        // Everything the choice implies -- the vector, and through it the id, the sections, the
+        // check list, and the reader line -- is re-derived from the run's own facts (issue #3403).
+        const composedCapabilities = claim.claimSchema === COMPOSED_CLAIM_PACKAGE_SCHEMA_ID
+          ? activeCapabilityVector({
+            anchoredClosure: anchorCarriage.anchoredClosure,
+            projectsBinaryQualification: reportRecord.method.id === BENCHMARKING_METHOD_IDS.binaryInstrument,
+            declaresDisclosure: disclosureCarriage !== undefined,
+            importedRun: importedCarriage !== undefined,
+            declaresTaskSelection: deriveClaimTaskSelection(runRecord) !== undefined,
+            // The same Benchmark fact `report` read. With `importedRun` it turns on
+            // `terminal-bench-2-1-comparability`, whose section `assertClaimConsistency` then
+            // rebuilds from `benchRecord` and the import marker below.
+            officialTerminalBench21Slate: carriesOfficialTerminalBench21Slate(benchRecord),
+          })
+          : undefined;
 
         assertClaimConsistency({
           claim,
@@ -436,16 +479,26 @@ export async function verifyRunWorkspace(
           assurancePreset: document.spec.assurance.preset,
           ...(additionalLimitations.length > 0 ? { additionalLimitations } : {}),
           ...(suiteComparability === undefined ? {} : { suiteComparability }),
-          ...(carriage.anchoredClosure ? { anchors: carriage.anchors } : {}),
+          ...(anchorCarriage.anchoredClosure ? { anchors: anchorCarriage.anchors } : {}),
           // Scoped exactly as `report` scopes it (issue #2839): only the anchored
           // binary-qualification entry carries the section, because `/8` is the one disclosed cell.
           // A run's sibling analyses project no qualification, so rebuilding THEIR claim with a
           // disclosure would be rebuilding a claim no closure could have published.
+          //
+          // The composed generation scopes it by its own vector instead, exactly as `report` does.
           ...(disclosureCarriage === undefined
-            || !carriage.anchoredClosure
-            || reportRecord.method.id !== BENCHMARKING_METHOD_IDS.binaryInstrument
+            || (composedCapabilities !== undefined
+              ? !composedCapabilities.includes(DISCLOSURE_SPECIFICATION_CAPABILITY)
+              : !anchorCarriage.anchoredClosure
+                || reportRecord.method.id !== BENCHMARKING_METHOD_IDS.binaryInstrument)
             ? {}
             : { disclosure: disclosureCarriage.disclosure }),
+          ...(importedCarriage === undefined
+            || composedCapabilities === undefined
+            || !composedCapabilities.includes(EXTERNAL_IMPORT_CAPABILITY)
+            ? {}
+            : { externalImport: importedCarriage.claim }),
+          ...(composedCapabilities === undefined ? {} : { composedCapabilities }),
           ...(previewLog === undefined
             ? {}
             : {
@@ -455,29 +508,33 @@ export async function verifyRunWorkspace(
                 },
               }),
         });
+        // Only reached once `assertClaimConsistency` has accepted the claim, which includes its
+        // check list: these are the names the reader runs on this Report's bundle.
+        return claim.verification.checks;
       }
 
-      await verifyOneReport(
+      const readerChecks = new Set(await verifyOneReport(
         { reportSha256: runState.reportSha256, reportEnvelopeSha256: runState.reportEnvelopeSha256, claimPath: claimPackageArtifactPath(context.workspaceDir, input.draftId) },
         "canonical",
-      );
+      ));
       const additionalReports: AdditionalRunVerifyResult[] = [];
       for (const entry of runState.additionalReports ?? []) {
-        await verifyOneReport(
+        for (const name of await verifyOneReport(
           {
             reportSha256: entry.reportSha256,
             reportEnvelopeSha256: entry.reportEnvelopeSha256,
             claimPath: additionalClaimPackagePath(context.workspaceDir, input.draftId, entry.method, entry.version),
           },
           `${entry.method}@${entry.version}`,
-        );
+        )) readerChecks.add(name);
         additionalReports.push({ method: entry.method, version: entry.version, reportEnvelopeSha256: entry.reportEnvelopeSha256 });
       }
 
       checks.push("report-verification");
       checks.push("claim-consistency");
-      if (sharedContext!.carriage.anchoredClosure) checks.push("integrity-anchors");
+      if (sharedContext!.anchorCarriage.anchoredClosure) checks.push("integrity-anchors");
       if (sharedContext!.disclosureCarriage !== undefined) checks.push("disclosure-specification");
+      const readerChecksNotRun = [...readerChecks].filter((name) => !(checks as readonly string[]).includes(name));
 
       return {
         draftId: input.draftId,
@@ -486,6 +543,7 @@ export async function verifyRunWorkspace(
         reportEnvelopeSha256: runState.reportEnvelopeSha256,
         ...(anchorReport === undefined ? {} : { anchors: anchorReport }),
         ...(additionalReports.length === 0 ? {} : { additionalReports }),
+        ...(readerChecksNotRun.length === 0 ? {} : { readerChecksNotRun }),
         ...(runtimeMethod === undefined ? {} : { runtimeMethod }),
       };
 }

@@ -19,12 +19,18 @@ import {
   TRUST_KEY_BINDING_FORMAT,
   TRUST_REVOCATION_FORMAT,
   TRUST_REVOCATION_MEDIA_TYPE,
+  ceremonyEvidenceDigest,
+  didPkh,
+  eip191MessageHash,
   parseDsseEnvelope,
   sealDsseEnvelope,
+  serializeCeremonyMessage,
   type BindingResolver,
   type DsseChainVerifier,
   type ResolvedBinding,
   type ResolvedRevocation,
+  type SafeCeremonyEvidence,
+  type SiweCeremonyMessage,
   type WitnessVerifier,
 } from "@jinn-network/trust-core";
 import { describe, expect, test } from "vitest";
@@ -96,7 +102,11 @@ function resolvedBinding(
   revocations: readonly ResolvedRevocation[] = [],
 ): ResolvedBinding {
   return {
-    envelopeBytes: new TextEncoder().encode("fixture-binding"),
+    envelopeBytes: sealDsseEnvelope({
+      payloadBytes: new TextEncoder().encode("fixture-binding"),
+      payloadType: "application/vnd.jinn.trust.key-binding.v1+json",
+      signatures: [{ signature: Uint8Array.of(1), keyid: key }],
+    }),
     bindingDigest: `sha256:${"8".repeat(64)}`,
     effectiveStart: "2026-01-01T00:00:00Z",
     isGenesis: true,
@@ -116,6 +126,53 @@ function resolvedBinding(
       ceremony: { type: "oidc-machine", digest: `sha256:${"7".repeat(64)}` },
       strength: "strong",
       anchors: [],
+    },
+  };
+}
+
+/** `resolved`, vouched instead by a Safe, through a genuine ceremony and a 1271 witness statement
+ * that the Safe accepted it. */
+function safeVouched(resolved: ResolvedBinding): ResolvedBinding {
+  const safe = "0x4444444444444444444444444444444444444444";
+  const message: SiweCeremonyMessage = {
+    domain: "trust.jinn.network",
+    address: safe,
+    uri: "https://trust.jinn.network/ceremony/key-binding",
+    version: "1",
+    chainId: 84532,
+    nonce: "n-safe-1",
+    issuedAt: "2026-01-01T00:00:00Z",
+    resources: [resolved.binding.agent, resolved.binding.key.didKey],
+  };
+  const messageBytes = serializeCeremonyMessage("safe", message);
+  const ceremonyEvidence: SafeCeremonyEvidence = { type: "safe", message, messageBytes, signature: Uint8Array.of(1) };
+  const statement = {
+    chainId: 84532,
+    blockNumber: 1,
+    blockHash: `0x${"c".repeat(64)}`,
+    verifier: EVALUATOR_AGENT,
+    safe,
+    hash: eip191MessageHash(messageBytes),
+    signature: "0x01",
+    result: "0x1626ba7e",
+  };
+  return {
+    ...resolved,
+    binding: {
+      ...resolved.binding,
+      voucher: { kind: "account", did: didPkh(84532, safe), contractAccount: true },
+      ceremony: { type: "safe", digest: ceremonyEvidenceDigest(ceremonyEvidence) },
+    },
+    ceremonyEvidence,
+    witness: {
+      chainId: statement.chainId,
+      blockNumber: statement.blockNumber,
+      blockHash: statement.blockHash,
+      verifier: statement.verifier,
+      envelopeBytes: sealDsseEnvelope({
+        payloadBytes: new TextEncoder().encode(JSON.stringify(statement)),
+        signatures: [{ signature: Uint8Array.of(1), keyid: "did:key:zWitness" }],
+      }),
     },
   };
 }
@@ -149,11 +206,16 @@ function makePorts(
   omittedKey?: string,
   solverAgent: string = SOLVER_AGENT,
   requesterRevocations: readonly ResolvedRevocation[] = [],
+  settlementRevocations: readonly ResolvedRevocation[] = [],
 ): VerdictObservationGatePorts {
   const entries = [
     { key: ADMISSION_KEY, agent: ADMISSION_AGENT, binding: resolvedBinding(ADMISSION_KEY, ADMISSION_AGENT, [ADMISSION_RECEIPT_TRUST_SCOPE]) },
     { key: VERDICT_KEY, agent: EVALUATOR_AGENT, binding: resolvedBinding(VERDICT_KEY, EVALUATOR_AGENT, ["verdicts"]) },
-    { key: SETTLEMENT_KEY, agent: EVALUATOR_AGENT, binding: resolvedBinding(SETTLEMENT_KEY, EVALUATOR_AGENT, ["settlements"]) },
+    {
+      key: SETTLEMENT_KEY,
+      agent: EVALUATOR_AGENT,
+      binding: resolvedBinding(SETTLEMENT_KEY, EVALUATOR_AGENT, ["settlements"], "controls", settlementRevocations),
+    },
     { key: SOLVER_KEY, agent: solverAgent, binding: resolvedBinding(SOLVER_KEY, solverAgent, ["deliveries"]) },
     {
       key: REQUESTER_KEY,
@@ -621,6 +683,59 @@ describe("gateVerdictObservation (§6.4, §7.5a/§7.5b)", () => {
       decisionGrade: false,
       failures: [{ check: "settlement-join", detail: expect.any(String) }],
     });
+  });
+
+  test("fails closed when a key entitled to revoke the settlement declaration revoked it before the claim", async () => {
+    const fixture = makeFixture();
+    const ports = makePorts(undefined, SOLVER_AGENT, [], [revocationEntry(REQUESTER_VOUCHER, CLAIM_BLOCK_TIME)]);
+    expect(await gateVerdictObservation(fixture.input, ports)).toEqual({
+      decisionGrade: false,
+      failures: [{ check: "settlement-join", detail: expect.stringContaining("settlement leg is revoked at claim time") }],
+    });
+  });
+
+  describe("over a resolver holding more than the fixture's keys", () => {
+    const COLD_KEY = "did:key:z6MkfCOLD1111111111111111111111111111111";
+
+    function withBinding(ports: VerdictObservationGatePorts, key: string, binding: ResolvedBinding): VerdictObservationGatePorts {
+      return {
+        ...ports,
+        bindingResolver: {
+          resolveBinding: async (query, atTime) => (query.key === key ? binding : ports.bindingResolver.resolveBinding(query, atTime)),
+        },
+      };
+    }
+
+    test("counts a revocation by a revoker whose ceremony only the witness leg verifies", async () => {
+      const cold = safeVouched(resolvedBinding(COLD_KEY, EVALUATOR_AGENT, ["bindings"]));
+      const ports = withBinding(
+        makePorts(undefined, SOLVER_AGENT, [], [revocationEntry(COLD_KEY, CLAIM_BLOCK_TIME)]),
+        COLD_KEY,
+        { ...cold, bindingDigest: `sha256:${"9".repeat(64)}` },
+      );
+      expect(await gateVerdictObservation(makeFixture().input, ports)).toEqual({
+        decisionGrade: false,
+        failures: [{ check: "settlement-join", detail: expect.stringContaining("settlement leg is revoked at claim time") }],
+      });
+    });
+
+    test("fails closed when the settlement declaration has no chain to the genesis", async () => {
+      const ports = withBinding(
+        makePorts(),
+        SETTLEMENT_KEY,
+        { ...resolvedBinding(SETTLEMENT_KEY, EVALUATOR_AGENT, ["settlements"]), isGenesis: false },
+      );
+      expect(await gateVerdictObservation(makeFixture().input, ports)).toEqual({
+        decisionGrade: false,
+        failures: [{ check: "settlement-join", detail: expect.stringContaining("settlement leg does not stand") }],
+      });
+    });
+  });
+
+  test("a revocation of the settlement declaration with no authority changes nothing", async () => {
+    const fixture = makeFixture();
+    const ports = makePorts(undefined, SOLVER_AGENT, [], [revocationEntry(UNAUTHORIZED_REVOKER, CLAIM_BLOCK_TIME)]);
+    await expect(gateVerdictObservation(fixture.input, ports)).resolves.toEqual({ decisionGrade: true, failures: [] });
   });
 
   test("fails closed when the verdict signer has no evaluator binding", async () => {

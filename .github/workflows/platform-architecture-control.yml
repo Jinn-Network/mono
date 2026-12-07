@@ -20,6 +20,7 @@ jobs:
   platform-architecture-control:
     name: platform-architecture-control
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
@@ -32,6 +33,7 @@ jobs:
           mkdir -p .architecture-control
           node --test \
             .github/scripts/platform-catalog.test.mjs \
+            .github/scripts/sync-spec-release.test.mjs \
             .github/scripts/colophon-publish-manifest.test.mjs \
             .github/scripts/transition-manifest.test.mjs \
             .github/scripts/phase-d-transition-deletion.test.mjs \
@@ -42,18 +44,21 @@ jobs:
             .github/scripts/architecture-control-workflow.test.mjs \
             .github/scripts/platform-verification-selection.test.mjs \
             .github/scripts/hermetic-selection.test.mjs \
+            .github/scripts/hermetic-gate-workflow.test.mjs \
             .github/scripts/portal-path-filters.test.mjs \
             .github/scripts/required-check-set.test.mjs \
-            .github/scripts/stack-package-graph.test.mjs
+            .github/scripts/stack-package-graph.test.mjs \
+            .github/scripts/vitest-optional-peer.test.mjs
           node .github/scripts/architecture-control.mjs \
             --out .architecture-control/coverage.json
           node .github/scripts/generate-architecture.mjs --check
       - name: Upload deterministic ownership coverage
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: platform-architecture-control-coverage
           path: .architecture-control/coverage.json
           if-no-files-found: error
+          include-hidden-files: true
           retention-days: 30
 
   # `platform-verification.yml` fans into six domain lanes through `workflow_call`,
@@ -169,6 +174,7 @@ jobs:
   platform-release-surface:
     name: platform-release-surface
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -185,6 +191,7 @@ jobs:
             .github/scripts/platform-verification-receipt.test.mjs \
             .github/scripts/platform-verification-workflow.test.mjs \
             .github/scripts/stack-publish-workflow.test.mjs \
+            .github/scripts/refresh-profile-host.test.mjs \
             .github/scripts/stack-publication-surface.test.mjs \
             .github/scripts/stack-trusted-publishers.test.mjs \
             .github/scripts/colophon-publish-manifest.test.mjs \
@@ -238,9 +245,18 @@ jobs:
     needs:
       - verification-selection
       - platform-verification-reusable
+      - platform-release-surface
     if: always()
     runs-on: ubuntu-latest
     steps:
+      # `platform-release-surface` is not a required context of its own, so this gate
+      # carries it: a failed, cancelled, or skipped run fails `platform-verification`
+      # whether or not verification is selected (issue #5262). The job has no `if:` and
+      # no `needs:`, so it runs whenever this workflow does and only exact success passes.
+      - name: Require exact release-surface success
+        env:
+          RELEASE_SURFACE_RESULT: ${{ needs.platform-release-surface.result }}
+        run: test "${RELEASE_SURFACE_RESULT}" = success
       # When verification is selected the bar is unchanged: exact success. When it is
       # not selected the reusable call must be exactly `skipped` — a failed or
       # cancelled call still fails this gate, so unselection can never launder a red.

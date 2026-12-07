@@ -48,6 +48,16 @@ jobs:
 
   benchmarking:
     needs: catalog
+    # Canary lane only. benchmarking-ci is required by the canary-only benchmarking-product-v1
+    # group and by neither stable group, so on the stable lane this job is skipped and a
+    # product-side failure cannot fail the reusable call that stable-publish-gate requires.
+    # A skipped job does not fail the call, but the skip is inherited by every job further down
+    # the needs chain that has no status function in its own condition. verification_receipt
+    # runs under always() and the stable groups' receipts never name this gate, so they are
+    # still written. receipt_attestation sits behind this job through verification_receipt, so
+    # it carries its own condition; without one the stable receipts would be written but not
+    # attested.
+    if: inputs.lane == 'canary'
     permissions:
       contents: read
     uses: ./.github/workflows/benchmarking-ci.yml
@@ -143,8 +153,8 @@ jobs:
           LANE: ${{ inputs.lane }}
         run: |
           groups="$(node --input-type=module <<'NODE'
-          import { loadPlatformCatalog, stackPublishedReleaseGroupIds } from './.github/scripts/platform-catalog.mjs';
-          process.stdout.write(stackPublishedReleaseGroupIds(loadPlatformCatalog(process.cwd())).join('\n'));
+          import { laneReleaseGroupIds, loadPlatformCatalog } from './.github/scripts/platform-catalog.mjs';
+          process.stdout.write(laneReleaseGroupIds(loadPlatformCatalog(process.cwd()), process.env.LANE).join('\n'));
           NODE
           )"
           mkdir -p .platform-verification
@@ -164,6 +174,9 @@ jobs:
               --lane "${LANE}" \
               --out ".platform-verification/${group}/profile-root"
           done <<< "${groups}"
+      # Stack-published groups only. A canary-only group's profile root is built and attested
+      # for its verification receipt but never signed, so it is never served at the protocol
+      # origin.
       - name: Sign the profile manifest
         env:
           JINN_PROFILE_MANIFEST_SIGNING_KEY: ${{ secrets.JINN_PROFILE_MANIFEST_SIGNING_KEY }}
@@ -185,11 +198,13 @@ jobs:
           CATALOG_DIGEST: ${{ needs.catalog.outputs.catalog_digest }}
           LANE: ${{ inputs.lane }}
         run: |
-          # Sequential pack follows stackPublishedReleaseGroupIds so sealed
-          # packages write dist/ before implementations compile against them.
+          # Sequential pack follows laneReleaseGroupIds, callee groups first, so a
+          # group's packages write dist/ before a dependent group compiles against
+          # them: sealed, then implementations, then (canary lane only)
+          # benchmarking-product-v1.
           groups="$(node --input-type=module <<'NODE'
-          import { loadPlatformCatalog, stackPublishedReleaseGroupIds } from './.github/scripts/platform-catalog.mjs';
-          process.stdout.write(stackPublishedReleaseGroupIds(loadPlatformCatalog(process.cwd())).join('\n'));
+          import { laneReleaseGroupIds, loadPlatformCatalog } from './.github/scripts/platform-catalog.mjs';
+          process.stdout.write(laneReleaseGroupIds(loadPlatformCatalog(process.cwd()), process.env.LANE).join('\n'));
           NODE
           )"
           while IFS= read -r group; do
@@ -212,13 +227,13 @@ jobs:
           node .github/scripts/stack-trusted-publishers.mjs
           --out .platform-verification/trusted-publishers
       - name: Upload prepublication artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: platform-verification-artifacts
           path: .platform-verification
           if-no-files-found: error
           include-hidden-files: true
-          retention-days: 1
+          retention-days: 4
 
   artifact_attestation:
     name: artifact-attestation
@@ -268,10 +283,12 @@ jobs:
           name: platform-verification-artifacts
           path: .platform-verification
       - name: Clean external tarball consumer
+        env:
+          LANE: ${{ inputs.lane }}
         run: |
           groups="$(node --input-type=module <<'NODE'
-          import { loadPlatformCatalog, stackPublishedReleaseGroupIds } from './.github/scripts/platform-catalog.mjs';
-          process.stdout.write(stackPublishedReleaseGroupIds(loadPlatformCatalog(process.cwd())).join('\n'));
+          import { laneReleaseGroupIds, loadPlatformCatalog } from './.github/scripts/platform-catalog.mjs';
+          process.stdout.write(laneReleaseGroupIds(loadPlatformCatalog(process.cwd()), process.env.LANE).join('\n'));
           NODE
           )"
           manifest_args=()
@@ -336,8 +353,8 @@ jobs:
           EXTERNAL_CONSUMER_RESULT: ${{ needs.external_consumer.result }}
         run: |
           groups="$(node --input-type=module <<'NODE'
-          import { loadPlatformCatalog, stackPublishedReleaseGroupIds } from './.github/scripts/platform-catalog.mjs';
-          process.stdout.write(stackPublishedReleaseGroupIds(loadPlatformCatalog(process.cwd())).join('\n'));
+          import { laneReleaseGroupIds, loadPlatformCatalog } from './.github/scripts/platform-catalog.mjs';
+          process.stdout.write(laneReleaseGroupIds(loadPlatformCatalog(process.cwd()), process.env.LANE).join('\n'));
           NODE
           )"
           mkdir -p .platform-verification-receipt
@@ -369,7 +386,7 @@ jobs:
           done <<< "${groups}"
       - name: Upload verification receipt
         if: success()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: platform-verification-receipt
           path: .platform-verification-receipt
@@ -380,6 +397,13 @@ jobs:
   receipt_attestation:
     name: receipt-attestation
     needs: verification_receipt
+    # This job sits behind the lane-conditional benchmarking job through verification_receipt.
+    # On the stable lane that job is skipped, and the default success() check would pass the
+    # skip on to this job: the receipts would be uploaded and never attested, and the call
+    # would still conclude success. Attest whenever the receipt job itself succeeded, which it
+    # does only when every gate a lane group requires concluded success. A cancelled run or a
+    # failed ancestor still withholds the attestation.
+    if: ${{ !cancelled() && !failure() && needs.verification_receipt.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

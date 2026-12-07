@@ -391,7 +391,7 @@ describe("chain-verification postures", () => {
     expect(outcome.sources[0]).toMatchObject({
       status: "failed",
       indexed: 0,
-      failure: { code: "chain-verification-rejected", message: "unauthorized-signer" },
+      failure: { code: "chain-verification-rejected", message: "unauthorized-source-signer" },
     });
 
     const chain = (await built.healthChecks!()).find(
@@ -399,7 +399,7 @@ describe("chain-verification postures", () => {
     )!;
     expect(chain.ok).toBe(false);
     expect(chain.detail).toContain(`${source().agent}/${source().name}`);
-    expect(chain.detail).toContain("unauthorized-signer");
+    expect(chain.detail).toContain("unauthorized-source-signer");
     expect(chain.remedy).not.toBeNull();
   });
 
@@ -457,7 +457,7 @@ describe("chain-verification postures", () => {
     expect(chain.remedy).toBeNull();
   });
 
-  test("REJECTING is reported as itself even when the acknowledgement flag is also set", async () => {
+  test("REJECTING is reported as itself even when the acknowledgment flag is also set", async () => {
     // The two postures collapse to the same `mode` — rejecting verifies
     // nothing, so it calls itself `unverified` too. Reading that mode instead
     // of the configured posture rendered this install GREEN with a detail

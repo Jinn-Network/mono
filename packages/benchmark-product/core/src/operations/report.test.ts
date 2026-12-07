@@ -1,26 +1,30 @@
-import { cpSync, existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { generateKeyPairSync } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { BENCHMARKING_METHOD_IDS, BENCHMARKING_METHOD_VERSION, cellIdempotencyKey, parseBenchmarkAccounting, parseMatrix, parseReport, parseSignedReportRecord } from "@jinn-network/benchmarking-records";
 import { requirementsDigest } from "@jinn-network/benchmarking-local";
 import { exportStaticBundle } from "@jinn-network/benchmarking-interop";
 import type { AttemptUri, DeliveryRef, ObservationSnapshot, SubmissionAck, SubmissionUri } from "@jinn-network/task-execution-backend";
 import { sealDelivery, type ResourceDescriptor } from "@jinn-network/task-execution-protocol";
 import { deriveEvaluationTask } from "@jinn-network/task-execution-profiles";
-import { canonicalJsonBytes } from "@jinn-network/trust-core";
+import { canonicalJsonBytes, RFC3161_TSA_ANCHOR_PROFILE } from "@jinn-network/trust-core";
+import { createFixtureAuthority, KIT_AUTHORITY_SEED } from "@jinn-network/trust-testing";
 import { RECORD_KINDS } from "@jinn-network/record-discovery-protocol";
+import { atomicWriteFileSync } from "../fs/atomic.js";
 import type { ProxiedBackend } from "../run/drive.js";
+import { readEntryAnchorLedger } from "../run/entry-anchor-ledger.js";
 import { readRunJournalEntries } from "../run/journal.js";
 import { recordWorkspaceAuthorship } from "../run/publication-authority.js";
+import { acquirePublicationLock } from "../run/publication-lock.js";
 import { readRunState, writeRunState } from "../run/state.js";
 import { additionalClaimPackagePath } from "../report/claim.js";
-import { createWorkspacePublicationHttpHandler, createWorkspacePublicationSource, recordPath } from "../run/publication-source.js";
-import { claimPackageArtifactPath, draftPath, publicationDir, publicationServeRoot, publicBundlePath, publicBundlesDir, runStatePath } from "../workspace/layout.js";
+import { createWorkspacePublicationHttpHandler, createWorkspacePublicationSource, recordPath, refreshWorkspacePublicationHead, withWorkspacePublicationSourceLock } from "../run/publication-source.js";
+import { claimPackageArtifactPath, draftPath, publicationDir, publicationServeRoot, publicBundlePath, publicBundlesDir, runStatePath, workspaceMetadataPath } from "../workspace/layout.js";
 import { getSealedBytes, putSealedBytes, sha256Hex } from "../workspace/sealed-store.js";
 import {
   APEX_SWE_DEV_ADAPTER_ID,
@@ -44,10 +48,10 @@ import { createDraft, readDraftDocument, updateDraft } from "./drafts.js";
 import { initWorkspace } from "./init.js";
 import { readAuditEntries } from "../audit/journal.js";
 import { materializePublicBundle } from "../bundle/materialize.js";
-import { BUNDLE_FORMAT, BUNDLE_V4_FORMAT, PUBLIC_BUNDLE_FILES, PUBLIC_BUNDLE_V4_FILES } from "../legacy-closures.js";
+import { BUNDLE_FORMAT, BUNDLE_V4_FORMAT, BUNDLE_V6_FORMAT, BUNDLE_V7_FORMAT, PUBLIC_BUNDLE_FILES, PUBLIC_BUNDLE_V4_FILES } from "../legacy-closures.js";
 import { createSyntheticV4BundleFixture } from "../bundle/testing/v4-synthetic-fixture.js";
 import { verifyPublicBundle } from "../bundle/verify.js";
-import { BUNDLE_V3_FORMAT, buildBundleManifest } from "../bundle/manifest.js";
+import { BUNDLE_V3_FORMAT, BUNDLE_V8_FORMAT, BUNDLE_V10_FORMAT, buildBundleManifest, type BuildBundleManifestOptions } from "../bundle/manifest.js";
 import { runCli } from "../cli/main.js";
 import { runCollect } from "./run-collect.js";
 import { runLaunch } from "./run-launch.js";
@@ -57,7 +61,7 @@ import { runReport } from "./report.js";
 import { publicationReport } from "./publication-report.js";
 import { publicationAccounting } from "./publication-accounting.js";
 import { publicationConfigure, publicationRegister } from "./publication-register.js";
-import { runPublish } from "./publish.js";
+import { runPublish, type RunPublishDeps } from "./publish.js";
 import { runVerify } from "./verify.js";
 import { runResults } from "./run-results.js";
 import { sampleInit } from "./sample.js";
@@ -89,11 +93,11 @@ function contextFor(clock: () => string, principal = "sponsor-1"): OperationCont
 }
 
 // ── packet P5 proof 1a: the shipped, packaged `external-verify.py` (spec §8.3) ────────────────
-// Invoked at the PACKAGED path (`node_modules/@colophon-claims/verify/scripts/...`), never the
+// Invoked at the PACKAGED path (`node_modules/@colophon-claims/check/scripts/...`), never the
 // repo source path — that packaged copy is the artifact a third party installs, per the verify
 // package's `files` list and `verify/scripts/pack-smoke.mjs`.
 const EXTERNAL_VERIFY_SCRIPT = fileURLToPath(
-  new URL("../../node_modules/@colophon-claims/verify/scripts/external-verify.py", import.meta.url),
+  new URL("../../node_modules/@colophon-claims/check/scripts/external-verify.py", import.meta.url),
 );
 const EXTERNAL_VERIFY_CHECKS = [
   "manifest-files", "cas-records", "sealed-bytes", "report-signature",
@@ -169,19 +173,54 @@ function utf8(json: unknown): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(json));
 }
 
+function rewriteManifestOptions(prior: {
+  readonly format?: string;
+  readonly capabilities?: unknown;
+}): BuildBundleManifestOptions {
+  if (prior.format === BUNDLE_V10_FORMAT) {
+    return {
+      format: BUNDLE_V10_FORMAT,
+      capabilities: Array.isArray(prior.capabilities) ? (prior.capabilities as readonly string[]) : [],
+    };
+  }
+  if (
+    prior.format === BUNDLE_FORMAT
+    || prior.format === BUNDLE_V3_FORMAT
+    || prior.format === BUNDLE_V4_FORMAT
+    || prior.format === BUNDLE_V6_FORMAT
+    || prior.format === BUNDLE_V7_FORMAT
+    || prior.format === BUNDLE_V8_FORMAT
+  ) {
+    return { format: prior.format };
+  }
+  return {};
+}
+
 function rewriteBundleManifest(bundleDir: string): void {
-  const prior = JSON.parse(readFileSync(join(bundleDir, "bundle.json"), "utf8")) as { files: Array<{ path: string }> };
-  const built = buildBundleManifest(bundleDir, prior.files.map((file) => file.path).filter((path) => existsSync(join(bundleDir, path))));
+  const prior = JSON.parse(readFileSync(join(bundleDir, "bundle.json"), "utf8")) as {
+    format?: string;
+    capabilities?: unknown;
+    files: Array<{ path: string }>;
+  };
+  const built = buildBundleManifest(
+    bundleDir,
+    prior.files.map((file) => file.path).filter((path) => existsSync(join(bundleDir, path))),
+    rewriteManifestOptions(prior),
+  );
   writeFileSync(join(bundleDir, "bundle.json"), built.bytes);
 }
 
 function rewriteBundleManifestWith(bundleDir: string, ...additionalPaths: string[]): void {
-  const prior = JSON.parse(readFileSync(join(bundleDir, "bundle.json"), "utf8")) as { files: Array<{ path: string }> };
+  const prior = JSON.parse(readFileSync(join(bundleDir, "bundle.json"), "utf8")) as {
+    format?: string;
+    capabilities?: unknown;
+    files: Array<{ path: string }>;
+  };
   const paths = [...new Set([
     ...prior.files.map((file) => file.path).filter((path) => existsSync(join(bundleDir, path))),
     ...additionalPaths,
   ])].sort();
-  writeFileSync(join(bundleDir, "bundle.json"), buildBundleManifest(bundleDir, paths).bytes);
+  writeFileSync(join(bundleDir, "bundle.json"), buildBundleManifest(bundleDir, paths, rewriteManifestOptions(prior)).bytes);
 }
 
 function addEvidenceRecord(bundleDir: string, bytes: Uint8Array, role: string): string {
@@ -746,6 +785,144 @@ describe("publication.report — signed Report v2", () => {
   }, 60_000);
 });
 
+describe("publication.report — a retry after the source head moved (#5369)", () => {
+  const SOURCE_NAME = "colophon-benchmarks";
+
+  /** Another draft's record, announced one minute after the served head. */
+  async function announceAnotherDraft(): Promise<{ readonly sequence: string }> {
+    const bytes = new TextEncoder().encode("another draft's record");
+    return withWorkspacePublicationSourceLock(workspaceDir, async () => {
+      const source = createWorkspacePublicationSource(workspaceDir, SOURCE_NAME);
+      await source.writer.recover();
+      return source.writer.append({
+        timestamp: new Date(Date.parse((await source.head.getExact())!.issuedAt) + 60_000).toISOString(),
+        announcement: { announcementId: "another-draft", action: "available", record: { kind: RECORD_KINDS.task, digest: `sha256:${sha256Hex(bytes)}`, mediaType: "text/plain" } },
+        record: { bytes, contentType: "text/plain" },
+      });
+    });
+  }
+
+  /** The `timestamp` of the signed entry a receipt names, read from its archive page. */
+  async function entryTimestamp(receipt: { readonly page: string; readonly sequence: string }): Promise<string> {
+    const page = await createWorkspacePublicationSource(workspaceDir, SOURCE_NAME).archiveStore.getExact(receipt.page);
+    const entries = (JSON.parse(new TextDecoder().decode(page!)) as { entries: { entry: { sequence: string; timestamp: string } }[] }).entries;
+    return entries.find(({ entry }) => entry.sequence === receipt.sequence)!.entry.timestamp;
+  }
+
+  /** One heartbeat while Report is `in-progress` (#5389), which re-signs the head past its frozen time. */
+  async function resignWhileInProgress(): Promise<{ readonly sequence: string }> {
+    const report = readRunState(workspaceDir, "draft-1")!.publication!.report;
+    expect(report.state).toBe("in-progress");
+    const outcome = await refreshWorkspacePublicationHead(workspaceDir, SOURCE_NAME);
+    expect(outcome.status).toBe("refreshed");
+    if (outcome.status === "refreshed") expect(Date.parse(outcome.current.issuedAt)).toBeGreaterThan(Date.parse(report.announcedAt!));
+    return (await createWorkspacePublicationSource(workspaceDir, SOURCE_NAME).head.getExact())!;
+  }
+
+  const anchorAuthority = createFixtureAuthority(KIT_AUTHORITY_SEED);
+
+  /**
+   * Configures an RFC 3161 entry anchor provider for this workspace, answered in process. Each
+   * substantive append on the source then obtains an anchor, and the next holder of the source lock
+   * that finishes its work announces it on its own entry at one millisecond after the head.
+   */
+  function configureEntryAnchoring(): void {
+    const path = workspaceMetadataPath(workspaceDir);
+    atomicWriteFileSync(path, JSON.stringify({
+      ...JSON.parse(readFileSync(path, "utf8")),
+      anchoring: [{ providerProfile: RFC3161_TSA_ANCHOR_PROFILE, endpoint: "https://timestamp.invalid/tsr" }],
+    }, null, 2));
+    createWorkspacePublicationSource(workspaceDir, SOURCE_NAME, { sources: { [RFC3161_TSA_ANCHOR_PROFILE]: {
+      profile: RFC3161_TSA_ANCHOR_PROFILE,
+      // After every entry this fixture's clock gives the Report, so the entry-anchor skew check accepts it.
+      async obtainProof({ subjectSha256 }: { subjectSha256: string }) {
+        return anchorAuthority.mintTimeStampToken({ subjectSha256, genTime: "20260805010000Z" }).tokenDer;
+      },
+    } } });
+  }
+
+  // Report writes `in-progress` with its frozen time before its public payload probe. A probe that
+  // fails leaves that time frozen, and the head can move past it before the retry: the heartbeat
+  // re-signs it while Report is `in-progress` (#5389), or another draft announces. A retry that
+  // announced at exactly that time would be refused.
+  test.each([
+    "the heartbeat re-signed the head",
+    "another draft announced",
+  ] as const)("finishes after its payload probe failed and %s", async (move) => {
+    const clock = makeClock();
+    await setUpPublishedAccounting(clock);
+    const realFetch = globalThis.fetch;
+    const unavailable = vi.spyOn(globalThis, "fetch").mockImplementation(async (resource, init) => {
+      const url = resource instanceof Request ? resource.url : String(resource);
+      if (url.includes("/publication-artifacts/sha256/") && readRunState(workspaceDir, "draft-1")!.publication!.report.state === "in-progress") {
+        return new Response(null, { status: 503 });
+      }
+      return realFetch(resource, init);
+    });
+    let first: Awaited<ReturnType<typeof publicationReport>>;
+    try { first = await publicationReport(contextFor(clock), { draftId: "draft-1" }); } finally { unavailable.mockRestore(); }
+    expect(first.ok).toBe(false);
+    if (!first.ok) expect(first.error.detail).toMatch(/payload HEAD probe returned 503/);
+    const frozen = readRunState(workspaceDir, "draft-1")!.publication!.report;
+    expect(frozen).toMatchObject({ state: "in-progress", announcedAt: expect.any(String) });
+    const other = move === "another draft announced" ? await announceAnotherDraft() : await resignWhileInProgress();
+    const source = createWorkspacePublicationSource(workspaceDir, SOURCE_NAME);
+    expect(Date.parse((await source.head.getExact())!.issuedAt)).toBeGreaterThan(Date.parse(frozen.announcedAt!));
+
+    const retried = await publicationReport(contextFor(clock), { draftId: "draft-1" });
+    expect(retried.ok, JSON.stringify(retried)).toBe(true);
+    const report = readRunState(workspaceDir, "draft-1")!.publication!.report;
+    expect(report).toMatchObject({ state: "complete", announcedAt: frozen.announcedAt });
+    expect(report.receipt!.sourceSequence > other.sequence).toBe(true);
+  }, 60_000);
+
+  // The plan stops after the envelope is appended and before its journal records it, so the retry
+  // asks to announce it again after the head has moved past its time: another draft announces, or,
+  // with entry anchoring configured, the heartbeat re-signs the head while Report is `in-progress`
+  // (#5389) and its release of the source lock announces the pending anchor over the envelope.
+  test.each([
+    "another draft announced",
+    "the heartbeat re-signed the head and announced the envelope's pending entry anchor",
+  ] as const)("keeps the envelope already announced, with its bytes and timestamp, when %s after it", async (move) => {
+    const clock = makeClock();
+    await setUpPublishedAccounting(clock);
+    if (move !== "another draft announced") configureEntryAnchoring();
+    let faulted = false;
+    const first = await publicationReport(contextFor(clock), { draftId: "draft-1" }, { planFaults: { async at({ action }) {
+      if (action === "announce" && !faulted) { faulted = true; throw new Error("fixture stop after the Report append"); }
+    } } });
+    expect(first.ok).toBe(false);
+    expect(faulted).toBe(true);
+    const frozen = readRunState(workspaceDir, "draft-1")!.publication!.report;
+    expect(frozen.state).toBe("in-progress");
+    const source = createWorkspacePublicationSource(workspaceDir, SOURCE_NAME);
+    const partial = Object.entries((await source.writer.readState())!.announcements).filter(([id]) => id.startsWith("benchmark-report-v2:"));
+    expect(partial).toHaveLength(1);
+    const [envelopeId, envelope] = partial[0]!;
+    const envelopeAt = await entryTimestamp(envelope.receipt);
+    expect(envelopeAt).toBe(frozen.announcedAt);
+    if (move === "another draft announced") {
+      await announceAnotherDraft();
+    } else {
+      const head = await resignWhileInProgress();
+      const anchorId = readEntryAnchorLedger(workspaceDir, source.source.agent, SOURCE_NAME).rows
+        .find((row) => row.sequence === envelope.receipt.sequence)?.announcedAnnouncementId;
+      expect(anchorId).toBeDefined();
+      expect(head.sequence).toBe((await source.writer.readState())!.announcements[anchorId!]!.receipt.sequence);
+    }
+
+    const retried = await publicationReport(contextFor(clock), { draftId: "draft-1" });
+    expect(retried.ok, JSON.stringify(retried)).toBe(true);
+    if (!retried.ok) return;
+    const after = (await source.writer.readState())!;
+    expect(after.announcements[envelopeId]).toEqual(envelope);
+    expect(Object.values(after.announcements).filter((entry) => entry.receipt.record?.digest === envelope.receipt.record!.digest)).toHaveLength(1);
+    expect(await entryTimestamp(after.announcements[envelopeId]!.receipt)).toBe(envelopeAt);
+    expect(retried.result.receipt).toEqual({ sourceSequence: envelope.receipt.sequence, entrySha256: envelope.receipt.entryDigest.slice(7) });
+    expect(readRunState(workspaceDir, "draft-1")!.publication!.report).toMatchObject({ state: "complete", announcedAt: frozen.announcedAt });
+  }, 60_000);
+});
+
 describe("runReport — happy path", () => {
   test(
     "seals a DSSE Report, derives preregistered=true, writes RunState + claim package, transitions to reported",
@@ -795,7 +972,6 @@ describe("runReport — happy path", () => {
       expect(outcome.result.claimPackage.assurance.disclosure).toContain("agent-distinctness");
       expect(outcome.result.claimPackage.assurance.disclosure).toContain("party-independence");
     },
-    30_000,
   );
 });
 
@@ -839,7 +1015,6 @@ describe("runReport — analysis method selection (P4b Task 3)", () => {
       // The whole point: the produced tuple must be exactly-JSON-equal to a sealed plan entry.
       expect(reportRecord.preregistered).toBe(true);
     },
-    30_000,
   );
 
   test(
@@ -856,7 +1031,6 @@ describe("runReport — analysis method selection (P4b Task 3)", () => {
       expect(reportRecord.method.id).toBe("jinn.benchmarking.method/wilson");
       expect(reportRecord.preregistered).toBe(true);
     },
-    30_000,
   );
 
   /** APEX-SWE-dev is never `leaderboardSubmitReady` (DR-2026-08-18-c §5), so its protocol-named
@@ -929,11 +1103,16 @@ describe("runReport — analysis method selection (P4b Task 3)", () => {
       expect(reportRecord.limitations).toContain(APEX_SWE_DEV_NOT_LEADERBOARD_READY_LIMITATION);
       expect(reportRecord.limitations).not.toContain(SUITE_NOT_LEADERBOARD_READY_LIMITATION);
     },
-    30_000,
   );
 });
 
 describe("portable public bundle", () => {
+  /** Digest-named bundle directories for a draft; none when the parent was never created. */
+  function digestNamedBundleDirs(draftId = "draft-1"): string[] {
+    const dir = publicBundlesDir(workspaceDir, draftId);
+    return existsSync(dir) ? readdirSync(dir).filter((name) => /^[a-f0-9]{64}$/u.test(name)) : [];
+  }
+
   test("publishes only from reported, writes bundle identity before transitioning, and is idempotently readable", async () => {
     const clock = makeClock();
     await setUpClosedRun(clock);
@@ -970,15 +1149,10 @@ describe("portable public bundle", () => {
     if (replay.ok) expect(replay.result.bundleIdentity).toBe(published.result.bundleIdentity);
   });
 
-  test("a fault after rename or after RunState leaves a reported draft with a retryable immutable bundle", async () => {
+  test("a fault after RunState leaves a reported draft with a retryable immutable bundle", async () => {
     const clock = makeClock();
     await setUpClosedRun(clock);
     expect((await runReport(contextFor(clock), { draftId: "draft-1" })).ok).toBe(true);
-    const afterRename = await runPublish(contextFor(clock), { draftId: "draft-1" }, {
-      afterRename: () => { throw new Error("fault after rename"); },
-    });
-    expect(afterRename.ok).toBe(false);
-    expect(readDraftDocument(workspaceDir, "draft-1").state).toBe("reported");
     const beforeTransition = await runPublish(contextFor(clock), { draftId: "draft-1" }, {
       beforeTransition: () => { throw new Error("fault before transition"); },
     });
@@ -998,17 +1172,75 @@ describe("portable public bundle", () => {
     // digest-addressed directory in place. The caller never sees the return value, so before issue
     // #3195 its cleanup list was empty and the directory survived a publication that never
     // advanced — the same visible outcome issue #3074 removed, reached through an I/O failure.
+    // `onRenamed` fires before `afterRename` (`bundle/materialize.ts`), and the throw lands before
+    // `runPublish` takes the publication lock, so this drives `removeRefusedBundles`' unlocked
+    // (`heldLock === undefined`) branch: acquire the lock for the cleanup alone, then remove.
     const refused = await runPublish(contextFor(clock), { draftId: "draft-1" }, {
       afterRename: () => { throw new Error("fault between rename and return"); },
     });
     expect(refused.ok).toBe(false);
-    expect(existsSync(publicBundlesDir(workspaceDir, "draft-1"))
-      ? readdirSync(publicBundlesDir(workspaceDir, "draft-1")).filter((name) => /^[a-f0-9]{64}$/u.test(name))
-      : []).toHaveLength(0);
+    expect(digestNamedBundleDirs()).toHaveLength(0);
     expect(readDraftDocument(workspaceDir, "draft-1").state).toBe("reported");
     expect(readRunState(workspaceDir, "draft-1")?.bundleIdentity).toBeUndefined();
     const retry = await runPublish(contextFor(clock), { draftId: "draft-1" });
     expect(retry.ok, JSON.stringify(retry)).toBe(true);
+    expect(readDraftDocument(workspaceDir, "draft-1").state).toBe("published-bundle");
+  });
+
+  test("a refusal after adopting an existing digest-addressed bundle leaves that directory in place", async () => {
+    const clock = makeClock();
+    await setUpClosedRun(clock);
+    const reported = await runReport(contextFor(clock), { draftId: "draft-1" });
+    expect(reported.ok, JSON.stringify(reported)).toBe(true);
+    if (!reported.ok) return;
+    const runState = readRunState(workspaceDir, "draft-1");
+    expect(runState).toBeDefined();
+    if (runState === undefined) return;
+    materializePublicBundle({
+      workspaceDir,
+      draftId: "draft-1",
+      benchmarkSha256: reported.result.claimPackage.records.benchmarkSha256,
+      runState,
+    });
+    expect(digestNamedBundleDirs()).toHaveLength(1);
+    // Second publish hits the EEXIST path, adopts the existing target, then throws from
+    // `afterRename` — the seam that still runs on adoption. `onRenamed` must not fire for an
+    // adopted directory; if it did, refusal cleanup would delete a bundle this invocation did
+    // not create.
+    const refused = await runPublish(contextFor(clock), { draftId: "draft-1" }, {
+      afterRename: () => { throw new Error("fault after adopt"); },
+    });
+    expect(refused.ok).toBe(false);
+    expect(digestNamedBundleDirs()).toHaveLength(1);
+    expect(readDraftDocument(workspaceDir, "draft-1").state).toBe("reported");
+    expect(readRunState(workspaceDir, "draft-1")?.bundleIdentity).toBeUndefined();
+  });
+
+  test("a refusal that cannot take the publication lock for cleanup leaves the staged directory in place", async () => {
+    const clock = makeClock();
+    await setUpClosedRun(clock);
+    expect((await runReport(contextFor(clock), { draftId: "draft-1" })).ok).toBe(true);
+    // A lock held elsewhere makes the unlocked branch's bounded acquire time out. Removing the
+    // directory unserialized could delete a bundle a peer is naming, so it must be left in place,
+    // and the caller still sees its own refusal rather than the lock timeout.
+    const held = await acquirePublicationLock(workspaceDir, "draft-1");
+    try {
+      const refused = await runPublish(contextFor(clock), { draftId: "draft-1" }, {
+        afterRename: () => { throw new Error("fault between rename and return"); },
+      });
+      expect(refused.ok).toBe(false);
+      if (refused.ok) return;
+      expect(refused.error.detail).toContain("fault between rename and return");
+      expect(refused.error.detail).not.toContain("publication lock");
+      expect(digestNamedBundleDirs()).toHaveLength(1);
+      expect(readRunState(workspaceDir, "draft-1")?.bundleIdentity).toBeUndefined();
+    } finally {
+      held.release();
+    }
+    // The surviving directory is byte-identical, so a clean retry adopts it.
+    const retry = await runPublish(contextFor(clock), { draftId: "draft-1" });
+    expect(retry.ok, JSON.stringify(retry)).toBe(true);
+    expect(digestNamedBundleDirs()).toHaveLength(1);
     expect(readDraftDocument(workspaceDir, "draft-1").state).toBe("published-bundle");
   });
 
@@ -1020,11 +1252,99 @@ describe("portable public bundle", () => {
       beforeRename: () => { throw new Error("fault before rename"); },
     });
     expect(failed.ok).toBe(false);
-    expect(existsSync(publicBundlesDir(workspaceDir, "draft-1"))
-      ? readdirSync(publicBundlesDir(workspaceDir, "draft-1")).filter((name) => /^[a-f0-9]{64}$/u.test(name))
-      : []).toHaveLength(0);
+    expect(digestNamedBundleDirs()).toHaveLength(0);
     expect(readDraftDocument(workspaceDir, "draft-1").state).toBe("reported");
     expect(readRunState(workspaceDir, "draft-1")?.bundleIdentity).toBeUndefined();
+  });
+
+  test("workspace verify and the checks it names as not run add up to the checks publish runs on the bundle", async () => {
+    // Issue #4940: `verify` printed a clean result and `publish` then refused for a check `verify`
+    // does not run. The remedy is that `verify` lists what it left to the reader. This ties that list
+    // to the reader's own run over the materialized bundle, so it cannot drift from what `publish`
+    // really checks.
+    const clock = makeClock();
+    await setUpClosedRun(clock);
+    expect((await runReport(contextFor(clock), { draftId: "draft-1" })).ok).toBe(true);
+    const verified = await runVerify(contextFor(clock), { draftId: "draft-1" });
+    expect(verified.ok, JSON.stringify(verified)).toBe(true);
+    if (!verified.ok) return;
+    const published = await runPublish(contextFor(clock), { draftId: "draft-1" });
+    expect(published.ok, JSON.stringify(published)).toBe(true);
+    if (!published.ok) return;
+
+    const notRun = verified.result.readerChecksNotRun;
+    expect(notRun).toContain("evidence-closure");
+    expect([...verified.result.checks, ...(notRun ?? [])].sort()).toEqual([...published.result.checks].sort());
+  });
+
+  // A refused publication used to leave `artifacts/<draft>/public-bundles` behind, empty (issue
+  // #4941). `materializePublicBundle` creates that parent before anything can refuse, and the
+  // refusal cleanup removes the bundle directories it staged but never the parent. The three seams
+  // cover the three places a refusal can land: before the rename (nothing was renamed into place),
+  // between the rename and the return (the unlocked cleanup branch), and after the rename with the
+  // publication lock held.
+  const refusedPublicationSeams: ReadonlyArray<readonly [string, RunPublishDeps]> = [
+    ["before the rename", { beforeRename: () => { throw new Error("fault before rename"); } }],
+    ["between the rename and the return", { afterRename: () => { throw new Error("fault between rename and return"); } }],
+    ["after the bundle is materialized", { beforeRunState: () => { throw new Error("refused after materialization"); } }],
+  ];
+
+  test.each(refusedPublicationSeams)("a refusal %s leaves no public-bundles directory behind", async (_where, deps) => {
+    const clock = makeClock();
+    await setUpClosedRun(clock);
+    expect((await runReport(contextFor(clock), { draftId: "draft-1" })).ok).toBe(true);
+    expect(existsSync(publicBundlesDir(workspaceDir, "draft-1"))).toBe(false);
+
+    const refused = await runPublish(contextFor(clock), { draftId: "draft-1" }, deps);
+    expect(refused.ok).toBe(false);
+    expect(existsSync(publicBundlesDir(workspaceDir, "draft-1"))).toBe(false);
+
+    // The directory comes back when the next publication needs it.
+    const retry = await runPublish(contextFor(clock), { draftId: "draft-1" });
+    expect(retry.ok, JSON.stringify(retry)).toBe(true);
+    expect(digestNamedBundleDirs()).toHaveLength(1);
+  });
+
+  test("a refusal leaves a public-bundles directory that holds a peer's staging directory", async () => {
+    const clock = makeClock();
+    await setUpClosedRun(clock);
+    expect((await runReport(contextFor(clock), { draftId: "draft-1" })).ok).toBe(true);
+    // A concurrent publisher of the same draft stages inside the same parent, outside the
+    // publication lock. Only an EMPTY parent is removed, so a refusal landing while the peer is
+    // mid-stage must leave both the parent and the peer's directory alone.
+    const peerStage = join(publicBundlesDir(workspaceDir, "draft-1"), ".stage-peer");
+    mkdirSync(peerStage, { recursive: true });
+    const refused = await runPublish(contextFor(clock), { draftId: "draft-1" }, {
+      beforeRename: () => { throw new Error("fault before rename"); },
+    });
+    expect(refused.ok).toBe(false);
+    expect(existsSync(peerStage)).toBe(true);
+  });
+
+  test("a refusal leaves a public-bundles directory that holds a bundle an earlier call wrote", async () => {
+    const clock = makeClock();
+    await setUpClosedRun(clock);
+    const reported = await runReport(contextFor(clock), { draftId: "draft-1" });
+    expect(reported.ok, JSON.stringify(reported)).toBe(true);
+    if (!reported.ok) return;
+    const runState = readRunState(workspaceDir, "draft-1");
+    expect(runState).toBeDefined();
+    if (runState === undefined) return;
+    // Another publisher renamed its bundle into place before this call reached its own rename, so
+    // this call's cleanup list is empty and the only thing in the parent is the peer's bundle.
+    materializePublicBundle({
+      workspaceDir,
+      draftId: "draft-1",
+      benchmarkSha256: reported.result.claimPackage.records.benchmarkSha256,
+      runState,
+    });
+    const [peerBundle] = digestNamedBundleDirs();
+    expect(peerBundle).toBeDefined();
+    const refused = await runPublish(contextFor(clock), { draftId: "draft-1" }, {
+      beforeRename: () => { throw new Error("fault before rename"); },
+    });
+    expect(refused.ok).toBe(false);
+    expect(digestNamedBundleDirs()).toEqual([peerBundle]);
   });
 
   test("a refusal after the bundle is materialized removes the bundle directory it staged", async () => {
@@ -1038,9 +1358,7 @@ describe("portable public bundle", () => {
       beforeRunState: () => { throw new Error("refused after materialization"); },
     });
     expect(refused.ok).toBe(false);
-    expect(existsSync(publicBundlesDir(workspaceDir, "draft-1"))
-      ? readdirSync(publicBundlesDir(workspaceDir, "draft-1")).filter((name) => /^[a-f0-9]{64}$/u.test(name))
-      : []).toHaveLength(0);
+    expect(digestNamedBundleDirs()).toHaveLength(0);
     expect(readDraftDocument(workspaceDir, "draft-1").state).toBe("reported");
     expect(readRunState(workspaceDir, "draft-1")?.bundleIdentity).toBeUndefined();
     const retry = await runPublish(contextFor(clock), { draftId: "draft-1" });
@@ -1079,16 +1397,18 @@ describe("portable public bundle", () => {
       beforeRunState: () => { throw new Error("refused after materialization"); },
     });
     expect(refused.ok).toBe(false);
-    expect(existsSync(publicBundlesDir(workspaceDir, "draft-1"))
-      ? readdirSync(publicBundlesDir(workspaceDir, "draft-1")).filter((name) => /^[a-f0-9]{64}$/u.test(name))
-      : []).toHaveLength(0);
+    expect(digestNamedBundleDirs()).toHaveLength(0);
     expect(readDraftDocument(workspaceDir, "draft-1").state).toBe("reported");
     expect(readRunState(workspaceDir, "draft-1")?.bundleIdentity).toBeUndefined();
+    expect(readRunState(workspaceDir, "draft-1")?.additionalBundles).toBeUndefined();
 
     const retry = await runPublish(contextFor(clock), { draftId: "draft-1" });
     expect(retry.ok, JSON.stringify(retry)).toBe(true);
     if (!retry.ok) return;
     expect(retry.result.additionalBundles).toHaveLength(1);
+    const identities = [retry.result.bundleIdentity, ...retry.result.additionalBundles!.map((entry) => entry.bundleIdentity)];
+    // Two distinct directories, or the "removes both" assertion above could pass on one.
+    expect(new Set(identities).size).toBe(2);
     expect(readDraftDocument(workspaceDir, "draft-1").state).toBe("published-bundle");
   }, 60_000);
 
@@ -1123,6 +1443,63 @@ describe("portable public bundle", () => {
     expect(existsSync(publicBundlePath(workspaceDir, "draft-1", identity))).toBe(true);
   });
 
+  test("a refusal does not remove a bundle directory a concurrent publisher adopted but has not yet named", async () => {
+    const clock = makeClock();
+    await setUpClosedRun(clock);
+    expect((await runReport(contextFor(clock), { draftId: "draft-1" })).ok).toBe(true);
+    // The sibling test above stands its peer in with `beforeRunState`, so its adoption is simulated.
+    // This drives the real thing: two concurrent publishers of one draft, where the second ADOPTS
+    // the byte-identical directory the first renamed into place (the EEXIST path in
+    // `bundle/materialize.ts`) and so is not in its own `created` list. Adoption happens outside the
+    // publication lock, so the first publisher's lock-held RunState read cannot see it; before issue
+    // #3242 the first publisher's refusal removed the directory and the second went on to name it,
+    // leaving a `published-bundle` draft whose bundle path resolved to nothing.
+    //
+    // A signals from `beforeRunState` — which runs with the publication lock already HELD — so B is
+    // created only once A provably owns the lock and B must block at the acquire rather than race
+    // it. A's directory is on disk by then too: the rename precedes the acquire. B signals from
+    // `beforeLock` — after its own `verifyPublicBundle` of the adopted directory, before it can take
+    // the lock — so A's removal lands in exactly the window the issue describes and B reaches the
+    // under-lock gate instead of failing inside the verifier.
+    let signalAHasLock!: () => void;
+    const aHasLock = new Promise<void>((resolve) => { signalAHasLock = resolve; });
+    let signalBAtLock!: () => void;
+    const bAtLock = new Promise<void>((resolve) => { signalBAtLock = resolve; });
+
+    const a = runPublish(contextFor(clock), { draftId: "draft-1" }, {
+      beforeRunState: async () => {
+        signalAHasLock();
+        await bAtLock;
+        throw new Error("refused after a peer adopted this bundle");
+      },
+    });
+    await aHasLock;
+    const b = runPublish(contextFor(clock), { draftId: "draft-1" }, {
+      beforeLock: () => { signalBAtLock(); },
+    });
+    const [aOutcome, bOutcome] = await Promise.all([a, b]);
+
+    expect(aOutcome.ok).toBe(false);
+    // A's cleanup really did remove the directory B adopted — without this the assertion below
+    // could pass because nothing was ever deleted.
+    expect(digestNamedBundleDirs()).toHaveLength(0);
+    // The invariant: no RunState write ever names a directory that is gone.
+    expect(readRunState(workspaceDir, "draft-1")?.bundleIdentity, JSON.stringify(bOutcome)).toBeUndefined();
+    expect(bOutcome.ok, JSON.stringify(bOutcome)).toBe(false);
+    if (bOutcome.ok) return;
+    expect(bOutcome.error.code).toBe("conflict");
+    expect(bOutcome.error.issues?.map((issue) => issue.path)).toEqual(["bundle.target"]);
+    // Pins WHICH `bundle.target` refusal: the sibling gate above it reports a RunState that already
+    // names a different bundle, which is a different fact about a directory that is still there.
+    expect(bOutcome.error.detail).toContain("disappeared before publication completed");
+    expect(readDraftDocument(workspaceDir, "draft-1").state).toBe("reported");
+    // Both refusals are retryable: a clean publish rebuilds and completes.
+    const retry = await runPublish(contextFor(clock), { draftId: "draft-1" });
+    expect(retry.ok, JSON.stringify(retry)).toBe(true);
+    expect(readDraftDocument(workspaceDir, "draft-1").state).toBe("published-bundle");
+    expect(digestNamedBundleDirs()).toHaveLength(1);
+  });
+
   test("workspace tampering refuses before staging and leaves the reported draft unchanged", async () => {
     const clock = makeClock();
     await setUpClosedRun(clock);
@@ -1134,9 +1511,7 @@ describe("portable public bundle", () => {
     const refused = await runPublish(contextFor(clock), { draftId: "draft-1" });
     expect(refused.ok).toBe(false);
     if (!refused.ok) expect(refused.error.issues?.[0]?.path).toBe("claim-consistency");
-    expect(existsSync(publicBundlesDir(workspaceDir, "draft-1"))
-      ? readdirSync(publicBundlesDir(workspaceDir, "draft-1")).filter((name) => /^[a-f0-9]{64}$/u.test(name))
-      : []).toHaveLength(0);
+    expect(digestNamedBundleDirs()).toHaveLength(0);
     expect(readDraftDocument(workspaceDir, "draft-1").state).toBe("reported");
   });
 
@@ -1161,7 +1536,9 @@ describe("portable public bundle", () => {
       rmSync(workspaceDir, { recursive: true, force: true });
       const verified = await verifyPublicBundle(copied);
       expect(verified.identity).toBe(materialized.identity);
-      expect(verified.format).toBe(BUNDLE_FORMAT);
+      expect(verified.format).toBe(BUNDLE_V10_FORMAT);
+      if (verified.format !== BUNDLE_V10_FORMAT) throw new Error("unreachable");
+      expect(verified.capabilities).toEqual(["owner-controlled-publication"]);
       expect(verified.checks).toEqual([
         "manifest",
         "evidence-closure",
@@ -1558,9 +1935,13 @@ describe("portable public bundle", () => {
       catalog.records.sort((left, right) => left.sha256.localeCompare(right.sha256));
       writeCanonical(catalogPath, catalog);
       writeFileSync(join(unreachable, "records", `${digest}.bin`), bytes);
-      const prior = JSON.parse(readFileSync(join(unreachable, "bundle.json"), "utf8")) as { files: Array<{ path: string }> };
+      const prior = JSON.parse(readFileSync(join(unreachable, "bundle.json"), "utf8")) as {
+        format?: string;
+        capabilities?: unknown;
+        files: Array<{ path: string }>;
+      };
       const paths = [...prior.files.map((file) => file.path), `records/${digest}.bin`].sort();
-      const built = buildBundleManifest(unreachable, paths);
+      const built = buildBundleManifest(unreachable, paths, rewriteManifestOptions(prior));
       writeFileSync(join(unreachable, "bundle.json"), built.bytes);
       await expect(verifyPublicBundle(unreachable)).rejects.toMatchObject({
         issues: [expect.objectContaining({ path: "evidence-closure" })],
@@ -1594,13 +1975,17 @@ describe("portable public bundle", () => {
       writeCanonical(catalogPath, catalog);
       writeFileSync(join(substituted, "records", `${taskDigest}.bin`), taskBytes);
       writeFileSync(join(substituted, "records", `${deliveryDigest}.bin`), deliveryBytes);
-      const prior = JSON.parse(readFileSync(join(substituted, "bundle.json"), "utf8")) as { files: Array<{ path: string }> };
+      const prior = JSON.parse(readFileSync(join(substituted, "bundle.json"), "utf8")) as {
+        format?: string;
+        capabilities?: unknown;
+        files: Array<{ path: string }>;
+      };
       const paths = [
         ...prior.files.map((file) => file.path),
         `records/${taskDigest}.bin`,
         `records/${deliveryDigest}.bin`,
       ].sort();
-      writeFileSync(join(substituted, "bundle.json"), buildBundleManifest(substituted, paths).bytes);
+      writeFileSync(join(substituted, "bundle.json"), buildBundleManifest(substituted, paths, rewriteManifestOptions(prior)).bytes);
       await expect(verifyPublicBundle(substituted)).rejects.toMatchObject({
         issues: [expect.objectContaining({ path: "evidence-closure" })],
       });
@@ -1901,7 +2286,7 @@ describe("portable public bundle", () => {
       ["assurance", (claim) => { claim.assurance.preset = "evaluator-panel"; }],
       ["disclosure summaries", (claim) => { claim.disclosures.integrityTierCounts["re-derivable"] += 1; }],
       ["venue honesty", (claim) => { claim.venueHonesty = { venue: "self-run", dishonest: true }; }],
-      ["verification", (claim) => { claim.verification.command = "benchmark-product verify --workspace /private/source --draft draft-1"; }],
+      ["verification", (claim) => { claim.verification.trustRoot = "tampered-trust-root"; }],
       ["rehearsal", (claim) => { claim.rehearsal = { previewCount: 1, timestamps: ["2026-08-05T00:00:00.000Z"] }; }],
     ];
     for (const [name, mutate] of claimVectors) {
@@ -2088,7 +2473,6 @@ describe("runReport — claim-package write failure does not strand the draft", 
       if (!verified.ok) return;
       expect(verified.result.checks).toContain("claim-consistency");
     },
-    30_000,
   );
 });
 
@@ -2205,7 +2589,6 @@ describe("packet P5 — pre-registered additional analyses (spec §8.3 option 5)
           .toEqual(published.result.additionalBundles!.map((entry) => entry.bundleIdentity).sort());
       }
     },
-    30_000,
   );
 
   // ── Proof 1a (spec §8.3): the N-bundle cold-verify proof ──────────────────────────────────
@@ -2262,14 +2645,19 @@ describe("packet P5 — pre-registered additional analyses (spec §8.3 option 5)
           // Report's own method, and a run can legitimately emit bundles of different formats).
           const manifest = JSON.parse(readFileSync(join(dir, "bundle.json"), "utf8")) as {
             readonly format: string;
+            readonly capabilities?: readonly string[];
             readonly files: ReadonlyArray<{ readonly path: string }>;
           };
           expect(verified.format).toBe(manifest.format);
-          expect([BUNDLE_FORMAT, BUNDLE_V4_FORMAT] as readonly string[]).toContain(manifest.format);
-          // PUBLIC_BUNDLE_FILES/V4 name the fixed, non-content-addressed members exactly; the
-          // remainder of the manifest is exactly the evidence catalog's own `records/<sha256>.bin`
-          // entries, never a numbered or otherwise-named extra member.
-          const expectedFixed = manifest.format === BUNDLE_V4_FORMAT ? PUBLIC_BUNDLE_V4_FILES : PUBLIC_BUNDLE_FILES;
+          expect(manifest.format).toBe(BUNDLE_V10_FORMAT);
+          expect(Array.isArray(manifest.capabilities)).toBe(true);
+          // PUBLIC_BUNDLE_FILES/V4 name the fixed, non-content-addressed members exactly; on /10
+          // the same lists are derived from the declared vector. The remainder of the manifest is
+          // exactly the evidence catalog's own `records/<sha256>.bin` entries, never a numbered or
+          // otherwise-named extra member.
+          const expectedFixed = (manifest.capabilities ?? []).includes("binary-qualification")
+            ? PUBLIC_BUNDLE_V4_FILES
+            : PUBLIC_BUNDLE_FILES;
           const paths = manifest.files.map((file) => file.path);
           const fixedPaths = paths.filter((path) => !path.startsWith("records/"));
           const recordPaths = paths.filter((path) => path.startsWith("records/"));
@@ -2282,7 +2670,6 @@ describe("packet P5 — pre-registered additional analyses (spec §8.3 option 5)
         for (const { dir } of copiedDirs) rmSync(dir, { recursive: true, force: true });
       }
     },
-    30_000,
   );
 
   test.skipIf(!externalVerifyAvailable)(
@@ -2320,7 +2707,6 @@ describe("packet P5 — pre-registered additional analyses (spec §8.3 option 5)
         for (const dir of copiedDirs) rmSync(dir, { recursive: true, force: true });
       }
     },
-    30_000,
   );
 
   test.skipIf(!externalVerifyAvailable)(
@@ -2447,6 +2833,5 @@ describe("packet P5 — pre-registered additional analyses (spec §8.3 option 5)
       expect(new Set(claimRecords.map((record) => record.matrixSha256)).size).toBe(1); // EQUAL
       expect(new Set(claimRecords.map((record) => record.reportSha256)).size).toBe(2); // DIFFERS
     },
-    30_000,
   );
 });

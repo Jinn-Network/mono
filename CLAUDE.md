@@ -6,7 +6,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Jinn Network monorepo. Phase 0 is complete (Base mainnet). Phase 1a shipped a JINN token + DAO + distribution on Sepolia/Base Sepolia, but that token stack is **superseded by DR-2026-06-30 (tokenless, OLAS-native)** — Jinn no longer launches its own token or runs its own chain; OLAS (Base) is the permanent unit of both stake and reward, and operators earn OLAS for verified completed-loop work. See `spec/2026-06-30-tokenless-olas-native.md` and `log/decisions/2026-06-30-tokenless-olas-native-pivot.md` (DR-2026-06-30). Forward roadmap is the **Phase A umbrella** under the knowledge-market substrate framing — see `spec/2026-04-30-phase-a-umbrella.md`, `docs/superpowers/plans/2026-04-30-phase-a-umbrella-plan.md`, `log/decisions/2026-04-30-knowledge-market-vision-framing.md` (DR-2026-04-30), and GitHub Discussions [#59](https://github.com/Jinn-Network/mono/discussions/59) (substrate vision) + [#57](https://github.com/Jinn-Network/mono/discussions/57) (paired GTM). The original Phase 1b roadmap (`spec/2026-04-06-phase-1a-design.md` §9, `docs/superpowers/plans/2026-04-06-phase-1a-tokenomics.md`) is subsumed: anti-farming decay and ve-JINN are shipped, evidence-schema work executes through Phase A.1, the residual challenge mechanism is re-homed to Phase B.2.
 
-Jinn is a training protocol for agentic intents. It defines a loop (Creation → Execution → Evaluation → Knowledge) where intents are published with fees, participants attempt fulfillment, evaluators verify results, and knowledge accumulates to improve future attempts.
+Jinn is an open protocol and network for work and the data it produces: records kept in Jinn's standard formats or the producer's own, checkable by anyone, findable, and bought or sold with payment going straight to whoever holds the record. The protocol is written only in [Jinn-Network/spec](https://github.com/Jinn-Network/spec). It says how work is described, done, evidenced, judged, trusted and found. It takes no fee and no part in payment, and there is no Jinn token. The loop is Creation → Execution → Evaluation → Knowledge: how work is described, done, judged, and kept as a record.
+
+What exists and what is direction stay separate. The protocol, the published checker (`@colophon-claims/verify`) and Colophon's sealed benchmark claims exist today. Buying and selling records is the direction, not a working market. The task marketplace, where operators solved funded tasks for OLAS, is parked and is not running tasks now; its design is [`SPEC.md`](SPEC.md).
 
 ## Canonical Docs
 
@@ -16,7 +18,7 @@ Canonical docs are the repo's stable sources of truth. They change only via appr
 
 Other canonical docs:
 
-- `SPEC.md` — read before reasoning about the protocol loop, roles, contracts, or phase boundaries
+- `SPEC.md`: the design of the Base network and its parked task marketplace; read before reasoning about that design's loop, roles, contracts, or phase boundaries. The protocol itself is written in [Jinn-Network/spec](https://github.com/Jinn-Network/spec).
 - `THESIS.md` — read before writing positioning, pitch, strategic copy, or any "why Jinn" framing
 - `BRAND.md` — read before producing any user-facing artifact (UI, slides, docs, marketing copy)
 - `GROWTH.md` — read before planning distribution, campaigns, channel strategy, or growth experiments
@@ -92,9 +94,6 @@ Routing is governed by three Project (v2) single-select fields set at Friday tri
 ## Repository Structure
 
 ```
-legacy/jinn-cli-agents-reference/  Git subtree — historical Jinn agent repo, retained as
-                 read-only reference (IMPORTANT: see below)
-
 operator/          TypeScript daemon — the main runnable component
   src/
     main.ts              Production entry point (`jinn run` from the published package)
@@ -158,18 +157,9 @@ spec/            Dated specification proposals
 docs/            Design specs and implementation plans
 ```
 
-## jinn-cli-agents-reference
+## Pre-pivot agent reference
 
-**Always check `legacy/jinn-cli-agents-reference/` when working on OLAS integration, staking, tokenomics, or Phase 1 contracts.** This subtree (from github.com/oaksprout/jinn-gemini) contains a wealth of relevant context. It is retained deliberately as reference material — the `-reference` suffix marks it consulted-but-never-built: it carries no `package.json`, is in no workspace, and nothing in the repository imports from it. Paths below are relative to that directory:
-
-- `contracts/staking/` — JinnRouter.sol (the deployed router), DeliveryActivityChecker, WhitelistedRequesterActivityChecker, deployment JSONs with all on-chain addresses
-- `docs/context/olas-protocol.md` — Full OLAS architecture: governance (veOLAS, Governor, Timelock), registries, tokenomics (Treasury, Dispenser, Depository, Tokenomics epochs)
-- `docs/context/olas-integration.md` — Wallet/key storage, service lifecycle, operating modes
-- `docs/reference/jinn-staking.md` — All deployed staking contracts (V1-V3), parameters, reward economics, veOLAS lock strategy, nominee mechanics
-- `docs/reference/olas-contracts.md` — Base mainnet contract addresses, MechMarketplace ABI
-- `docs/reference/blood-written-rules.md` — Hard-won operational lessons (RPC limits, IPFS, polling, etc.)
-- `docs/runbooks/` — Setup, deployment, recovery, troubleshooting guides
-- `CLAUDE.md` — System architecture overview for the agent orchestration layer
+The pre-pivot Jinn agent repository, vendored here until 2026-09-24 as `legacy/jinn-cli-agents-reference/`, is preserved read-only at [mono@81cbb1b806](https://github.com/Jinn-Network/mono/tree/81cbb1b806f7405b65e879277bf25c5f397ef1ae/legacy/jinn-cli-agents-reference); it predates the tokenless pivot (DR-2026-06-30), and its lasting value is the deployed V1 JinnRouter source (`contracts/staking/`) and the operational lessons in `docs/reference/blood-written-rules.md`.
 
 ## Running the Client
 
@@ -201,7 +191,8 @@ flow is:
    `dist/` tree. The human surface is the operator console (`apps/operator-console`).
 
 The CLI auto-generates a keystore password on first run and reads it from
-`~/.jinn-operator/keystore-password` thereafter (read-fallback from a populated
+`<earningDir>/keystore-password` thereafter (legacy fallback
+`~/.jinn-operator/keystore-password`; read-fallback from a populated
 `~/.jinn-client` when the new directory is empty); set `JINN_PASSWORD` only if
 you need to manage the password yourself (CI, secrets manager).
 
@@ -319,6 +310,7 @@ Config file first, env var override. File at `~/.jinn-client/config.json` or `--
 | _(none — env-only)_  | JINN_CORPUS_ARTIFACT_MAX_BYTES | 33554432 (32 MiB) — byte cap per corpus artifact origin fetch (#1901). An oversized `content-length` is refused before the body is read; otherwise the body is streamed through a counter and abandoned the moment it exceeds the cap, so it is never fully buffered. Reason `too_large`. Unlike the timeout, `0` does **not** disable the bound — a cap of zero would refuse every artifact — so `0` and any other out-of-range value fall back to the default. |
 | _(none — env-only)_  | JINN_CORPUS_ARTIFACT_MAX_REDIRECTS | 3 — redirect hop cap for a corpus artifact origin fetch (#1901). Redirects are followed manually, **every hop is revalidated** against the destination policy, and each hop's socket is pinned to the address that check approved; exceeding the cap fails with reason `blocked`. |
 | _(none — env-only)_  | JINN_CORPUS_ALLOW_PRIVATE_ORIGINS | unset (fail-closed) — corpus artifact origins must be credential-free public `http:`/`https:` destinations; loopback, private, link-local, CGNAT, multicast, unspecified, broadcast, and reserved addresses are refused for IPv4 and IPv6 (including IPv4-mapped / NAT64 / 6to4 embeddings), as are `file:`, `ftp:`, and every other scheme (#1901). Set truthy to permit private destinations. Nothing in-repo sets it, so a manifest whose origin is loopback or private space fails closed with reason `blocked`; the opt-in exists for an operator running against a local origin, because `operator.publicEndpoint` falls back to `http://localhost:<apiPort>` when unset (`operator/src/main.ts`). Non-http(s) schemes and credential-bearing URLs stay refused either way, and the hatch skips address pinning — the socket resolves the hostname normally. |
+| _(none — env-only)_  | JINN_IPFS_MAX_RESPONSE_BYTES | 8388608 (8 MiB) — default byte cap on any single IPFS gateway response, JSON or raw — envelopes, source-bundle files, sealed documents, and every other read that does not state its own bound (#3453). Distinct from the `JINN_CORPUS_ARTIFACT_*` family above, which bounds the corpus artifact *origin* fetch — a different transport. An explicit per-call bound wins over it, so it never clamps a call site that states its own; concretely it does not reach `fetchTrajectoryFromIpfs`'s 64 MiB (`MAX_TRAJECTORY_IPFS_RESPONSE_BYTES`). Like the artifact byte cap, `0` does **not** disable the bound — a cap of zero would refuse every response — so `0`, a negative, a non-integer, and an empty value all fall back to the default. |
 | _(none — env-only)_  | JINN_AUTOPILOT_CLEANUP_ENABLED | enabled in active mode (default on). Opt out with `false`. Each active cycle sweeps dead attempt worktrees under `~/.jinn-operator/autopilot/attempts/v2/` (legacy `~/.jinn-client/...` is still read when that dir is populated and the new path is empty). |
 | _(none — env-only)_  | JINN_AUTOPILOT_ATTEMPT_GRACE_MS | 1800000 (30 minutes). Dead dirty/ahead/preparing attempts are removed after this grace; clean+pushed attempts are removed immediately. |
 | _(none — env-only)_  | JINN_AUTOPILOT_DISK_FLOOR_GB | 10. Below this free-disk floor on the attempts directory, autopilot force-evicts oldest dead attempts and pauses new worktree-creating claims until space recovers. |
@@ -586,10 +578,10 @@ Read first:
 - [`PRINCIPLES.md`](PRINCIPLES.md) — every public claim must satisfy Legibility (independently verifiable, on-chain where possible) and stay coherent with Neutral, Learning Maximised, Governance Minimal, Permissionless, Prestige.
 - [`THESIS.md`](THESIS.md) — why Jinn exists.
 - [`BRAND.md`](BRAND.md) — voice, headless-brand posture, protocol-vs-narrative split, content non-negotiables.
-- [`GROWTH.md`](GROWTH.md) — product-led distribution; positioning derives from the GTM plan and `BRAND.md`.
-- [`docs/superpowers/plans/2026-08-10-benchmark-product-gtm-plan.md`](docs/superpowers/plans/2026-08-10-benchmark-product-gtm-plan.md) — current product and go-to-market framing.
+- [`GROWTH.md`](GROWTH.md): growth through the data market; Jinn's positioning, claims, and copy derive from `THESIS.md` and `BRAND.md`.
+- [`docs/superpowers/plans/2026-08-10-benchmark-product-gtm-plan.md`](docs/superpowers/plans/2026-08-10-benchmark-product-gtm-plan.md): Colophon's product positioning; Colophon's surfaces also respect its what-the-product-is-not list.
 
-When the artifact is release-shaped, apply the External Communication canon named above (`BRAND.md`, `GROWTH.md`, the GTM plan) and enforce the rules above by hand; there is no skill for it.
+When the artifact is release-shaped, apply the External Communication canon named above (`THESIS.md`, `BRAND.md`, `GROWTH.md`, and the GTM plan for Colophon's surfaces) and enforce the rules above by hand; there is no skill for it.
 
 ### Framing and structure
 
@@ -599,12 +591,11 @@ When the artifact is release-shaped, apply the External Communication canon name
 
 ### Verbs
 
-- **Never use `paid` / `pays` / `payment for` / `compensation`** in protocol-action context. The contract does not pay anyone. Use, in order of preference:
-  - `mints to` — when the contract is literally minting (most accurate for JinnDistributor)
-  - `emits tokens to` — when describing the protocol pattern abstractly
-  - `settles with` / `settles for` — for the cross-chain settlement frame
-  - `distributes to` / `issues to` — for governance / treasury framings
-- `Earned` (operator-side, active voice) is acceptable and matches the dashboard label `TESTNET JINN EARNED`. Avoid `earned` for the protocol's action ("the protocol earned the operator…" — wrong).
+- **Never use `paid` / `pays` / `payment for` / `compensation`** in protocol-action context. The contract does not pay anyone, and the protocol takes no fee and no part in payment. Use the canonical docs' own verbs:
+  - `payment goes straight to the holder, outside the protocol`: for a record and its offer; the protocol carries offers and does not settle payment
+  - `distributes to`: for OLAS staking emissions in the task marketplace design (the staking contract distributes OLAS to operators)
+  - `settles to`: for Curator funding in that design (the delivery fee a Curator escrows per task settles to the operator on delivery)
+- `Earned` (operator-side, active voice) is acceptable and matches the operator app's Rewards state (`lifetime OLAS earned`, [`apps/operator-console/OPERATOR-APP-SPEC.md`](apps/operator-console/OPERATOR-APP-SPEC.md) §2.7). Avoid `earned` for the protocol's action ("the protocol earned the operator…" is wrong).
 
 ### Claim discipline (Legibility)
 

@@ -38,7 +38,7 @@ test('the real repository refuses an implicit stack set when multiple groups exi
 test('the real sealed-platform-v1 set is exactly the catalog-selected group', () => {
   const found = discoverStackPackages(repoRoot, { releaseGroup: 'sealed-platform-v1' });
   const catalogPackages = loadCatalogPackages(repoRoot, { releaseGroup: 'sealed-platform-v1' });
-  assert.equal(found.length, 14);
+  assert.equal(found.length, 11);
   assert.deepEqual(found.map((pkg) => pkg.name), catalogPackages.map((pkg) => pkg.name));
   assert.equal(new Set(found.map((pkg) => pkg.name)).size, found.length, 'package names must be unique');
 });
@@ -46,9 +46,20 @@ test('the real sealed-platform-v1 set is exactly the catalog-selected group', ()
 test('the real implementations-v1 set is exactly the catalog-selected group', () => {
   const found = discoverStackPackages(repoRoot, { releaseGroup: 'implementations-v1' });
   const catalogPackages = loadCatalogPackages(repoRoot, { releaseGroup: 'implementations-v1' });
-  assert.equal(found.length, 63);
+  assert.equal(found.length, 54);
   assert.deepEqual(found.map((pkg) => pkg.name), catalogPackages.map((pkg) => pkg.name));
   assert.equal(new Set(found.map((pkg) => pkg.name)).size, found.length, 'package names must be unique');
+});
+
+test('the real benchmarking-product-v1 set is selectable on the canary lane only', () => {
+  const found = discoverStackPackages(repoRoot, { releaseGroup: 'benchmarking-product-v1', lane: 'canary' });
+  const catalogPackages = loadCatalogPackages(repoRoot, { releaseGroup: 'benchmarking-product-v1' });
+  assert.equal(found.length, 11);
+  assert.deepEqual(found.map((pkg) => pkg.name), catalogPackages.map((pkg) => pkg.name));
+  assert.throws(
+    () => discoverStackPackages(repoRoot, { releaseGroup: 'benchmarking-product-v1', lane: 'stable' }),
+    /release group benchmarking-product-v1 is not verified on the stable lane/u,
+  );
 });
 
 test('the graph keeps runtime in-set edges, ignores dev-only edges, and drops external edges', () => {

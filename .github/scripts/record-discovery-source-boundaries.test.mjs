@@ -6,7 +6,7 @@ import { test } from 'node:test';
 
 const root = resolve(import.meta.dirname, '../..');
 const packages = join(root, 'packages', 'discovery');
-const discoveryDirectories = ['protocol', 'testing', 'serve', 'publication', 'client', 'facts/evidence', 'facts/trust', 'facts/task-execution', 'facts/benchmarking', 'facts/environments', 'facts/chain-environments', 'facts/offers', 'sources/evidence-journal', 'transport-http'];   // grows per package task
+const discoveryDirectories = ['protocol', 'testing', 'serve', 'publication', 'verification', 'client', 'facts/evidence', 'facts/trust', 'facts/task-execution', 'facts/environments', 'facts/chain-environments', 'facts/offers', 'sources/evidence-journal', 'transport-http'];
 const APPLICATION_AND_LEGACY_ROOTS = [
   join(root, 'apps'), join(root, 'operator'),
   ...['core', 'indexer', 'indexer-enrichment', 'layer', 'plugin', 'sdk']
@@ -54,11 +54,27 @@ const SERVE_FORBIDDEN_PACKAGES = [
 const PUBLICATION_FORBIDDEN_PACKAGES = [
   '@jinn-network/record-discovery-client', '@jinn-network/record-discovery-testing',
   '@jinn-network/record-discovery-facts-evidence', '@jinn-network/record-discovery-facts-trust',
-  '@jinn-network/record-discovery-facts-task-execution', '@jinn-network/record-discovery-facts-benchmarking',
+  '@jinn-network/record-discovery-facts-task-execution',
   '@jinn-network/record-discovery-facts-environments', '@jinn-network/record-discovery-facts-chain-environments',
   '@jinn-network/evidence-protocol', '@jinn-network/evidence-repository', '@jinn-network/evidence-discovery',
   '@jinn-network/task-execution-protocol', '@jinn-network/task-execution-profiles', '@jinn-network/benchmarking-records',
   '@jinn-network/record-discovery-facts-offers',
+];
+// verification holds the general checks for a record of any kind, so its production source is an
+// allowlist rather than a forbidden list: every other first-party package is refused, including
+// any Colophon package, whose checker takes these checks from here and never the reverse.
+const VERIFICATION_ALLOWED_PACKAGES = [
+  '@jinn-network/evidence-offer', '@jinn-network/evidence-protocol',
+  '@jinn-network/record-discovery-protocol', '@jinn-network/task-execution-profiles',
+  '@jinn-network/task-execution-protocol', '@jinn-network/trust-core',
+];
+// verify's command reads what it is pointed at, and its carried documents come from an installed
+// dependency. Everything else is a pure check over bytes, and none of it reaches a network: a
+// reference to a published document resolves against pinned local bytes.
+const VERIFICATION_FILE_READERS = ['command.ts', 'published-documents.ts', 'root-target.ts'];
+const VERIFICATION_FORBIDDEN_MODULES = [
+  'child_process', 'dgram', 'dns', 'http', 'http2', 'https', 'net', 'tls',
+  'node:child_process', 'node:dgram', 'node:dns', 'node:http', 'node:http2', 'node:https', 'node:net', 'node:tls',
 ];
 // client depends on protocol (production) + trust-core (production, the
 // verification driver) + testing (dev, conformance kit only); no serve, no
@@ -68,7 +84,6 @@ const CLIENT_FORBIDDEN_PACKAGES = [
   '@jinn-network/record-discovery-serve',
   '@jinn-network/record-discovery-facts-evidence', '@jinn-network/record-discovery-facts-trust',
   '@jinn-network/record-discovery-facts-task-execution',
-  '@jinn-network/record-discovery-facts-benchmarking',
   '@jinn-network/evidence-protocol', '@jinn-network/evidence-repository',
   '@jinn-network/evidence-discovery', '@jinn-network/task-execution-protocol',
   '@jinn-network/task-execution-profiles',
@@ -84,7 +99,6 @@ const CLIENT_FORBIDDEN_PACKAGES = [
 const FACTS_EVIDENCE_FORBIDDEN_PACKAGES = [
   '@jinn-network/record-discovery-serve', '@jinn-network/record-discovery-client',
   '@jinn-network/record-discovery-facts-trust', '@jinn-network/record-discovery-facts-task-execution',
-  '@jinn-network/record-discovery-facts-benchmarking',
   '@jinn-network/task-execution-protocol', '@jinn-network/task-execution-profiles',
   '@jinn-network/trust-core', '@jinn-network/trust-resolve', '@jinn-network/trust-testing',
   '@jinn-network/record-discovery-facts-environments',
@@ -99,7 +113,6 @@ const FACTS_EVIDENCE_FORBIDDEN_PACKAGES = [
 const FACTS_TRUST_FORBIDDEN_PACKAGES = [
   '@jinn-network/record-discovery-serve', '@jinn-network/record-discovery-client',
   '@jinn-network/record-discovery-facts-evidence', '@jinn-network/record-discovery-facts-task-execution',
-  '@jinn-network/record-discovery-facts-benchmarking',
   '@jinn-network/task-execution-protocol', '@jinn-network/task-execution-profiles',
   '@jinn-network/evidence-protocol', '@jinn-network/evidence-repository', '@jinn-network/evidence-discovery',
   '@jinn-network/record-discovery-facts-environments',
@@ -118,29 +131,8 @@ const FACTS_TASK_EXECUTION_FORBIDDEN_PACKAGES = [
   '@jinn-network/record-discovery-serve', '@jinn-network/record-discovery-client',
   '@jinn-network/record-discovery-testing',
   '@jinn-network/record-discovery-facts-evidence', '@jinn-network/record-discovery-facts-trust',
-  '@jinn-network/record-discovery-facts-benchmarking',
   '@jinn-network/trust-core', '@jinn-network/trust-resolve', '@jinn-network/trust-testing',
   '@jinn-network/evidence-protocol', '@jinn-network/evidence-repository', '@jinn-network/evidence-discovery',
-  '@jinn-network/record-discovery-facts-environments',
-  '@jinn-network/record-discovery-facts-chain-environments',
-  '@jinn-network/record-discovery-facts-offers',
-  '@jinn-network/evidence-offer',
-];
-// facts/benchmarking carries the one sanctioned edge between the discovery
-// tree and the Benchmarking Application record-kind tree (design §11/§15;
-// plan M6; program §6 confirmation item 4 / §7.128–§7.130): protocol +
-// benchmarking-records plus trust-core's structural Authorization parser are
-// allowed; no serve/client, no other facts/* leaf, no TEP/trust resolution,
-// evidence, or marketplace.
-const FACTS_BENCHMARKING_FORBIDDEN_PACKAGES = [
-  '@jinn-network/record-discovery-serve', '@jinn-network/record-discovery-client',
-  '@jinn-network/record-discovery-facts-evidence', '@jinn-network/record-discovery-facts-trust',
-  '@jinn-network/record-discovery-facts-task-execution',
-  '@jinn-network/task-execution-protocol', '@jinn-network/task-execution-profiles',
-  '@jinn-network/trust-resolve', '@jinn-network/trust-testing',
-  '@jinn-network/evidence-protocol', '@jinn-network/evidence-repository', '@jinn-network/evidence-discovery',
-  '@jinn-network/marketplace-binding', '@jinn-network/marketplace-projector',
-  '@jinn-network/marketplace-pipeline', '@jinn-network/marketplace-testing',
   '@jinn-network/record-discovery-facts-environments',
   '@jinn-network/record-discovery-facts-chain-environments',
   '@jinn-network/record-discovery-facts-offers',
@@ -153,7 +145,6 @@ const FACTS_ENVIRONMENTS_FORBIDDEN_PACKAGES = [
   '@jinn-network/record-discovery-serve', '@jinn-network/record-discovery-client',
   '@jinn-network/record-discovery-facts-evidence', '@jinn-network/record-discovery-facts-trust',
   '@jinn-network/record-discovery-facts-task-execution',
-  '@jinn-network/record-discovery-facts-benchmarking',
   '@jinn-network/benchmarking-records',
   '@jinn-network/task-execution-protocol', '@jinn-network/task-execution-profiles',
   '@jinn-network/evidence-protocol', '@jinn-network/evidence-repository', '@jinn-network/evidence-discovery',
@@ -172,7 +163,6 @@ const FACTS_CHAIN_ENVIRONMENTS_FORBIDDEN_PACKAGES = [
   '@jinn-network/record-discovery-facts-evidence',
   '@jinn-network/record-discovery-facts-trust',
   '@jinn-network/record-discovery-facts-task-execution',
-  '@jinn-network/record-discovery-facts-benchmarking',
   '@jinn-network/record-discovery-facts-environments',
   '@jinn-network/record-discovery-source-evidence-journal',
   '@jinn-network/environment-record',
@@ -199,7 +189,6 @@ const FACTS_OFFERS_FORBIDDEN_PACKAGES = [
   '@jinn-network/record-discovery-serve', '@jinn-network/record-discovery-client',
   '@jinn-network/record-discovery-facts-evidence', '@jinn-network/record-discovery-facts-trust',
   '@jinn-network/record-discovery-facts-task-execution',
-  '@jinn-network/record-discovery-facts-benchmarking',
   '@jinn-network/record-discovery-facts-environments',
   '@jinn-network/record-discovery-facts-chain-environments',
   '@jinn-network/record-discovery-source-evidence-journal',
@@ -222,7 +211,6 @@ const FACTS_OFFERS_FORBIDDEN_PACKAGES = [
 const SOURCE_EVIDENCE_JOURNAL_FORBIDDEN_PACKAGES = [
   '@jinn-network/record-discovery-client',
   '@jinn-network/record-discovery-facts-evidence', '@jinn-network/record-discovery-facts-trust', '@jinn-network/record-discovery-facts-task-execution',
-  '@jinn-network/record-discovery-facts-benchmarking',
   '@jinn-network/task-execution-protocol', '@jinn-network/task-execution-profiles',
   '@jinn-network/trust-core', '@jinn-network/trust-resolve', '@jinn-network/trust-testing',
   '@jinn-network/record-discovery-facts-environments',
@@ -241,7 +229,6 @@ const SOURCE_EVIDENCE_JOURNAL_FORBIDDEN_PACKAGES = [
 const TRANSPORT_HTTP_FORBIDDEN_PACKAGES = [
   '@jinn-network/record-discovery-facts-evidence', '@jinn-network/record-discovery-facts-trust',
   '@jinn-network/record-discovery-facts-task-execution',
-  '@jinn-network/record-discovery-facts-benchmarking',
   '@jinn-network/record-discovery-source-evidence-journal',
   '@jinn-network/task-execution-protocol', '@jinn-network/task-execution-profiles',
   '@jinn-network/trust-core', '@jinn-network/trust-resolve', '@jinn-network/trust-testing',
@@ -460,6 +447,23 @@ test('record-publication production source stays within its kind-neutral archite
   assertBoundary(join(packages, 'publication', 'src'), PUBLICATION_FORBIDDEN_PACKAGES);
 });
 
+test('verify production source imports only its allowlisted first-party packages', () => {
+  const source = files(join(packages, 'verification', 'src'));
+  const production = source.filter((file) => !/\.test\.[cm]?[jt]sx?$/u.test(file));
+  const crossings = forbiddenImportsInFiles(production, ['@colophon-claims/', '@jinn-network/'])
+    .filter((finding) => !VERIFICATION_ALLOWED_PACKAGES.includes(finding.split(' -> ')[1]));
+  assert.deepEqual(crossings, []);
+  assert.deepEqual(forbiddenImportsInFiles(source, ['@colophon-claims/']), []);
+});
+
+test('verify reads files only in its command and carried documents, and opens no network', () => {
+  const sourceRoot = join(packages, 'verification', 'src');
+  const production = files(sourceRoot).filter((file) => !/\.test\.[cm]?[jt]sx?$/u.test(file));
+  const elsewhere = production.filter((file) => !VERIFICATION_FILE_READERS.includes(relative(sourceRoot, file)));
+  assert.deepEqual(forbiddenImportsInFiles(elsewhere, ['node:fs', 'fs']), []);
+  assert.deepEqual(forbiddenImportsInFiles(production, VERIFICATION_FORBIDDEN_MODULES), []);
+});
+
 test('record-discovery-client production source stays within its architecture boundary', () => {
   assertBoundary(join(packages, 'client', 'src'), CLIENT_FORBIDDEN_PACKAGES);
 });
@@ -474,10 +478,6 @@ test('record-discovery-facts-trust production source stays within its architectu
 
 test('record-discovery-facts-task-execution production source stays within its architecture boundary', () => {
   assertBoundary(join(packages, 'facts', 'task-execution', 'src'), FACTS_TASK_EXECUTION_FORBIDDEN_PACKAGES);
-});
-
-test('record-discovery-facts-benchmarking production source stays within its architecture boundary', () => {
-  assertBoundary(join(packages, 'facts', 'benchmarking', 'src'), FACTS_BENCHMARKING_FORBIDDEN_PACKAGES);
 });
 
 test('record-discovery-facts-environments production source stays within its architecture boundary', () => {

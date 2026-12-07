@@ -43,11 +43,13 @@ jobs:
           fi
       - name: Upload read-only audit evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: architecture-policy-audit
           path: .architecture-audit
           if-no-files-found: error
+          # upload-artifact leaves out dot-directories unless this is set (#5020).
+          include-hidden-files: true
           retention-days: 90
       - name: Fail on policy drift
         if: steps.audit.outcome != 'success'

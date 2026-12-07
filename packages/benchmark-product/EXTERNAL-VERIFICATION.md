@@ -6,6 +6,50 @@ installing or running any Jinn code. The record formats are frozen; everything
 below is checkable from the bundle's own bytes. [`PUBLIC-BUNDLE.md`](PUBLIC-BUNDLE.md)
 is the format reference; this document is the verification path.
 
+Scope. The claims table below, [The record family](#the-record-family), [The
+walkthrough](#the-walkthrough), and `external-verify.py` describe
+`benchmark-product-public-bundle/2`. `benchmark-product-public-bundle/5` has its
+own section, [Evidence-native bundle v5](#evidence-native-bundle-v5). For
+`benchmark-product-public-bundle/4`, `benchmark-product-public-bundle/6`,
+`benchmark-product-public-bundle/7`, `benchmark-product-public-bundle/8`, and
+`benchmark-product-public-bundle/10`, run the reader line the bundle's claim
+package pins, as [`PUBLIC-BUNDLE.md` §Portable verification](PUBLIC-BUNDLE.md#portable-verification)
+states; `external-verify.py` does not read those layouts.
+
+## Reader vocabulary
+
+This document quotes contract spellings. The table maps each contract term to the
+reader-facing name that
+[`docs/superpowers/specs/2026-09-02-reader-facing-vocabulary.md`](../../docs/superpowers/specs/2026-09-02-reader-facing-vocabulary.md)
+§5 rules for reader surfaces. That is the ruled vocabulary, not a record of what every
+surface prints today: a generated report page or other checker output may still print an
+older label until its rename lands. Body text below keeps the contract spellings.
+
+| Contract spelling | Reader-facing name |
+| --- | --- |
+| `benchmark-product-public-bundle/N` | bundle |
+| `arm`, `armId` | configuration |
+| `cell`, `cellKey` | run |
+| `replicate` | repeat |
+| `Matrix`, `matrix.json` | the runs |
+| `Report`, `report.json` | the result |
+| `claim-package.json` | the claim |
+| `method.id` (`jinn.benchmarking.method/…`), `method.version` | method |
+| `preregistered` | preregistered |
+| `records/<sha256>.bin` | evidence file |
+| `instrument`, evaluator | judge |
+| `conflicted`, assembly dissent | runs the judges disagreed on |
+| `disagreements` (pairwise-disagreement) | decided differently |
+| `sha256`, digest | fingerprint |
+| `anchor` | timestamp proof |
+| `verify`, `verification.checks` | recompute |
+| `venue` | where it ran |
+| `venueHonesty` | who ran this |
+| `disclosure`, six-variable disclosure | what was pinned |
+| `qualification.configuration` | how the judges were qualified |
+| `instability` | answer changed on rerun |
+| `parserInvalid`, `parser-invalid` | answer could not be read |
+
 ## What verification proves, and what it does not
 
 Read this table first. It is the whole point of the document.
@@ -21,7 +65,7 @@ Read this table first. It is the whole point of the document.
 | Every verdict is a DSSE-signed in-toto statement verifying against its named evaluator key | yes | | |
 | `did:key` and evaluator key ids derive from the carried public keys | yes | | |
 | A supplied domain binding was signed by the key that signed this bundle | yes | | |
-| The bound domain actually publishes that binding | | | needs a DNS or HTTPS lookup you make yourself |
+| The bound domain actually publishes that binding | DNS TXT or HTTPS well-known lookup you make yourself | | |
 | The party controlling the bound domain's zone is the party it appears to be | | | correct — no tool |
 | The claim package's stored headline mirrors the signed report's results (headline-shaped claims; a comparison-shaped claim has no headline to mirror and the check reports `skipped`) | yes | | |
 | The matrix is the correct aggregation of the evidence graph (re-derivation, byte-exact) | | yes | |
@@ -44,9 +88,46 @@ itself; the sentences below are carried verbatim in `claim-package.json`
 - Cost figures, where present, are self-reported by this venue and were never independently settled.
 - Distinct solver and evaluator identities prove agent-distinctness only — each evaluator identity is backed by its own workspace-minted signing key, whose verdict signature this product verifies — not that they are independent real-world parties.
 
+A v10 bundle that declares the `owner-controlled-publication` capability carries
+a sixth sentence right after these five, in the same two places, and again as
+the claim's `ownerControlledPublication` section:
+
+- This venue's publication source is owner-controlled and has no witness: the owner holds its signing key and hosts its archive, so it can rewrite what it published before a reader first fetches it, and only a reader who kept an earlier copy can detect a later rewrite.
+
+Every bundle the product emits on v10 declares it. A bundle on an earlier
+format, or a v10 bundle that does not declare it, carries the five alone.
+
+A v10 bundle that declares the `terminal-bench-2-1-comparability` capability
+carries one more sentence. It is not a venue sentence: it is sealed in the
+Report `limitations`, and so in the claim's copy of them, after the venue
+sentences and any binary-instrument lines, and again as `limit` in the claim's
+`terminalBench21Comparability` section:
+
+- This run is not a Terminal-Bench 2.1 leaderboard submission: it was run outside Colophon and imported from a Harbor jobs directory, and nothing in this bundle shows that it met the leaderboard's protocol. The pass rate is taken over the cells that reached a pass or fail verdict. A trial with no reward is left out of that rate and counted in the accounting, so the rate can be higher than Harbor's mean for the same job, which counts such a trial as 0.
+
+A run declares it when its results were imported from a Harbor jobs directory
+onto the official Terminal-Bench 2.1 slate. [`PUBLIC-BUNDLE.md`](PUBLIC-BUNDLE.md)
+states what the checker compares before it accepts the declaration.
+
 The trust root is equally blunt, from `claim-package.json` `verification.trustRoot`:
 "Signatures verify against the bundle-carried public keys minted by this
 workspace; there is no third-party trust anchor on the self-run venue."
+
+What the interoperability profile and the neutral-freeze spec add. The
+interoperability profile (`docs/superpowers/specs/2026-08-13-benchmark-publication-interoperability-profile.md`
+section 9.3) requires a self-run publisher to disclose that its dispatch source
+and publication source are owner-controlled. The neutral-freeze spec
+(`docs/superpowers/specs/2026-08-29-neutral-freeze-announcement-surface.md` section
+7.2) establishes why: the announcement chain (the sequence plus `previous` hash
+chain defined in `docs/superpowers/specs/2026-07-27-record-discovery-protocol-design.md`
+section 5.1) has every transparency-log property except a witness, so the
+publisher who holds the signing key and hosts the archive can rewrite the chain
+from any point, re-sign a shorter or different head, and no reader who had not
+previously fetched the old head could tell. The sixth sentence above says this
+on every bundle that declares `owner-controlled-publication`; the five alone do
+not. A reader should treat the announcement chain the publisher serves as the
+publisher's own statement about its own history, not as independent evidence of
+it.
 
 ## Post-seal randomness: `beacon-binding/1`
 
@@ -215,7 +296,7 @@ domain binding is how a publisher offers a name a reader can act on. It is
 material you supply:
 
 ```bash
-npx @colophon-claims/verify <bundle-dir> --identity-binding ./binding.json
+npx @colophon-claims/check@0.2 <bundle-dir> --identity-binding ./binding.json
 ```
 
 The document is small and self-describing:
@@ -373,8 +454,12 @@ openssl subprocess calls — read it, or reimplement it; it holds no secrets.
 The reference verifier covers the remaining rows of the table:
 
 ```bash
-npx @colophon-claims/verify@0.1 <bundle-dir>
+npx @colophon-claims/check@0.2 <bundle-dir>
 ```
+
+A bundle sealed before the checker was renamed names `@colophon-claims/verify`
+there. Run the line that bundle itself pins in `claim-package.json`
+`verification.command` — the producer named it for that exact bundle.
 
 Exit 0 with `Recomputed: 6 of 6 checks passed` (`manifest`, `evidence-closure`,
 `trust`, `matrix-rederivation`, `report-verification`, `claim-consistency`);
@@ -382,10 +467,59 @@ exit 1 invalid; exit 2 usage. It opens no network connection and uploads
 nothing. Every bundle names its own compatible command in
 `claim-package.json` `verification.compatibleCommand`.
 
+Under `Format:` the reference verifier prints a `Run:` line, from its `0.2.1`
+release on. An earlier `verify` release, which a bundle sealed before the
+rename pins, prints no such line. You can compute
+the same value yourself: it is the SHA-256 of the bundle's `run.json`
+(`shasum -a 256 run.json`). It is also the digest `lock` printed when the
+run's method was sealed, so a claimant who made that digest public before the
+run has given you something to compare it with.
+[`CLAIMANT-WALKTHROUGH.md`](CLAIMANT-WALKTHROUGH.md) describes that step from
+the claimant's side.
+
+## Evidence-native bundle v5
+
+A `benchmark-product-public-bundle/5` bundle's claim is
+`benchmark-product.claim-package/3`, and its closure is manifest-relative:
+`bundle.json` declares every member, rather than this document fixing a list.
+Its seven checks split as follows.
+
+| Check | Who can prove it | Why |
+| --- | --- | --- |
+| `manifest` | Your own tools | SHA-256 and byte length of every file `bundle.json` declares, and no undeclared file present |
+| `evidence-closure` | Reference verifier | Interprets the evidence-native record families to close the graph |
+| `artifact-integrity` | Your own tools | SHA-256 of each `artifacts/<sha256>.bin` against `benchmark-product.claim-package/3` `records.artifacts` |
+| `signature-validity` | Reference verifier | Binding a signature to its signer identity and purpose requires parsing those record families; this document publishes no v5 key-format or binding recipe |
+| `matrix-rederivation` | Reference verifier | Re-derives the matrix from the evidence graph |
+| `report-verification` | Reference verifier | Recomputes the report from the matrix |
+| `claim-consistency` | Reference verifier | Checks the claim package against the verified records |
+
+The reference verifier runs all seven. The line a full-evidence v5 claim pins is:
+
+```bash
+npx @colophon-claims/verify@0.1 <bundle-dir>
+```
+
+A verifier who does not take the line from the claim package can run the current reader, `npx @colophon-claims/check@0.2 <bundle-dir>`, which reads this format too.
+
+A metadata-first bundle omits the evidence artifact bodies. There,
+`artifact-integrity` reports **not fetched**, which is neither a pass nor a
+fail; a body that is carried is still digest-checked, and a mismatch still fails
+the whole verification. The carried artifact set must be exactly the declared
+signer public keys. The other six checks are unchanged: they read records and
+fixed members, never artifact bodies. The `@0.1` line refuses a metadata-first
+bundle at manifest parse; `@colophon-claims/check@0.2` lists the
+metadata-first profile among the ones it accepts, and `@0.2.0` and every earlier
+line refuse it. Read a metadata-first bundle with:
+
+```bash
+npx @colophon-claims/check@0.2 <bundle-dir>
+```
+
 ## The conformance kit
 
 The kit is the self-test corpus for external implementations. It lives in the
-source repository at `packages/benchmark-product/verify/fixtures/public-bundle-conformance-v1/`;
+source repository at `packages/benchmark-product/check/fixtures/public-bundle-conformance-v1/`;
 it is deliberately not in the npm tarball, because it is roughly 10 MB of bundle
 bytes that a reader verifying one bundle does not need.
 
@@ -439,12 +573,21 @@ implementation gets wrong:
 ## Identifier note
 
 The platform's sealed benchmarking record schemas declare canonical `$id`s
-under `https://spec.jinn.network/protocols/benchmarking/v1/schemas/`. Those
-identifiers are names first: the `spec.jinn.network` origin is not hosted yet,
-and fetching them will not retrieve documents until it ships. Until then the
-schema bytes are retrievable from the source repository and from the published
-`@jinn-network/benchmarking-records` npm package (`schemas/`). The
-product-level schemas in this package (`schemas/`) deliberately carry no URL
-identity: they are non-normative for the platform, describe Colophon's tier-4
-bundle formats, and are identified by the format literals inside the documents
-they describe plus the digests of the schema files themselves.
+under `https://spec.jinn.network/protocols/benchmarking/v1/schemas/`. That
+origin serves the Jinn protocol spec release (`Jinn-Network/spec` `v0.1.0`),
+which does not carry these schemas, so those identifiers are names, not
+addresses: fetching one returns no document, and verification fetches nothing
+from them. The same holds for benchmarking's record kinds (`records/`) and
+extensions (`extensions/`) and for the trust layer's anchor profiles
+(`trust/anchor-profiles/`, from `@jinn-network/trust-core`) under that origin:
+the spec release serves none of them. Schema bytes are retrievable from the
+source repository and from the published `@jinn-network/benchmarking-records`
+npm package (`schemas/`). Identifiers the spec release does serve, such as the
+task profile
+`https://spec.jinn.network/task-profiles/binary-judgment/2.0`, resolve to
+their documents; verification still reads the installed package bytes and
+fetches nothing. The product-level schemas in this package (`schemas/`)
+deliberately carry no URL identity: they are non-normative for the platform,
+describe Colophon's tier-4 bundle formats, and are identified by the format
+literals inside the documents they describe plus the digests of the schema
+files themselves.

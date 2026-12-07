@@ -213,8 +213,9 @@ const MirrorSourceConfigSchema = z.strictObject({
   /**
    * Absent (the default) means this archive has declared NO signer, so under
    * the `verified` posture its head signature resolves against no key and the
-   * chain is refused `unauthorized-signer`. That is the fail-closed direction:
-   * following an archive is not the same act as trusting a key to speak for it.
+   * chain is refused `unauthorized-source-signer`. That is the fail-closed
+   * direction: following an archive is not the same act as trusting a key to
+   * speak for it.
    */
   signingKeys: z.array(MirrorSourceSigningKeySchema).default([]),
 });
@@ -253,7 +254,7 @@ const CorpusConfigSchema = z.strictObject({
   /** Absent means `verified`, unless `acknowledgeUnverifiedChain` says otherwise. */
   chainVerification: CorpusChainVerificationSchema.optional(),
   /**
-   * Opt-in acknowledgement that this runtime mirrors without verifying
+   * Opt-in acknowledgment that this runtime mirrors without verifying
    * announcement-chain signatures (C5 Finding F1). It is the ONLY way to
    * reach the `unverified` posture: naming that posture without this flag is
    * a configuration error, so the unverified path stays impossible to acquire
@@ -286,7 +287,44 @@ function resolveCorpusConfig(file: unknown, homeDirectory: string): CorpusConfig
 
   const byArchive = new Set<string>();
   const byRepository = new Set<string>();
+  /**
+   * `(agent, keyid)` → the single `validFrom` this configuration declares for it.
+   *
+   * NUL-joined rather than `/`-joined like the `byArchive` key below. `agent`
+   * is `z.string().min(1)` — arbitrary text, never parsed — so a separator it
+   * may itself contain would collide `a/b` + `c` with `a` + `b/c`. NUL is
+   * injective here because the OTHER half cannot contain one: `keyid` must
+   * match `DID_KEY_PATTERN`, which admits no NUL, so the last NUL in the
+   * composite is always the join. That neighbour can join on `/` safely for
+   * the same kind of reason — `name` has a restricted grammar.
+   *
+   * Keyed by AGENT, not by archive, because that is the question the runtime
+   * asks of it: `declaredSigningKeys` in `session-host-corpus.ts` aggregates
+   * every source's keys per agent for `KeyResolver.resolve(agent, at)`, and
+   * de-duplicates on `keyid` alone. Two declarations of one key that disagree
+   * on `validFrom` would therefore let source order decide which instant the
+   * binding resolver gates on and the key catalog probes at. Rejecting the
+   * contradiction here rather than picking one is the fail-loud direction, and
+   * it is what makes that dedup order-independent. Comparison is between
+   * canonical UTC instants, since `MirrorSourceSigningKeySchema` normalizes
+   * `validFrom` on the way in — two offset spellings of one instant are not a
+   * contradiction.
+   */
+  const declaredKeyValidFrom = new Map<string, string>();
   for (const source of parsed.data.sources) {
+    for (const key of source.signingKeys) {
+      const declaration = `${source.agent}\u0000${key.keyid}`;
+      const existing = declaredKeyValidFrom.get(declaration);
+      if (existing !== undefined && existing !== key.validFrom) {
+        throw new PluginRuntimeError(
+          RUNTIME_ERROR_CODES.configInvalid,
+          `corpus signing key ${key.keyid} for agent ${source.agent} is declared with two ` +
+            `different validFrom instants (${existing} and ${key.validFrom}); declare one.`,
+        );
+      }
+      declaredKeyValidFrom.set(declaration, key.validFrom);
+    }
+
     const archive = `${source.agent}/${source.name}`;
     if (byArchive.has(archive)) {
       throw new PluginRuntimeError(
@@ -304,7 +342,7 @@ function resolveCorpusConfig(file: unknown, homeDirectory: string): CorpusConfig
     byRepository.add(source.repositoryId);
   }
 
-  // The acknowledgement flag is the gate on the unverified posture, in both
+  // The acknowledgment flag is the gate on the unverified posture, in both
   // directions: naming `unverified` without it is an error, and setting it
   // alone (the pre-`chainVerification` spelling of the same intent) still
   // selects that posture rather than being silently overridden by the new

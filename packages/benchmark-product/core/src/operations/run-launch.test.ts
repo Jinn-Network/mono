@@ -11,7 +11,7 @@ import type {
   SubmissionUri,
 } from "@jinn-network/task-execution-backend";
 import type { ResourceDescriptor } from "@jinn-network/task-execution-protocol";
-import { computeBeaconOrder, requiredBeaconRound } from "@colophon-claims/verify";
+import { computeBeaconOrder, requiredBeaconRound } from "@colophon-claims/check";
 import { itemTaskDigest, parseBenchmark } from "@jinn-network/benchmarking-records";
 import { readAuditEntries } from "../audit/journal.js";
 import { atomicWriteFileSync } from "../fs/atomic.js";
@@ -21,7 +21,7 @@ import { readRunJournalEntries, type RunJournalEntry } from "../run/journal.js";
 import { readRunState, writeRunState } from "../run/state.js";
 import { createWorkspacePublicationHttpHandler, createWorkspacePublicationSource } from "../run/publication-source.js";
 import { runJournalPath } from "../workspace/layout.js";
-import { getSealedBytes, sha256Hex } from "../workspace/sealed-store.js";
+import { getSealedBytes, putSealedBytes, sha256Hex } from "../workspace/sealed-store.js";
 import type { LocalVenue } from "../venue/venue.js";
 import { armAdd } from "./arms.js";
 import { authorityGrant } from "./authority-ops.js";
@@ -1073,9 +1073,81 @@ describe("runResume — re-dispatches only outstanding cells", () => {
       ok: false,
       error: {
         code: "record-integrity",
-        detail: expect.stringContaining("backend recovery contradicted"),
+        detail: "backend recovery contradicted the captured Submission: durable attempt differs from captured bytes",
+        issues: [{
+          path: `runs.draft-1.${cellKey}.${delivered.event.dispatch}`,
+          message: "backend recovery contradicted the captured Submission: durable attempt differs from captured bytes",
+        }],
       },
     });
+    expect(submits).toHaveLength(0);
+  });
+
+  test("fails closed when a captured outstanding Submission names no valid Submission URI", async () => {
+    const clock = makeClock();
+    await setUpLockedDraft(clock);
+    const { backend: launchBackend } = makeStatefulFakeBackend();
+    const launched = await runLaunch(contextFor(clock), { draftId: "draft-1" }, {
+      createVenue: () => fakeVenue(launchBackend),
+    });
+    expect(launched.ok).toBe(true);
+
+    const fullEntries = readRunJournalEntries(workspaceDir, "draft-1");
+    const delivered = fullEntries.find(
+      (entry) => entry.kind === "cell-event" && entry.event.kind === "delivered",
+    );
+    if (delivered?.kind !== "cell-event") throw new Error("fixture produced no delivered cell");
+    const cellKey = delivered.event.cellKey;
+    const captured = fullEntries.find(
+      (entry) => entry.kind === "submission-captured" && entry.cellKey === cellKey,
+    );
+    if (captured?.kind !== "submission-captured") throw new Error("fixture produced no captured Submission");
+
+    const invalidBytes = utf8({
+      submission: "not-a-urn",
+      deadline: "2030-01-01T00:00:00.000Z",
+    });
+    const invalidSha256 = putSealedBytes(workspaceDir, invalidBytes);
+
+    // `journaledSubmissions` last-wins: a later `submission-accepted` would otherwise keep the
+    // original digest and the invalid-URI branch would never run.
+    overwriteRunJournal("draft-1", fullEntries.filter((entry) => {
+      if (entry.kind === "cell-event" && entry.event.cellKey === cellKey) {
+        return entry.event.kind === "dispatch";
+      }
+      if (
+        (entry.kind === "observation-accepted"
+          || entry.kind === "delivery"
+          || entry.kind === "evaluation")
+        && entry.cellKey === cellKey
+      ) return false;
+      return true;
+    }).map((entry) => (
+      (
+        (entry.kind === "submission-captured"
+          || (entry.kind === "submission-accepted" && entry.leg !== "evaluation"))
+        && entry.cellKey === cellKey
+      )
+        ? { ...entry, submissionSha256: invalidSha256 }
+        : entry
+    )));
+
+    const { backend: resumeBackend, recoveries, submits } = makeStatefulFakeBackend();
+    const outcome = await runResume(contextFor(clock), { draftId: "draft-1" }, {
+      createVenue: () => fakeVenue(resumeBackend),
+    });
+    expect(outcome).toMatchObject({
+      ok: false,
+      error: {
+        code: "record-integrity",
+        detail: "captured outstanding Submission carries no valid Submission URI",
+        issues: [{
+          path: `runs.draft-1.${cellKey}.${captured.dispatch}`,
+          message: "captured outstanding Submission carries no valid Submission URI",
+        }],
+      },
+    });
+    expect(recoveries).toHaveLength(0);
     expect(submits).toHaveLength(0);
   });
 
@@ -1211,9 +1283,6 @@ describe("runResume — evaluation catch-up", () => {
  * length, would leave every other test green while the run dispatched in `cellKey` order and still
  * recorded, reported and published a binding claiming beacon-derived order — the one failure mode
  * where the binding record says something the run did not do.
- *
- * They also cover the launch half of issue #3334: the order dispatched is the one committed when
- * `launchedAt` became durable, read after that write rather than before it.
  */
 describe("runLaunch / runResume — a bound run dispatches in its beacon-derived order", () => {
   /** The tasks of the sealed Benchmark, `sha256:`-prefixed and unique — `runBind`'s own identity set. */
@@ -1350,4 +1419,40 @@ describe("runLaunch / runResume — a bound run dispatches in its beacon-derived
     // fake venue and then drives most of it again on resume, so its real cost is two runs' worth
     // of dispatch and it is the one case here the shared bound does not fit.
   }, 120_000);
+
+  /**
+   * Issue #4132 / launch half of #3334. `setUpBoundDraft` binds before `runLaunch`, so
+   * `loaded.dispatchTaskOrder` and `dispatchTaskOrderAtLaunch` are the same value and substituting
+   * one for the other stays green. Binding from `onBeforeLaunchStampForTesting` lands after the
+   * locked load and before the draft leaves `locked`: the re-read is then the only source of the
+   * derived order.
+   */
+  test("a bind that lands after the locked load is the order the first launch dispatches", async () => {
+    const clock = makeClock();
+    await setUpLockedDraft(clock);
+    const runState = readRunState(workspaceDir, "draft-1")!;
+    const sealDigest = `sha256:${runState.runSha256!}`;
+    const itemSha256s = sealedTaskSha256s("draft-1");
+    const value = beaconValueThatReorders(sealDigest, itemSha256s);
+    const round = requiredBeaconRound("drand/quicknet", runState.lockedAt!)!.round;
+    const { backend, submits } = makeStatefulFakeBackend();
+    let derived: readonly string[] = [];
+
+    const launched = await runLaunch(contextFor(clock), { draftId: "draft-1" }, {
+      createVenue: () => fakeVenue(backend),
+      onBeforeLaunchStampForTesting: () => {
+        const bound = runBind(contextFor(clock), {
+          draftId: "draft-1",
+          beacon: { source: "drand/quicknet", round, value },
+        });
+        expect(bound.ok, JSON.stringify(bound)).toBe(true);
+        if (!bound.ok) throw new Error("late bind failed");
+        derived = bound.result.binding.order.map((item) => item.slice("sha256:".length));
+      },
+    });
+    expect(launched.ok, JSON.stringify(launched)).toBe(true);
+    expect(derived.length).toBeGreaterThan(0);
+    expect(isCellKeyOrder(derived)).toBe(false);
+    expect(solveTaskDispatchOrder(submits, new Set(derived))).toEqual(derived);
+  });
 });

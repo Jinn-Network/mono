@@ -1,6 +1,6 @@
 /**
  * The CLI's dispatch table (spec §5.2) is the complete generated agent surface:
- * 42 parity operations over the operations facade, plus the path-oriented
+ * 41 parity operations over the operations facade, plus the path-oriented
  * standalone verifiers, documented exclusions, and `help`.
  * Every verb takes `--json` for a machine-readable envelope; every failure is a
  * typed error envelope with a distinct exit code (§4.3). `runCli` never throws and never touches
@@ -40,12 +40,8 @@ import {
   runBind,
   createDraft,
   getDraft,
-  importBinaryItemBank,
   importRunRecords,
   importSweBenchRows,
-  admitHumanTruth,
-  createHumanReviewPackets,
-  signHumanReviewResponse,
   initWorkspace,
   inspectDraft,
   listDrafts,
@@ -71,21 +67,23 @@ import {
   sampleInit,
   selectMethod,
   exportDerivedBundle,
-  migrateTerminalBenchLegacyTask,
   updateDraft,
   type ArmWarning,
   type AnchorSubject,
   type OperationContext,
   type OperationResult,
   type QuotePresentation,
+  type RunBindResult,
   type RunLaunchDeps,
-  type MigrateTerminalBenchLegacyTaskInput,
-  type AdmitHumanTruthInput,
-  type CreateHumanReviewPacketsInput,
-  type ImportBinaryItemBankInput,
-  type SignHumanReviewResponseInput,
 } from "../operations/index.js";
+import { renderWorkspaceVerifyHuman } from "./verify-human.js";
 import { anchorAfterLockIfConfigured, type AnchorAfterLockOutcome } from "../operations/run-anchor.js";
+import {
+  TERMINAL_BENCH_21_LEADERBOARD_TRIALS_PER_TASK,
+  draftHarborRunRequirements,
+  type HarborRunRequirements,
+} from "../operations/run-lock.js";
+import { formatEntryAnchorLines } from "../operations/source-entry-anchor.js";
 import { dirname } from "node:path";
 import { expectedCellSet, parseBenchmark, parseRun } from "@jinn-network/benchmarking-records";
 import { parseEvaluationSpec } from "@jinn-network/task-execution-profiles";
@@ -93,25 +91,30 @@ import {
   readExternalRunRecords,
   type ExternalRunRecordFormat,
 } from "../intake/external-run-records.js";
+import { readHarborRunImport } from "../intake/harbor-run-records.js";
+import { readInspectRunImport } from "../intake/inspect-run-records.js";
+import { dumpIdentityFromPath } from "../run/external-import.js";
 import { getSealedBytes } from "../workspace/sealed-store.js";
 import { disclosureDeclare, disclosureShow } from "../operations/disclosure-declare.js";
-import type { BeaconReference, DomainBindingMechanism, FreezeRepoVerificationResult, PublicBundleVerificationResult } from "@colophon-claims/verify";
+import type { BeaconReference, DomainBindingMechanism, FreezeRepoVerificationResult, PublicBundleVerificationResult } from "@colophon-claims/check";
 import {
   DOMAIN_BINDING_MECHANISM_NAMES,
+  beaconIndexWord,
+  carriesOfficialTerminalBench21Slate,
   exportFreezeRepo,
-  spdxLicenseProblem,
   summarizeVerificationOutcome,
   verifyFreezeRepo,
-} from "@colophon-claims/verify";
+} from "@colophon-claims/check";
 import { verifyPublicBundle } from "../bundle/verify.js";
-import { verifyDemo1PreregistrationPreDispatch } from "../method/demo1-preregistration.js";
 import { formatSampleSizeAdvisory } from "../run/sample-size-advisory.js";
-import { readRunJournalEntries } from "../run/journal.js";
 import { requireRunState } from "../run/state.js";
 import { resolveWorkspacePublicationSourceName } from "../run/publication-source.js";
 import { DEFAULT_PUBLICATION_SERVE_PORT, startPublicationArchiveServer, type PublicationWellKnownOutcome } from "../run/publication-serve.js";
+import type { WorkspacePublicationHeadRefresh } from "../run/publication-source.js";
 import { readDraftDocument } from "../operations/drafts.js";
 import { listMethodCatalog } from "../operations/method-catalog.js";
+import { PRODUCIBLE_ANCHOR_PROFILES } from "../anchor/profiles.js";
+import { renderClaimantCommandPath } from "./claimant-path.js";
 import { assertKnownFlags, optional, parseArgs, pathFrom, present, readJsonFile, readTextFile, required, type ParsedArgs } from "./args.js";
 import type { CliContext, CliResult } from "./result.js";
 
@@ -131,21 +134,9 @@ Verbs (every verb accepts --json for a machine-readable envelope):
                    [--name <name>] [--description <text>] [--version <ver>]
                    [--provenance-timestamp <rfc3339>]
                    (homemade instance rows, not official SWE-bench Verified)
-  import item-bank --workspace <dir> --principal <id> --profile binary-judgment@2
-                   --draft <draftId> --items <items.jsonl> --sources <sources.jsonl>
-                   --admissions <admissions.jsonl>
-                   [--name <name>] [--description <text>] [--version <ver>]
-                   [--license <spdx-id>] [--citation <text>]
-                   [--parser-invalid-policy reject|abstain]
-  human-review packet create --workspace <dir> --principal <id> --draft <draftId>
-                   --file <packet-request.json>
-  human-review response sign --workspace <dir> --principal <id> --draft <draftId>
-                   --file <response.json> --signer <configured-signer.json>
-  human-review admit --workspace <dir> --principal <id> --draft <draftId>
-                   --file <admission-manifest.json>
-  runtime terminal-bench migrate --workspace <dir> --principal <id> --file <migration.json>
   method <ref>     --workspace <dir> --principal <id> --draft <draftId>
                    [--slice 1|10|all] [--ids <csv>] [--n <count>] [--host <host.json>]
+                   [--replicates <n>]
                    (catalog id or method-document file; omit ref to list)
   export           --workspace <dir> --principal <id> --draft <draftId> --arm <armId>
   arm add          --workspace <dir> --principal <id> --draft <draftId>
@@ -190,6 +181,10 @@ Verbs (every verb accepts --json for a machine-readable envelope):
   run import       --workspace <dir> --principal <id> --draft <draftId>
                    --file <records.jsonl|records.csv> --source <harness>
                    [--format jsonl|csv]
+                   --from harbor <jobs-dir> instead of --file reads Harbor 0.21
+                   jobs and trials into the same per-attempt records
+                   --from inspect <eval-log-or-dir> instead of --file reads
+                   Inspect read_eval_log JSON (.eval / EvalLog dump)
                    --template instead of --file/--source prints the sealed
                    slate as a skeleton to fill in
   launch           --workspace <dir> --principal <id> --draft <draftId>
@@ -211,12 +206,10 @@ Verbs (every verb accepts --json for a machine-readable envelope):
   freeze-repo verify --bundle <dir> --repo <dir> [--json]
                    (re-renders from the bundle and compares the published tree byte for byte;
                    a drifted tree exits 1 and names every drifted member)
-  demo1 prereg verify --workspace <dir> --draft <draftId> --witness <witness.json>
-                   --method-summary-sha256 <sha256> --grader-program-sha256 <sha256>
-                   --source-commit <full-git-oid> [--json]
   help                  (also: --help, or no arguments)
 
 Exit codes: 0 success, 2 invalid-invocation, 3 authority-denied, 1 any other typed error.
+The Demo-1 / SkillsBench method is gone, including demo1 prereg verify. Colophon creates no benchmarks.
 `;
 
 function methodHelp(): string {
@@ -224,7 +217,9 @@ function methodHelp(): string {
     [
       `  ${row.id}`,
       `    protocol=${row.protocol}  framework=${row.framework}  derivedExport=${row.derivedExport}`,
-      `    hostKeys: ${row.hostKeys.join(", ")}`,
+      row.hostRequired
+        ? `    hostKeys: ${row.hostKeys.join(", ")}`
+        : "    --host: optional; binding this id reads nothing from it",
     ].join("\n"),
   );
   return `method [<ref>]
@@ -235,6 +230,11 @@ method-document file onto a draft.
   method           [--json]
   method <ref>     --workspace <dir> --principal <id> --draft <draftId>
                    [--slice 1|10|all] [--ids <csv>] [--n <count>] [--host <host.json>]
+                   [--replicates <n>]
+
+  --workspace <dir>   the directory init created
+  --principal <id>    the id init was given
+  --draft <draftId>   the id draft create printed
 
 Catalog:
 ${catalogLines.join("\n")}
@@ -243,10 +243,26 @@ Coverage (catalog id only; pass exactly one of --slice, --ids, or --n):
   --slice 1|10|all
   --ids <csv>
   --n <count>     first N tasks from the host registry
-  --host <file>   required for a catalog id; keys listed per catalog row
+  --host <file>   a JSON object. Binding reads one key from it, registryMetadataPath,
+                  and only for --n: the path of the suite's registry metadata JSON,
+                  whose task list --n takes the first N from. No other host key is
+                  read or sealed by method. terminal-bench-2.1 carries its own
+                  official task list, so there --n needs no host file either.
 
-Dry-run then paid path: doctor, then quote, then lock, then launch.
-doctor plus quote is the dry-run. There is no run verb.
+Run plan (terminal-bench-2.1 only):
+  --replicates <n>  planned trials of each task. Without it the draft keeps its
+                  count, which is 1 on a new draft. Fewer than ${TERMINAL_BENCH_21_LEADERBOARD_TRIALS_PER_TASK} is not
+                  leaderboard-comparable, and lock says so before it seals.
+  Binding also sets the run window: 2 hours for each task and replicate, and
+  never less than 24 hours. lock seals the close time from it, and run import
+  refuses a trial dated after it. A longer window already on the draft is kept.
+
+Bringing a finished run, in this order:
+  ${renderClaimantCommandPath()}
+quote is required before lock today. anchor is optional and comes before run import.
+There is no run verb: run the suite on its own harness, then bring the output
+with run import. inspect prints the Harbor dataset and task names of an official
+terminal-bench-2.1 slate.
 
 import swebench loads homemade instance rows. method swe-bench-verified binds
 the official protocol.
@@ -254,6 +270,56 @@ the official protocol.
 inspect is draft inspect. lock is runLock.
 `;
 }
+
+/**
+ * What a verb's `--help` says beyond its USAGE stanza. Kept out of `USAGE` so the advanced library
+ * stays one screen of grammar, and because the anchor provider names are protocol identifiers that
+ * `USAGE` must not carry (`./lexicon.test.ts`).
+ *
+ * Each entry answers a question the pre-publish rehearsal's walker could not answer from help:
+ * what an arm pinning must contain for a brought run (issue #4946), whether a claimant runs
+ * `quote` and what its refusals mean (issues #4944, #4947), and which provider values `anchor`
+ * accepts (issue #4951). `arm add` also names the document that walks the whole path, because a
+ * help page holds one example and no reader of it can ask for the rest.
+ */
+const VERB_HELP_NOTES: Readonly<Record<string, () => string>> = {
+  "arm add": () => `A pinning is a JSON object that says what the arm is. It is sealed into the lock
+and published with the claim. A draft needs at least two arms, and arms must be
+pairwise distinct in their pinning: two byte-identical pinnings are refused at
+quote.
+
+For a run brought with run import --from harbor, the reader matches each Harbor
+trial to exactly one arm, or refuses the import. An arm matches when either holds:
+  - the arm id equals the Harbor agent name
+  - pinning.agent.id equals the Harbor agent name and, when the arm sets it,
+    pinning.model.id equals the Harbor model name
+  example: --arm terminus-2
+           --pinning '{"agent":{"id":"terminus-2"},"model":{"id":"<provider>/<model>"}}'
+
+The full walkthrough is CLAIMANT-WALKTHROUGH.md, linked from the
+@colophon-claims/cli README.
+
+--agent takes a machine-local Claude Code or Codex profile (agent add) instead
+of --pinning.
+`,
+  quote: () => `Required before lock today: lock accepts only a quoted draft.
+
+quote asks the local venue what it could run itself. For a run brought with
+run import, its ok=false and its unsupported-requirement and refused lines
+describe that venue's inventory. They do not block lock or the brought run.
+`,
+  anchor: () => `--provider takes one of these provider profile names:
+${PRODUCIBLE_ANCHOR_PROFILES.map((profile) => `  ${profile}`).join("\n")}
+They are names, not addresses; nothing is fetched from them.
+
+--endpoint is the address of the timestamp service to ask. No endpoint ships as
+a default, so an endpoint must be supplied: pass --provider and --endpoint
+here, or store both once with anchoring configure. An address passed here may
+be http or https. anchoring configure keeps an https address only.
+
+A lock anchor is only obtainable before run import.
+`,
+};
 
 const INIT_FLAGS = ["workspace", "principal", "json"] as const;
 const DRAFT_CREATE_FLAGS = ["workspace", "principal", "json", "name", "description", "id", "file"] as const;
@@ -265,17 +331,9 @@ const SAMPLE_INIT_FLAGS = ["workspace", "principal", "json", "draft"] as const;
 const IMPORT_SWEBENCH_FLAGS = [
   "workspace", "principal", "json", "draft", "file", "name", "description", "version", "provenance-timestamp",
 ] as const;
-const IMPORT_ITEM_BANK_FLAGS = [
-  "workspace", "principal", "json", "profile", "draft", "items", "sources", "admissions",
-  "name", "description", "version", "license", "citation", "parser-invalid-policy",
-] as const;
-const HUMAN_REVIEW_PACKET_CREATE_FLAGS = ["workspace", "principal", "json", "draft", "file"] as const;
-const HUMAN_REVIEW_RESPONSE_SIGN_FLAGS = ["workspace", "principal", "json", "draft", "file", "signer"] as const;
-const HUMAN_REVIEW_ADMIT_FLAGS = ["workspace", "principal", "json", "draft", "file"] as const;
-const METHOD_FLAGS = ["workspace", "principal", "json", "draft", "slice", "ids", "n", "host"] as const;
+const METHOD_FLAGS = ["workspace", "principal", "json", "draft", "slice", "ids", "n", "host", "replicates"] as const;
 const METHOD_LIST_FLAGS = ["json"] as const;
 const EXPORT_FLAGS = ["workspace", "principal", "json", "draft", "arm"] as const;
-const RUNTIME_TERMINAL_BENCH_MIGRATE_FLAGS = ["workspace", "principal", "json", "file"] as const;
 const ARM_ADD_FLAGS = ["workspace", "principal", "json", "draft", "arm", "pinning", "agent", "notes"] as const;
 const ARM_UPDATE_FLAGS = ["workspace", "principal", "json", "draft", "arm", "pinning", "notes"] as const;
 const ARM_REMOVE_FLAGS = ["workspace", "principal", "json", "draft", "arm"] as const;
@@ -307,7 +365,7 @@ const PUBLICATION_STATUS_FLAGS = ["workspace", "principal", "json", "draft"] as 
 const PUBLICATION_SERVE_FLAGS = ["workspace", "principal", "json", "source", "host", "port"] as const;
 const PUBLICATION_ACCOUNTING_FLAGS = ["workspace", "principal", "json", "draft"] as const;
 const PUBLICATION_REPORT_FLAGS = ["workspace", "principal", "json", "draft"] as const;
-const RUN_IMPORT_FLAGS = ["workspace", "principal", "json", "draft", "file", "format", "source", "template"] as const;
+const RUN_IMPORT_FLAGS = ["workspace", "principal", "json", "draft", "file", "format", "source", "template", "from"] as const;
 const LAUNCH_FLAGS = ["workspace", "principal", "json", "draft", "concurrency", PROVIDER_ACK_FLAG] as const;
 const RESUME_FLAGS = ["workspace", "principal", "json", "draft", "concurrency", PROVIDER_ACK_FLAG] as const;
 const CANCEL_FLAGS = ["workspace", "principal", "json", "draft"] as const;
@@ -320,9 +378,6 @@ const PUBLISH_FLAGS = ["workspace", "principal", "json", "draft", "include-nativ
 const BUNDLE_VERIFY_FLAGS = ["bundle", "json"] as const;
 const FREEZE_REPO_EXPORT_FLAGS = ["bundle", "out", "json"] as const;
 const FREEZE_REPO_VERIFY_FLAGS = ["bundle", "repo", "json"] as const;
-const DEMO1_PREREG_VERIFY_FLAGS = [
-  "workspace", "draft", "witness", "method-summary-sha256", "grader-program-sha256", "source-commit", "json",
-] as const;
 
 /** Exit-code table (spec §4.3, §5.2): distinct codes so a caller can branch without parsing stdout. */
 function exitCodeFor(code: ProductErrorCode): number {
@@ -352,7 +407,16 @@ function renderResult<T>(result: OperationResult<T>, jsonMode: boolean, humanSuc
 
 /** Every operational verb requires `--workspace` and `--principal` (spec §5.2). */
 function buildOperationContext(args: ParsedArgs, context: CliContext): OperationContext {
-  const workspaceDir = pathFrom(context.cwd, required(args, "workspace"));
+  // The first refusal a claimant meets, so it says how a workspace comes to exist (issue #4943).
+  const workspace = optional(args, "workspace");
+  if (workspace === undefined || workspace === "") {
+    refuse(
+      "invalid-invocation",
+      "--workspace",
+      "--workspace is required; init --workspace <dir> --principal <id> creates a workspace",
+    );
+  }
+  const workspaceDir = pathFrom(context.cwd, workspace);
   const principal = required(args, "principal");
   return {
     workspaceDir,
@@ -446,14 +510,55 @@ function requireSampleSizeAdvisoryAcknowledgement(
   if (planned === undefined) return undefined;
   const advisory = formatSampleSizeAdvisory(planned);
   if (!present(args, SAMPLE_SIZE_ACK_FLAG)) {
+    // The replicate count is sealed by the lock, so its consequence on the official slate is
+    // stated here, where the count can still be changed, and again under the receipt.
+    const harborRun = draftHarborRunRequirements(workspaceDir, draftId);
+    const fewTrials = harborRun === undefined ? undefined : leaderboardTrialsNotice(harborRun);
     refuse(
       "invalid-invocation",
       `--${SAMPLE_SIZE_ACK_FLAG}`,
-      `${advisory}\nThe lock is irreversible. Change the sample size now, or repeat the command with `
+      `${advisory}\n`
+        + (fewTrials === undefined
+          ? ""
+          : `${fewTrials} To plan more, bind a new draft with method terminal-bench-2.1 --replicates <n>, `
+            + "which also sets a run window that fits.\n")
+        + "The lock is irreversible. Change the sample size now, or repeat the command with "
         + `--${SAMPLE_SIZE_ACK_FLAG} to seal at this n.`,
     );
   }
   return advisory;
+}
+
+/**
+ * That a run planning fewer trials of each task than the Terminal-Bench 2.1 leaderboard asks for
+ * is not leaderboard-comparable, or `undefined` at or above that count. Nothing is said at or
+ * above it: no brought run can show that it met the leaderboard's protocol, so the count alone
+ * never makes one comparable.
+ */
+function leaderboardTrialsNotice(harborRun: HarborRunRequirements): string | undefined {
+  const planned = harborRun.attemptsPerTask;
+  if (planned >= harborRun.leaderboardTrialsPerTask) return undefined;
+  return `This run plans ${planned} ${planned === 1 ? "trial" : "trials"} of each task. A Terminal-Bench 2.1 run with fewer `
+    + `than ${harborRun.leaderboardTrialsPerTask} trials of each task is not leaderboard-comparable.`;
+}
+
+/**
+ * What a completed lock on the official Terminal-Bench 2.1 slate says the Harbor run must meet
+ * (issue #4975). Each line is something `run import --from harbor` refuses on, and a refusal
+ * there comes after the run was paid for. The flag names are Harbor 0.21.0's own (`harbor run
+ * --help`): `--n-attempts` is trials of each task, `--max-retries` is retries.
+ */
+function harborRunLines(harborRun: HarborRunRequirements): string {
+  const fewTrials = leaderboardTrialsNotice(harborRun);
+  return [
+    "run import --from harbor accepts the Harbor run of this lock only when:",
+    `  Harbor is version ${harborRun.versions.join(" or ")}`,
+    `  retries are off: harbor run --max-retries ${harborRun.maxRetries}, which is Harbor's default`,
+    `  the dataset is the sealed revision: harbor run --dataset ${harborRun.dataset}`,
+    `  each task has one trial for each replicate: harbor run --n-attempts ${harborRun.attemptsPerTask}`,
+    "  every trial starts after this lock and ends before the close time above",
+    ...(fewTrials === undefined ? [] : [fewTrials]),
+  ].map((line) => `${line}\n`).join("");
 }
 
 function withProviderAcknowledgement<T>(
@@ -489,29 +594,31 @@ function parseItemsFlag(raw: string): number {
 
 /**
  * Parses `--beacon-round`; refuses `"invalid-invocation"` naming `--beacon-round` unless the text
- * is decimal digits denoting a positive round (issue #3332).
+ * is decimal digits denoting a positive round (issue #3332). Surrounding whitespace is stripped
+ * first so this check agrees with the web action, whose `field()` helper trims (issue #4133).
  *
  * The shape check is on the TEXT, before conversion, because `Number` is a coercion rather than a
- * parse: it reads `"1e3"`, `"0x10"`, `"+1"`, `"1."` and `"  1000  "` as integers, and `""` as
- * zero. `Number.isInteger` then passes and the schema's bound admits the result, so the operator
- * who mistyped a round is not refused by name -- they get a successfully bound run at a round they
+ * parse: it reads `"1e3"`, `"0x10"`, `"+1"` and `"1."` as integers, and `""` as zero.
+ * `Number.isInteger` then passes and the schema's bound admits the result, so the operator who
+ * mistyped a round is not refused by name -- they get a successfully bound run at a round they
  * never typed. `bind` is write-once by design (a run binds once, because re-binding is re-drawing),
  * so a coerced round cannot be corrected by rebinding; and a coerced value that happens to land
  * after the seal binds cleanly to the wrong round. The web action applies the same rule at its own
- * entry point (`web/src/app/actions.ts`).
+ * entry point (`web/src/app/actions.ts`): trim, then decimal digits, then a safe positive integer.
  *
  * Leading zeros are admitted: `007` denotes 7 unambiguously, and refusing it would only reject a
- * spelling the operator meant.
+ * spelling the operator meant. `"  1000  "` is the same round after trim, not a refusal.
  */
 function parseBeaconRoundFlag(raw: string): number {
-  if (!/^[0-9]+$/u.test(raw)) {
+  const text = raw.trim();
+  if (!/^[0-9]+$/u.test(text)) {
     refuse(
       "invalid-invocation",
       "--beacon-round",
       `--beacon-round must be decimal digits denoting a round or block height, got ${JSON.stringify(raw)}`,
     );
   }
-  const value = Number(raw);
+  const value = Number(text);
   if (!Number.isSafeInteger(value) || value < 1) {
     refuse(
       "invalid-invocation",
@@ -631,142 +738,6 @@ function handleImportSweBench(args: ParsedArgs, context: CliContext, jsonMode: b
   );
 }
 
-function handleImportItemBank(args: ParsedArgs, context: CliContext, jsonMode: boolean): CliResult {
-  assertKnownFlags(args, IMPORT_ITEM_BANK_FLAGS);
-  const opContext = buildOperationContext(args, context);
-  const profile = required(args, "profile");
-  if (profile !== "binary-judgment@2") {
-    refuse("invalid-invocation", "--profile", "--profile must be binary-judgment@2");
-  }
-  const name = optional(args, "name");
-  const description = optional(args, "description");
-  const version = optional(args, "version");
-  const license = optional(args, "license");
-  const licenseProblem = license !== undefined ? spdxLicenseProblem(license) : undefined;
-  if (licenseProblem !== undefined) {
-    // The whole check the freeze-repository export applies before it renders
-    // `SPDX-License-Identifier:` — imported rather than restated, so the flag and the export
-    // cannot come to disagree about what a licence is. Importing the grammar alone would not do
-    // that: the grammar tokenizes on whitespace, so it admits padding and tabs the export refuses
-    // (issue #3878). Refusing here makes such a value a one-second failure at the flag rather than
-    // a refusal after the record is sealed and published — at which point the licence can no
-    // longer be corrected. It is an expression, not a bare identifier: `Apache-2.0 OR MIT` is an
-    // ordinary dual licence, and the narrower check refused it outright.
-    refuse("invalid-invocation", "--license", `--license ${licenseProblem}`);
-  }
-  const citation = optional(args, "citation");
-  const parserInvalidPolicy = optional(args, "parser-invalid-policy");
-  if (
-    parserInvalidPolicy !== undefined
-    && parserInvalidPolicy !== "reject"
-    && parserInvalidPolicy !== "abstain"
-  ) {
-    refuse(
-      "invalid-invocation",
-      "--parser-invalid-policy",
-      "--parser-invalid-policy must be reject or abstain",
-    );
-  }
-  const input: ImportBinaryItemBankInput = {
-    profile,
-    draftId: required(args, "draft"),
-    itemBankJsonl: readTextFile(pathFrom(context.cwd, required(args, "items"))),
-    sourceManifestJsonl: readTextFile(pathFrom(context.cwd, required(args, "sources"))),
-    admissionIndexJsonl: readTextFile(pathFrom(context.cwd, required(args, "admissions"))),
-    ...(name === undefined ? {} : { name }),
-    ...(description === undefined ? {} : { description }),
-    ...(version === undefined ? {} : { version }),
-    ...(license === undefined ? {} : { license }),
-    ...(citation === undefined ? {} : { citation }),
-    ...(parserInvalidPolicy === undefined ? {} : { parserInvalidPolicy }),
-  };
-  const operation = importBinaryItemBank(opContext, input);
-  return renderResult(
-    operation,
-    jsonMode,
-    (value) => `imported ${value.taskSha256s.length} admitted binary item(s) as benchmark ${value.benchmarkSha256} into draft ${value.draft.draftId}; excluded ${value.excludedItemSha256s.length}, held back ${value.nonAdmittedItemSha256s.length}\n`,
-  );
-}
-
-function handleHumanReviewPacketCreate(args: ParsedArgs, context: CliContext, jsonMode: boolean): CliResult {
-  assertKnownFlags(args, HUMAN_REVIEW_PACKET_CREATE_FLAGS);
-  const opContext = buildOperationContext(args, context);
-  const request = readJsonFile(pathFrom(context.cwd, required(args, "file"))) as Omit<
-    CreateHumanReviewPacketsInput,
-    "draftId"
-  >;
-  const result = createHumanReviewPackets(opContext, {
-    draftId: required(args, "draft"),
-    item: request.item,
-    evaluatorIds: request.evaluatorIds,
-  });
-  return renderResult(
-    result,
-    jsonMode,
-    (value) => `created ${value.packets.length} blind review packets for ${value.itemSha256}\n`,
-  );
-}
-
-async function handleHumanReviewResponseSign(
-  args: ParsedArgs,
-  context: CliContext,
-  jsonMode: boolean,
-): Promise<CliResult> {
-  assertKnownFlags(args, HUMAN_REVIEW_RESPONSE_SIGN_FLAGS);
-  const opContext = buildOperationContext(args, context);
-  const response = readJsonFile(pathFrom(context.cwd, required(args, "file"))) as Omit<
-    SignHumanReviewResponseInput,
-    "draftId" | "configuredEvaluatorIds" | "activeEvaluatorId"
-  >;
-  const signer = readJsonFile(pathFrom(context.cwd, required(args, "signer"))) as Pick<
-    SignHumanReviewResponseInput,
-    "configuredEvaluatorIds" | "activeEvaluatorId"
-  >;
-  const result = await signHumanReviewResponse(opContext, {
-    draftId: required(args, "draft"),
-    configuredEvaluatorIds: signer.configuredEvaluatorIds,
-    activeEvaluatorId: signer.activeEvaluatorId,
-    packetSha256: response.packetSha256,
-    visibilityReceiptSha256: response.visibilityReceiptSha256,
-    label: response.label,
-    complete: response.complete,
-    completedAt: response.completedAt,
-  });
-  return renderResult(
-    result,
-    jsonMode,
-    (value) => `signed human review ${value.verdictSha256} as configured evaluator ${value.evaluatorId}\n`,
-  );
-}
-
-function handleHumanReviewAdmit(args: ParsedArgs, context: CliContext, jsonMode: boolean): CliResult {
-  assertKnownFlags(args, HUMAN_REVIEW_ADMIT_FLAGS);
-  const opContext = buildOperationContext(args, context);
-  const request = readJsonFile(pathFrom(context.cwd, required(args, "file"))) as Omit<
-    AdmitHumanTruthInput,
-    "draftId"
-  >;
-  const result = admitHumanTruth(opContext, {
-    draftId: required(args, "draft"),
-    truthAdmission: request.truthAdmission,
-    candidates: request.candidates,
-    ...(request.evidenceEnvelopesBase64 === undefined
-      ? {}
-      : { evidenceEnvelopesBase64: request.evidenceEnvelopesBase64 }),
-    // H-6 (packet P6): a new top-level field on AdmitHumanTruthInput is silently dropped here
-    // unless explicitly forwarded — this handler reads the whole request object from a file but
-    // only ever spreads the fields named below.
-    ...(request.screening === undefined
-      ? {}
-      : { screening: request.screening }),
-  });
-  return renderResult(
-    result,
-    jsonMode,
-    (value) => `admitted ${value.resolutions.length} truth resolution(s); publication-grade=${value.publicationGrade}\n`,
-  );
-}
-
 function renderMethodCatalogTable(
   catalog: ReturnType<typeof listMethodCatalog>,
 ): string {
@@ -793,6 +764,7 @@ async function handleMethodBind(
   const ids = optional(args, "ids");
   const n = optional(args, "n");
   const host = optional(args, "host");
+  const replicates = optional(args, "replicates");
   const result = await selectMethod(opContext, {
     draftId,
     ref: args.words[1],
@@ -801,20 +773,22 @@ async function handleMethodBind(
     ...(ids === undefined ? {} : { ids }),
     ...(n === undefined ? {} : { n }),
     ...(host === undefined ? {} : { hostPath: host }),
+    ...(replicates === undefined ? {} : { replicates }),
   });
   return renderResult(
     result,
     jsonMode,
-    (value) => `bound ${value.official ? "official" : "custom"} ${value.documentKind} method ${value.selectionManifestSha256} for draft ${draftId}\n`,
+    (value) => {
+      const kind = value.official ? "official" : "custom";
+      if (value.selectionManifestSha256 !== undefined) {
+        return `bound ${kind} ${value.documentKind} method ${value.selectionManifestSha256} for draft ${draftId}\n`;
+      }
+      if (value.benchmarkSha256 !== undefined) {
+        return `bound ${kind} ${value.documentKind} method ${value.benchmarkSha256} for draft ${draftId}\n`;
+      }
+      return `bound ${kind} ${value.catalogId ?? value.documentKind} catalog identity for draft ${draftId}\n`;
+    },
   );
-}
-
-async function handleTerminalBenchMigration(args: ParsedArgs, context: CliContext, jsonMode: boolean): Promise<CliResult> {
-  assertKnownFlags(args, RUNTIME_TERMINAL_BENCH_MIGRATE_FLAGS);
-  const opContext = buildOperationContext(args, context);
-  const configuration = readJsonFile(pathFrom(context.cwd, required(args, "file"))) as MigrateTerminalBenchLegacyTaskInput;
-  const result = await migrateTerminalBenchLegacyTask(opContext, configuration);
-  return renderResult(result, jsonMode, (value) => `migrated legacy Terminal-Bench task as ${value.manifestSha256}\n`);
 }
 
 function handleDerivedExport(args: ParsedArgs, context: CliContext, jsonMode: boolean): CliResult {
@@ -1089,6 +1063,15 @@ async function handleQuote(args: ParsedArgs, context: CliContext, jsonMode: bool
       lines.push(`${error.code}: ${error.detail}`);
     }
     lines.push(...renderQuotePresentation(value.presentation));
+    // `ok` is a fact about the venue (`operations/run-quote.ts`), and lock does not read it. This
+    // output comes straight before an irreversible lock, so it says which lines are the venue's
+    // and that they stop neither the lock nor a run the claimant brings (issue #4947).
+    if (value.quote.errors.some((error) => error.code === "unsupported-requirement")) {
+      lines.push(
+        "venue inventory: ok=false and each unsupported-requirement and refused line above describe what the local venue could run itself.",
+        "  They do not block lock, and they do not apply to a run brought with run import.",
+      );
+    }
     return `${lines.join("\n")}\n`;
   });
 }
@@ -1117,6 +1100,20 @@ function anchorNote(outcome: AnchorAfterLockOutcome, draftId: string): string {
   return `anchoring: no anchor was obtained (${code}): ${detail}\n`
     + `  the lock is unaffected; retry before launch with `
     + `"${PRODUCT_BRANDING.commandName} anchor --draft ${draftId} --subject lock"\n`;
+}
+
+function withEntryAnchorNote(
+  rendered: CliResult,
+  jsonMode: boolean,
+  workspaceDir: string,
+  result: OperationResult<{ readonly source: { readonly agent: string; readonly name: string } }>,
+): CliResult {
+  if (!result.ok) return rendered;
+  const note = formatEntryAnchorLines(workspaceDir, result.result.source.agent, result.result.source.name);
+  if (note.length === 0) return rendered;
+  return jsonMode
+    ? { ...rendered, stderr: `${rendered.stderr}${note}` }
+    : { ...rendered, stdout: `${rendered.stdout}${note}` };
 }
 
 /**
@@ -1156,7 +1153,8 @@ async function handleLock(args: ParsedArgs, context: CliContext, jsonMode: boole
     // The acknowledged width prints above the receipt, so human-mode stdout says at what n the
     // digest below it was sealed. `--json` carries the same pair in the envelope.
     (value) => (sampleSizeAdvisory === undefined ? "" : `${sampleSizeAdvisory}\n`)
-      + `locked draft ${value.draft.draftId}: run ${value.runSha256}, closes ${value.closeAt}\n`,
+      + `locked draft ${value.draft.draftId}: run ${value.runSha256}, closes ${value.closeAt}\n`
+      + (value.harborRun === undefined ? "" : harborRunLines(value.harborRun)),
   );
   if (!locked.ok || present(args, NO_ANCHOR_FLAG)) return rendered;
 
@@ -1189,12 +1187,18 @@ function handleBind(args: ParsedArgs, context: CliContext, jsonMode: boolean): C
       value: required(args, "beacon-value"),
     },
   });
-  return renderResult(
-    result,
-    jsonMode,
-    (value) => `bound run ${value.binding.sealDigest} to ${value.binding.beacon.source} round `
-      + `${value.binding.beacon.round}: ${value.recordSha256}\n${value.statement}\n`,
-  );
+  return renderResult(result, jsonMode, renderBindLine);
+}
+
+/**
+ * The `bind` human line (issue #3871). The index word follows the source's time basis through the
+ * same helper the reader's report face uses, so a height-indexed beacon is never called a round
+ * here while the report calls it a height.
+ */
+export function renderBindLine(value: RunBindResult): string {
+  const { beacon } = value.binding;
+  return `bound run ${value.binding.sealDigest} to ${beacon.source} ${beaconIndexWord(beacon.source)} `
+    + `${beacon.round}: ${value.recordSha256}\n${value.statement}\n`;
 }
 
 async function handleAnchor(args: ParsedArgs, context: CliContext, jsonMode: boolean): Promise<CliResult> {
@@ -1285,7 +1289,7 @@ function handleIdentityBind(args: ParsedArgs, context: CliContext, jsonMode: boo
     + `Publish this at ${value.proof.location}:\n`
     + `  ${value.proof.expectedValue}\n`
     + `Until it is published the binding names a domain that has not answered; a reader who supplies\n`
-    + `the document to colophon-verify is told exactly that.\n`);
+    + `the document to colophon-check is told exactly that.\n`);
 }
 
 /**
@@ -1329,9 +1333,14 @@ async function handlePublicationRegister(args: ParsedArgs, context: CliContext, 
     draftId: required(args, "draft"),
     ...(optional(args, "public-base-url") === undefined ? {} : { publicBaseUrl: optional(args, "public-base-url")! }),
   });
-  return renderResult(result, jsonMode, (value) => value.postHoc
-    ? `registered run ${value.recordSha256} at ${value.source.agent}/${value.source.name}#${value.sourceSequence} post-hoc; this does not rerun completed work\n`
-    : `registered run ${value.recordSha256} at ${value.source.agent}/${value.source.name}#${value.sourceSequence} before dispatch\n`);
+  return withEntryAnchorNote(
+    renderResult(result, jsonMode, (value) => value.postHoc
+      ? `registered run ${value.recordSha256} at ${value.source.agent}/${value.source.name}#${value.sourceSequence} post-hoc; this does not rerun completed work\n`
+      : `registered run ${value.recordSha256} at ${value.source.agent}/${value.source.name}#${value.sourceSequence} before dispatch\n`),
+    jsonMode,
+    opContext.workspaceDir,
+    result,
+  );
 }
 
 function handlePublicationStatus(args: ParsedArgs, context: CliContext, jsonMode: boolean): CliResult {
@@ -1345,16 +1354,27 @@ function handlePublicationStatus(args: ParsedArgs, context: CliContext, jsonMode
 
 async function handlePublicationAccounting(args: ParsedArgs, context: CliContext, jsonMode: boolean): Promise<CliResult> {
   assertKnownFlags(args, PUBLICATION_ACCOUNTING_FLAGS);
-  const result = await publicationAccounting(buildOperationContext(args, context), { draftId: required(args, "draft") });
-  return renderResult(result, jsonMode, (value) => `published accounting ${value.accountingSha256} and Matrix v2 ${value.matrixV2Sha256}; accounting does not require a Report and does not rerun work\n`);
+  const opContext = buildOperationContext(args, context);
+  const result = await publicationAccounting(opContext, { draftId: required(args, "draft") });
+  return withEntryAnchorNote(
+    renderResult(result, jsonMode, (value) => `published accounting ${value.accountingSha256} and Matrix v2 ${value.matrixV2Sha256}; accounting does not require a Report and does not rerun work\n`),
+    jsonMode,
+    opContext.workspaceDir,
+    result,
+  );
 }
 
 async function handlePublicationReport(args: ParsedArgs, context: CliContext, jsonMode: boolean): Promise<CliResult> {
   assertKnownFlags(args, PUBLICATION_REPORT_FLAGS);
   const opContext = buildOperationContext(args, context);
   const result = await publicationReport(opContext, { draftId: required(args, "draft") });
-  return renderResult(result, jsonMode, (value) =>
-    `published signed Report v2 ${value.reportRecordSha256} (payload ${value.reportPayloadSha256}) at ${value.source.agent}/${value.source.name}#${value.receipt.sourceSequence}\n`);
+  return withEntryAnchorNote(
+    renderResult(result, jsonMode, (value) =>
+      `published signed Report v2 ${value.reportRecordSha256} (payload ${value.reportPayloadSha256}) at ${value.source.agent}/${value.source.name}#${value.receipt.sourceSequence}\n`),
+    jsonMode,
+    opContext.workspaceDir,
+    result,
+  );
 }
 
 /** How each start-time well-known outcome reads while the server is coming up. */
@@ -1374,10 +1394,32 @@ const WELL_KNOWN_SUMMARY: Readonly<Record<PublicationWellKnownOutcome, string>> 
 };
 
 /**
+ * One line for each change in what the head heartbeat did (#4187). `WARNING` marks the outcomes
+ * that leave the head to lapse `refreshBy`, after which every cold reader refuses it.
+ */
+function headRefreshLine(outcome: WorkspacePublicationHeadRefresh): string {
+  switch (outcome.status) {
+    case "refreshed":
+      return `source head re-signed at its current position; refreshBy ${outcome.current.refreshBy}`;
+    case "not-due":
+      return `source head is current; refreshBy ${outcome.current.refreshBy}`;
+    case "no-position":
+      return "no announcement yet; no source head to re-sign";
+    case "append-in-flight":
+      return "an announcement is in flight; the source head is checked again on the next tick";
+    case "refused":
+      return `WARNING: the source head was not re-signed (${outcome.reason}); check this host's clock. It lapses at ${outcome.current.refreshBy}`;
+    case "faulted":
+      return `WARNING: the source head could not be re-signed (${outcome.error instanceof Error ? outcome.error.message : String(outcome.error)}); it lapses unless a later tick succeeds`;
+  }
+}
+
+/**
  * Serves this workspace's announcement source over plain HTTP until `context.shutdownSignal`
- * aborts. Read-only: the archive is append-only and digest-addressed, and this verb publishes no
- * new announcement -- it only refreshes the derived well-known document so a cold consumer can
- * find the newest archive page.
+ * aborts. The archive is append-only and digest-addressed, and this verb publishes no new
+ * announcement: it refreshes the derived well-known document so a cold consumer can find the
+ * newest archive page, and while it serves it re-signs the source head at its current position
+ * once no more than half of the head's window remains (#4187).
  *
  * The signal is required rather than defaulted, because a verb that runs until interrupted needs
  * a process that can interrupt it: `bin.ts` supplies one from SIGINT/SIGTERM, and an embedder
@@ -1410,6 +1452,7 @@ async function handlePublicationServe(args: ParsedArgs, context: CliContext, jso
     ...(context.progress === undefined ? {} : {
       onError: (cause: unknown) => context.progress?.(`server error: ${cause instanceof Error ? cause.message : String(cause)}`),
       onProgress: (line: string) => context.progress?.(line),
+      onHeadRefresh: (outcome: WorkspacePublicationHeadRefresh) => context.progress?.(headRefreshLine(outcome)),
     }),
   });
   try {
@@ -1493,6 +1536,10 @@ function importFormat(args: ParsedArgs): ExternalRunRecordFormat {
  * The measurement columns are exactly what each subject Task's own sealed EvaluationSpec declares.
  * A `graded` row's verdict is computed from that spec's verdict rule, so these are the names the
  * rule can actually read; anything else would be a column with nowhere to land.
+ *
+ * A draft on the official Terminal-Bench 2.1 slate gets no skeleton. Import accepts only a Harbor
+ * jobs directory there (`operations/run-import.ts`), so a skeleton would be a file whose filled
+ * copy is refused. The refusal names the command that does bring the run.
  */
 function renderImportTemplate(
   workspaceDir: string,
@@ -1503,11 +1550,20 @@ function renderImportTemplate(
   if (document.spec.taskSet.kind !== "benchmark") {
     refuse("conflict", `drafts.${draftId}.taskSet`, `draft ${draftId} has no attached benchmark`);
   }
+  const benchmark = parseBenchmark(getSealedBytes(workspaceDir, document.spec.taskSet.benchmarkSha256));
+  if (carriesOfficialTerminalBench21Slate(benchmark)) {
+    refuse(
+      "conflict",
+      `drafts.${draftId}.taskSet`,
+      `draft ${draftId} is bound to the official Terminal-Bench 2.1 slate, and a run on that slate `
+        + "is brought with `run import --from harbor <jobs-dir>`. That reads the Harbor jobs "
+        + "directory itself and takes no dump file, so there is no skeleton to fill in.",
+    );
+  }
   const runState = requireRunState(workspaceDir, draftId);
   if (runState.runSha256 === undefined) {
     refuse("conflict", `runs.${draftId}`, `draft ${draftId} has no sealed Run record yet — lock it first`);
   }
-  const benchmark = parseBenchmark(getSealedBytes(workspaceDir, document.spec.taskSet.benchmarkSha256));
   const run = parseRun(getSealedBytes(workspaceDir, runState.runSha256));
   const coords = expectedCellSet(benchmark, run);
 
@@ -1556,14 +1612,14 @@ async function handleRunImport(args: ParsedArgs, context: CliContext, jsonMode: 
   assertKnownFlags(args, RUN_IMPORT_FLAGS);
   const opContext = buildOperationContext(args, context);
   const draftId = required(args, "draft");
-  const format = importFormat(args);
 
   if (present(args, "template")) {
-    for (const flag of ["file", "source"] as const) {
+    for (const flag of ["file", "source", "from"] as const) {
       if (optional(args, flag) !== undefined) {
         refuse("invalid-invocation", flag, `run import --template prints a skeleton and reads nothing; --${flag} is not accepted with it`);
       }
     }
+    const format = importFormat(args);
     const rendered = renderImportTemplate(opContext.workspaceDir, draftId, format);
     if (jsonMode) {
       return {
@@ -1575,6 +1631,67 @@ async function handleRunImport(args: ParsedArgs, context: CliContext, jsonMode: 
     return { exitCode: 0, stdout: rendered.template, stderr: "" };
   }
 
+  if (present(args, "from")) {
+    const reader = required(args, "from");
+    if (reader !== "inspect" && reader !== "harbor") {
+      refuse("invalid-invocation", "from", `--from must be "harbor" or "inspect", got "${reader}"`);
+    }
+    for (const flag of ["file", "format", "source"] as const) {
+      if (optional(args, flag) !== undefined) {
+        refuse(
+          "invalid-invocation",
+          flag,
+          reader === "inspect"
+            ? `run import --from inspect reads an eval log or directory; --${flag} is not accepted with it`
+            : `run import --from harbor reads a jobs directory; --${flag} is not accepted with it`,
+        );
+      }
+    }
+    const extra = args.words.slice(2);
+    const pathWord = extra[0];
+    if (extra.length !== 1 || pathWord === undefined || pathWord === "") {
+      refuse(
+        "invalid-invocation",
+        "from",
+        reader === "inspect"
+          ? "run import --from inspect requires <eval-log-or-dir>"
+          : "run import --from harbor requires <jobs-dir>",
+      );
+    }
+    const resolvedPath = pathFrom(context.cwd, pathWord);
+    const harborDump = reader === "harbor"
+      ? readHarborRunImport({
+        workspaceDir: opContext.workspaceDir,
+        draftId,
+        jobsDir: resolvedPath,
+      })
+      : undefined;
+    const dump = harborDump ?? readInspectRunImport({
+      workspaceDir: opContext.workspaceDir,
+      draftId,
+      evalLogOrDir: resolvedPath,
+    });
+    const imported = await importRunRecords(opContext, {
+      draftId,
+      records: dump.records,
+      source: dump.source,
+      evidenceRoot: dump.evidenceRoot,
+      dump: dumpIdentityFromPath(resolvedPath, dump.records),
+      namedReader: reader,
+      // The Harbor reader's cap grows with the locked run's cells, so a full-slate run is not
+      // refused for its size. The Inspect reader states none and keeps the default.
+      ...(harborDump === undefined ? {} : { maxAggregateEvidenceBytes: harborDump.maxAggregateEvidenceBytes }),
+    });
+    return renderResult(
+      imported,
+      jsonMode,
+      (value) => `imported ${value.importedCellCount} cells into draft ${value.draft.draftId}: `
+        + `${value.written.graded} graded, ${value.written.ungradeable} ungradeable, `
+        + `${value.written.notDelivered} not delivered\n`,
+    );
+  }
+
+  const format = importFormat(args);
   // Relative `evidence[].path` entries resolve against the dump's own directory, so a dump and the
   // artifacts it names move together as one tree.
   const file = pathFrom(context.cwd, required(args, "file"));
@@ -1584,19 +1701,14 @@ async function handleRunImport(args: ParsedArgs, context: CliContext, jsonMode: 
     records,
     source: { harness: required(args, "source") },
     evidenceRoot: dirname(file),
+    dump: dumpIdentityFromPath(file, records),
   });
   return renderResult(
     result,
     jsonMode,
-    // The second line is not decoration. `publish` refuses an imported run (operator ruling, issue
-    // #3417), and an operator who learns that only after collect and report has spent the whole
-    // chain to find out. The `--json` envelope is unchanged: machine callers branch on the
-    // publication refusal's own typed code and path, not on this prose.
     (value) => `imported ${value.importedCellCount} cells into draft ${value.draft.draftId}: `
       + `${value.written.graded} graded, ${value.written.ungradeable} ungradeable, `
-      + `${value.written.notDelivered} not delivered\n`
-      + "note: publication of an imported run is refused pending issue #3417 — collect and report "
-      + "work, publish does not (see EXTERNAL-RUN-IMPORT.md)\n",
+      + `${value.written.notDelivered} not delivered\n`,
   );
 }
 
@@ -1688,7 +1800,47 @@ function handleResults(args: ParsedArgs, context: CliContext, jsonMode: boolean)
   const draftId = required(args, "draft");
 
   const result = runResults(opContext, { draftId });
-  return renderResult(result, jsonMode, (value) => `${JSON.stringify(value, null, 2)}\n`);
+  return renderResult(result, jsonMode, renderResultsDocument);
+}
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** A `wilson@1` arm with no judged cell, wherever the document carries one: the stored Claim's
+ * headline and the sealed Report's per-subject results use the same three members. */
+function isZeroJudgedArm(value: Readonly<Record<string, unknown>>): boolean {
+  const interval = value["wilsonInterval"];
+  return value["n"] === 0
+    && typeof value["passRate"] === "string"
+    && isRecord(interval)
+    && typeof interval["low"] === "string"
+    && typeof interval["high"] === "string";
+}
+
+function withUnstatedRates(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withUnstatedRates);
+  if (!isRecord(value)) return value;
+  if (isZeroJudgedArm(value)) {
+    return {
+      ...value,
+      passRate: "No rate is stated",
+      wilsonInterval: { ...(value["wilsonInterval"] as object), low: "Not stated", high: "Not stated" },
+    };
+  }
+  return Object.fromEntries(Object.entries(value).map(([key, member]) => [key, withUnstatedRates(member)]));
+}
+
+/**
+ * The `results` document as a person reads it (operator rulings of 2026-10-06, decision 6).
+ *
+ * `wilson@1` seals `0.0000` for the rate and both interval bounds of an arm with `n` 0, and
+ * printed as sealed that reads as "failed every task, with certainty" about an arm that was never
+ * scored. So this rendering states no rate for such an arm. Only what is shown changes: the
+ * stored records keep the sealed strings, and `--json` carries the document exactly as stored.
+ */
+export function renderResultsDocument(value: unknown): string {
+  return `${JSON.stringify(withUnstatedRates(value), null, 2)}\n`;
 }
 
 async function handleReport(args: ParsedArgs, context: CliContext, jsonMode: boolean): Promise<CliResult> {
@@ -1711,20 +1863,7 @@ async function handleVerify(args: ParsedArgs, context: CliContext, jsonMode: boo
   const draftId = required(args, "draft");
 
   const result = await runVerify(opContext, { draftId });
-  return renderResult(result, jsonMode, (value) => {
-    const lines = [`verified draft ${value.draftId}: ${value.checks.join(", ")}`];
-    for (const anchor of value.anchors?.anchors ?? []) {
-      const basis = [anchor.provider, anchor.timeBasis].filter((part) => part !== undefined).join(", ");
-      lines.push(
-        `anchor ${anchor.subject ?? "unknown"}: ${basis.length === 0 ? "unknown provider/time basis" : basis}, `
-        + `${anchor.status}, record ${anchor.recordSha256}`,
-      );
-    }
-    if (value.anchoringWindow !== undefined) {
-      lines.push("unresolved pending anchor evidence exists and `report` closes the anchoring window.");
-    }
-    return `${lines.join("\n")}\n`;
-  });
+  return renderResult(result, jsonMode, renderWorkspaceVerifyHuman);
 }
 
 async function handlePublish(args: ParsedArgs, context: CliContext, jsonMode: boolean): Promise<CliResult> {
@@ -1757,6 +1896,9 @@ async function handleBundleVerify(args: ParsedArgs, context: CliContext, jsonMod
  *
  * A deferred check is never printed as a bare check name: a metadata-first bundle carries its
  * artifact digests without their bytes (issue #2986).
+ *
+ * The check names print bare, without the glosses `colophon-check` prints beside its own list;
+ * the reader-facing vocabulary spec records why under §4.2 (issue #3918).
  */
 export function renderBundleVerifyLine(value: PublicBundleVerificationResult): string {
   return `recomputed public bundle ${value.identity}: ${summarizeVerificationOutcome(value).outcomes
@@ -1816,48 +1958,22 @@ async function handleFreezeRepoVerify(args: ParsedArgs, context: CliContext, jso
   const detail = `freeze repository does not match ${result.bundleIdentity} (bundle renders commit ${result.commitId}): ${result.differences
     .map((difference) => `${difference.path} (${difference.kind})`)
     .join(", ")}`;
-  return renderResult(
-    {
-      ok: false,
-      error: {
-        code: "record-integrity",
-        detail,
-        issues: result.differences.map((difference) => ({ path: difference.path, message: difference.kind })),
-      },
-    } as OperationResult<never>,
-    jsonMode,
-    () => "",
-  );
-}
-
-function handleDemo1PreregistrationVerify(
-  args: ParsedArgs,
-  context: CliContext,
-  jsonMode: boolean,
-): CliResult {
-  assertKnownFlags(args, DEMO1_PREREG_VERIFY_FLAGS);
-  const workspaceDir = pathFrom(context.cwd, required(args, "workspace"));
-  const draftId = required(args, "draft");
-  const runState = requireRunState(workspaceDir, draftId);
-  if (runState.runSha256 === undefined) {
-    refuse("illegal-transition", `runs.${draftId}`, "Demo-1 preregistration verification requires a sealed Run");
-  }
-  const result = verifyDemo1PreregistrationPreDispatch({
-    commitment: {
-      runSha256: runState.runSha256,
-      methodSummarySha256: required(args, "method-summary-sha256"),
-      graderProgramSha256: required(args, "grader-program-sha256"),
-      sourceCommit: required(args, "source-commit"),
-    },
-    witness: readJsonFile(pathFrom(context.cwd, required(args, "witness"))),
-    runState,
-    journal: readRunJournalEntries(workspaceDir, draftId),
-  });
-  return renderResult(
-    { ok: true, result },
-    jsonMode,
-    (value) => `Demo-1 preregistration ready (${value.stage}): ${value.manifestCid} / ${value.transactionHash}\n`,
-  );
+  const error: ProductErrorEnvelope = {
+    code: "record-integrity",
+    detail,
+    issues: result.differences.map((difference) => ({ path: difference.path, message: difference.kind })),
+  };
+  // The skipped-mode note (issue #3608) and the result it is read from are carried on this path
+  // too, not only on the matching one (issue #3997): a drift report that is silent about whether
+  // the mode dimension was read leaves its reader unable to tell whether a second, mode-only drift
+  // went unlooked-for. The standalone verifier reports both on both paths, and `PUBLIC-BUNDLE.md`
+  // promises the signal without qualifying the path. The envelope is built here rather than through
+  // `renderResult` because `OperationResult`'s failure half has no `result` slot and is not widened
+  // for one verb: `error` is unchanged, `result` is additive, and a machine caller reads
+  // `executableBitChecked` / `executableBitSkipped` from the same key on both paths.
+  const exitCode = exitCodeFor(error.code);
+  if (jsonMode) return { exitCode, stdout: `${JSON.stringify({ ok: false, error, result })}\n`, stderr: "" };
+  return { exitCode, stdout: "", stderr: `${renderHumanError(error)}${skippedModeNote(result)}` };
 }
 
 type VerbHandler = (args: ParsedArgs, context: CliContext, jsonMode: boolean) => CliResult | Promise<CliResult>;
@@ -1871,13 +1987,8 @@ const VERBS: ReadonlyMap<string, VerbHandler> = new Map<string, VerbHandler>([
   ["inspect", handleInspect],
   ["sample init", handleSampleInit],
   ["import swebench", handleImportSweBench],
-  ["import item-bank", handleImportItemBank],
-  ["human-review packet create", handleHumanReviewPacketCreate],
-  ["human-review response sign", handleHumanReviewResponseSign],
-  ["human-review admit", handleHumanReviewAdmit],
   ["method", handleMethodBind],
   ["export", handleDerivedExport],
-  ["runtime terminal-bench migrate", handleTerminalBenchMigration],
   ["arm add", handleArmAdd],
   ["arm update", handleArmUpdate],
   ["arm remove", handleArmRemove],
@@ -1917,7 +2028,6 @@ const VERBS: ReadonlyMap<string, VerbHandler> = new Map<string, VerbHandler>([
   ["bundle verify", handleBundleVerify],
   ["freeze-repo export", handleFreezeRepoExport],
   ["freeze-repo verify", handleFreezeRepoVerify],
-  ["demo1 prereg verify", handleDemo1PreregistrationVerify],
 ]);
 
 /** The complete verb surface, derived from `VERBS` — the parity anchor `./parity.test.ts` checks
@@ -1955,7 +2065,8 @@ function usageStanza(verb: string): string {
 
 function verbHelpText(verbKey: string): string {
   if (verbKey === "method") return methodHelp();
-  return usageStanza(verbKey);
+  const note = VERB_HELP_NOTES[verbKey];
+  return note === undefined ? usageStanza(verbKey) : `${usageStanza(verbKey)}\n${note()}`;
 }
 
 function verbHelpResult(verbKey: string, jsonMode: boolean): CliResult {

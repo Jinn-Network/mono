@@ -13,11 +13,11 @@ name: Benchmark Product CI
 # filtered paths above -- a repo-wide stall, not a lane-local cost. The "fast subset" alternative
 # is not actually fast: anything that runs the verifier suite must first build the verifier's own
 # `portal:` closure from source, and that build is most of the job: for scale, the `product` job
-# below prebuilds 35 packages before it reaches the first `yarn test`. No measured number exists
+# below prebuilds 37 packages before it reaches the first `yarn test`. No measured number exists
 # for a split lane, and turning an unmeasured guess into a required check is how a merge queue
 # wedges.
 #
-# What was done instead. `packages/benchmark-product/verify/tsconfig.tests.json` typechecks the
+# What was done instead. `packages/benchmark-product/check/tsconfig.tests.json` typechecks the
 # `.mjs` suites against the published surface they exercise, so a stub written against a
 # superseded seam shape now fails to compile at its own line rather than crashing several frames
 # inside the renderer, as #4272 did. Detection stays post-merge; diagnosis stops being an
@@ -45,11 +45,13 @@ on:
       - "packages/discovery/publication/**"
       - "packages/discovery/serve/**"
       - "packages/discovery/transport-http/**"
+      - "packages/discovery/verification/**"
       - "packages/environments/record/**"
       - "packages/evidence/attestation-issuer/**"
       - "packages/evidence/discovery/**"
       - "packages/evidence/execution-evidence-builder/**"
       - "packages/evidence/execution-recorder/**"
+      - "packages/evidence/offer/**"
       - "packages/evidence/protocol/**"
       - "packages/evidence/repository/**"
       - "packages/task-supply/admission/**"
@@ -67,6 +69,7 @@ on:
       - "packages/trust/testing/**"
       - ".github/scripts/benchmark-product-package-inventory.test.mjs"
       - ".github/scripts/benchmark-product-source-boundaries.test.mjs"
+      - ".github/scripts/benchmark-product-next-pin-parity.test.mjs"
       - ".github/scripts/benchmark-product-packed-types.test.mjs"
       - ".github/scripts/colophon-publish-manifest.mjs"
       - ".github/scripts/colophon-publish-manifest.test.mjs"
@@ -80,6 +83,7 @@ on:
       - "docs/superpowers/plans/2026-08-10-benchmark-product-final-verification.md"
       - "docs/superpowers/specs/2026-08-13-benchmark-publication-interoperability-profile.md"
       - "docs/superpowers/plans/2026-08-13-benchmark-publication-implementation-program.md"
+      - "docs/superpowers/specs/2026-09-02-reader-facing-vocabulary.md"
       # Transitive `portal:` closure of the workspaces above (#3573). Each is built
       # from source into this lane, so a change confined to one of them changes what
       # this lane verifies. Enforced by .github/scripts/portal-path-filters.test.mjs.
@@ -110,11 +114,13 @@ on:
       - "packages/discovery/publication/**"
       - "packages/discovery/serve/**"
       - "packages/discovery/transport-http/**"
+      - "packages/discovery/verification/**"
       - "packages/environments/record/**"
       - "packages/evidence/attestation-issuer/**"
       - "packages/evidence/discovery/**"
       - "packages/evidence/execution-evidence-builder/**"
       - "packages/evidence/execution-recorder/**"
+      - "packages/evidence/offer/**"
       - "packages/evidence/protocol/**"
       - "packages/evidence/repository/**"
       - "packages/task-supply/admission/**"
@@ -132,6 +138,7 @@ on:
       - "packages/trust/testing/**"
       - ".github/scripts/benchmark-product-package-inventory.test.mjs"
       - ".github/scripts/benchmark-product-source-boundaries.test.mjs"
+      - ".github/scripts/benchmark-product-next-pin-parity.test.mjs"
       - ".github/scripts/benchmark-product-packed-types.test.mjs"
       - ".github/scripts/colophon-publish-manifest.mjs"
       - ".github/scripts/colophon-publish-manifest.test.mjs"
@@ -145,6 +152,7 @@ on:
       - "docs/superpowers/plans/2026-08-10-benchmark-product-final-verification.md"
       - "docs/superpowers/specs/2026-08-13-benchmark-publication-interoperability-profile.md"
       - "docs/superpowers/plans/2026-08-13-benchmark-publication-implementation-program.md"
+      - "docs/superpowers/specs/2026-09-02-reader-facing-vocabulary.md"
       # Transitive `portal:` closure of the workspaces above (#3573). Each is built
       # from source into this lane, so a change confined to one of them changes what
       # this lane verifies. Enforced by .github/scripts/portal-path-filters.test.mjs.
@@ -176,6 +184,8 @@ jobs:
         run: node --test .github/scripts/benchmark-product-package-inventory.test.mjs
       - name: Verify source boundaries
         run: node --test .github/scripts/benchmark-product-source-boundaries.test.mjs
+      - name: Verify the CLI and web pin one Next.js version
+        run: node --test .github/scripts/benchmark-product-next-pin-parity.test.mjs
       - name: Verify first-cut Colophon publish pin and Increment 1 catalog
         run: node --test .github/scripts/colophon-publish-manifest.test.mjs
 
@@ -214,6 +224,8 @@ jobs:
             packages/task-supply/admission/yarn.lock
             packages/benchmarking/interop/yarn.lock
             packages/evidence/protocol/yarn.lock
+            packages/evidence/offer/yarn.lock
+            packages/discovery/verification/yarn.lock
             packages/evidence/repository/yarn.lock
             packages/evidence/discovery/yarn.lock
             packages/evidence/execution-evidence-builder/yarn.lock
@@ -229,20 +241,26 @@ jobs:
             packages/task-execution/backend-local/assembly/yarn.lock
             packages/benchmarking/run/yarn.lock
             packages/benchmarking/local/yarn.lock
-            packages/benchmark-product/verify/yarn.lock
+            packages/benchmark-product/check/yarn.lock
             packages/benchmark-product/core/yarn.lock
             packages/benchmark-product/web/yarn.lock
             packages/benchmark-product/cli/yarn.lock
+      # The npm bundled with the runner's Node 22 (10.9.9) dies with "Cannot read properties of
+      # null (reading 'edgesOut')" on yarn-packed tarballs, in the core pack smoke's `npm install`
+      # (#5077; the same crash was first pinned away in #3014). Run the npm that
+      # colophon-npm-publish.yml publishes with, so the pack smoke checks what the publish does.
+      - name: Pin npm for packed-consumer smoke coverage
+        run: npm install --global npm@11.19.0 --no-audit --no-fund
       - id: inspect-python
         name: Install the pinned optional Inspect runtime
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.11"
       - name: Verify and install the supported Inspect wheel
         run: |
           python -m pip download --no-deps --only-binary=:all: --dest "$RUNNER_TEMP/inspect-wheel" inspect-ai==0.3.255
           echo "958e773a8d0cc8873314e3f96d1143cbb4e0b9e4bacc2cbec6b4d5576ceecf2c  $RUNNER_TEMP/inspect-wheel/inspect_ai-0.3.255-py3-none-any.whl" | sha256sum -c -
-          python -m pip install "$RUNNER_TEMP/inspect-wheel/inspect_ai-0.3.255-py3-none-any.whl"
+          python -m pip install "$RUNNER_TEMP/inspect-wheel/inspect_ai-0.3.255-py3-none-any.whl" agent-client-protocol==0.12.1
       - name: Enable Yarn 4.13.0
         run: |
           corepack enable
@@ -261,8 +279,8 @@ jobs:
         run: |
           (cd packages/task-execution/protocol && yarn install --immutable && yarn build)
           (cd packages/trust/core && yarn install --immutable && yarn build)
-          # The Trust conformance kit -- a devDependency of verify AND core, never a runtime
-          # dependency of either. Verify runs the anchor-proof contract suite against its own
+          # The Trust conformance kit -- a devDependency of check AND core, never a runtime
+          # dependency of either. The checker runs the anchor-proof contract suite against its own
           # node:crypto ports (anchor-evidence design §11); core pins its producer-side `.ots`
           # serializer against the kit's byte-verified builder and its committed real-calendar
           # capture (§6.2). Built here because a portal dependency resolves through its `dist/`.
@@ -284,6 +302,10 @@ jobs:
           (cd packages/task-supply/admission && yarn install --immutable && yarn build)
           (cd packages/benchmarking/interop && yarn install --immutable && yarn build)
           (cd packages/evidence/protocol && yarn install --immutable && yarn build)
+          # A runtime dependency of check, for its signature, did:key and anchor checks (#5120). It
+          # needs task-execution/profiles and evidence/protocol built, so it comes after them.
+          (cd packages/evidence/offer && yarn install --immutable && yarn build)
+          (cd packages/discovery/verification && yarn install --immutable && yarn build)
           (cd packages/evidence/repository && yarn install --immutable && yarn build)
           (cd packages/evidence/discovery && yarn install --immutable && yarn build)
           (cd packages/evidence/execution-evidence-builder && yarn install --immutable && yarn build)
@@ -301,11 +323,11 @@ jobs:
           (cd packages/task-execution/backend-local/assembly && yarn install --immutable && yarn vitest run src/backend.shutdown.test.ts && yarn build)
           (cd packages/benchmarking/run && yarn install --immutable && yarn build)
           (cd packages/benchmarking/local && yarn install --immutable && yarn build)
-      # The public family is ordered by its public dependencies: verify is standalone,
-      # core consumes verify, and cli consumes both. The private web is CLI build input,
+      # The public family is ordered by its public dependencies: check is standalone,
+      # core consumes check, and cli consumes both. The private web is CLI build input,
       # so its dependency tree must be installed after core and before the CLI packs it.
-      - name: Verify public bundle verifier
-        working-directory: packages/benchmark-product/verify
+      - name: Verify public bundle checker
+        working-directory: packages/benchmark-product/check
         run: |
           yarn install --immutable
           yarn typecheck
@@ -322,7 +344,9 @@ jobs:
           # The profile kit is intentionally product-local application acceptance coverage, not
           # a shipped protocol claim. Run its manifest and the actual combined Harbor/source
           # post-hoc case explicitly so future broad test filtering cannot silently omit it.
-          yarn vitest run src/conformance/publication-profile.test.ts src/runtime/harbor/harbor.test.ts
+          # The claimant path is named for the same reason: it is the one test where the slate
+          # `method terminal-bench-2.1` binds meets a real Harbor jobs directory (#4937).
+          yarn vitest run src/conformance/publication-profile.test.ts src/runtime/harbor/harbor.test.ts src/conformance/claimant-path.terminal-bench-2-1.test.ts
           yarn build
           yarn check:parity
           yarn pack:smoke
@@ -350,7 +374,7 @@ jobs:
             src/runtime/inspect/broker.integration.test.ts \
             src/runtime/inspect/oci.integration.test.ts
       - name: Upload Benchmark Product runtime distributions
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: benchmark-product-runtime-dists
           # The CLI embeds Next's standalone runtime under `.next`. upload-artifact excludes
@@ -373,7 +397,7 @@ jobs:
   # those exact distributions before installing or compiling the web package.
   web:
     needs: [architecture, product]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # The web package consumes core through a Yarn portal. Preserve the portal path so Node
     # resolves core's transitive portal dependencies from this isolated consumer install rather
     # than from core's source directory (which intentionally has no node_modules in this job).
@@ -437,12 +461,14 @@ jobs:
   # qualify Docker/Inspect or paid provider-agent execution on macOS.
   macos_arm64_qualification:
     needs: [architecture, product]
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - name: Pin npm for packed-consumer smoke coverage
+        run: npm install --global npm@11.19.0 --no-audit --no-fund
       - name: Require the declared macOS arm64 target
         run: |
           test "$(uname -s)" = "Darwin"
@@ -479,6 +505,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - name: Pin npm for packed-consumer smoke coverage
+        run: npm install --global npm@11.19.0 --no-audit --no-fund
       - name: Enable Yarn 4.13.0
         run: |
           corepack enable

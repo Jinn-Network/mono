@@ -19,6 +19,9 @@
     "slices.manifest.json",
     "README.md"
   ],
+  "engines": {
+    "node": ">=22"
+  },
   "publishConfig": {
     "access": "public"
   },
@@ -51,10 +54,11 @@
     "build": "tsc -p tsconfig.json",
     "build:dist": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepack": "yarn build"
   },
   "devDependencies": {
-    "@types/node": "^26.1.0",
+    "@types/node": "^22.0.0",
     "typescript": "^5.4.0",
     "vitest": "^4.1.8"
   }

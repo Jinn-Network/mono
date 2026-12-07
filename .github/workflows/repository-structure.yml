@@ -67,6 +67,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
+    # This job runs the yarn-cache workflow guard, which parses every workflow on every
+    # pull request including from a fork. The bound caps any superlinear read in it (#4414).
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
@@ -77,6 +80,8 @@ jobs:
       - run: node --test .github/scripts/repository-gitlinks.test.mjs
       - name: Docs key guard
         run: node --test .github/scripts/docs-key-guard.test.mjs
+      - name: Reader-vocabulary tables match the spec
+        run: node --test .github/scripts/reader-vocabulary-tables.test.mjs
       - name: Demo-1 sealed pre-run artifacts
         run: node --test .github/scripts/demo1-historical-artifacts.test.mjs
       - name: Autopilot fail-closed resolution
@@ -91,6 +96,10 @@ jobs:
         run: node --test .github/scripts/workflow-yarn-cache.test.mjs
       - name: Published-artifacts-smoke workflow shape
         run: node --test .github/scripts/published-artifacts-smoke-workflow.test.mjs
+      - name: Canonical-docs-check re-runs on PR body edits
+        run: node --test .github/scripts/canonical-docs-check-workflow.test.mjs
+      - name: Native restart-drill CI lane is scheduled and non-gating
+        run: node --test .github/scripts/native-restart-drill-workflow.test.mjs
       - name: Vitest temp-directory sweep seam is wired everywhere
         run: node --test .github/scripts/vitest-tmp-isolation.test.mjs
       # The spawn-site half of the same containment: a child handed an env
@@ -104,6 +113,33 @@ jobs:
       # be the one that goes red (#3126).
       - name: Every by-name-restore precedent citation is still true
         run: node --test .github/scripts/workflow-precedent-citations.test.mjs
+      # Repository-wide as well: an upload step that names a dot-directory without
+      # include-hidden-files finds no files, and the scheduled audit that did so failed
+      # on every run (#5020).
+      - name: Every upload step that names a hidden path keeps it
+        run: node --test .github/scripts/workflow-upload-hidden-files.test.mjs
+      # Repository-wide as well: a job that installs or packs packed packages on the npm bundled
+      # with the runner's Node 22 dies with "Cannot read properties of null (reading 'edgesOut')".
+      # Six lanes were pinned one failure at a time; this finds the next one before it runs (#5104).
+      - name: Every job that installs packed packages pins npm 11.19.0 or newer
+        run: node --test .github/scripts/workflow-npm-pin.test.mjs
+      # Repository-wide as well: `ubuntu-latest` moved to Ubuntu 26.04, where the Playwright in
+      # this tree cannot install Chromium, and the move reached runners one at a time (#5173).
+      - name: Every job that installs a Playwright browser runs on ubuntu-24.04
+        run: node --test .github/scripts/workflow-playwright-runner.test.mjs
+      # Repository-wide as well: on Linux x64 the onnxruntime-node postinstall downloads optional CUDA
+      # binaries, and the lanes that never skipped it failed when the download returned 404 (#5392).
+      - name: Every job that installs onnxruntime-node skips its optional CUDA download
+        run: node --test .github/scripts/workflow-onnxruntime-skip.test.mjs
+      # Repository-wide as well: no workflow builds the operator image before merge, so this reads
+      # every Dockerfile for the same skip before a yarn install or build that reaches onnxruntime-node (#5401).
+      - name: Every Dockerfile stage that runs yarn on onnxruntime-node skips its optional CUDA download
+        run: node --test .github/scripts/dockerfile-onnxruntime-skip.test.mjs
+      # Repository-wide as well: the scan reads every first-party package.json, so it must run on
+      # a change to any one of them. Behind the Task Execution path filter it never ran for a
+      # change confined to operator, core, policy or the benchmark-product packages (#5277).
+      - name: Every first-party manifest keeps one @noble/hashes range and no override
+        run: node --test .github/scripts/task-execution-package-inventory.test.mjs
   identifier-origin:
     name: Identifier origin tripwire
     needs: changes
@@ -112,6 +148,7 @@ jobs:
     # DR-2026-08-04 moved the protocol identifier origin to spec.jinn.network. The re-seal
     # was lawful only because nothing had ever been published; once a document is served the
     # apex spelling can never come back. This gate is what keeps it from creeping back in.
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
         with:
@@ -127,6 +164,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
         with:

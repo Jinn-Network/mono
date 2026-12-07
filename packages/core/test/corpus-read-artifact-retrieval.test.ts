@@ -180,22 +180,129 @@ describe('fetchVerifiedArtifact', () => {
       { schemaVersion: 'jinn.artifact.donation.v1', encoding: 'jinn.artifact.donation.v1', sha256: SHA },
     ];
 
-    for (const payload of cases) {
-      fetchArtifact.mockClear();
-      const result = await fetchVerifiedArtifact(
-        { sha256: SHA },
-        { sources: ipfsSources(), ipfsGatewayUrl: GATEWAY, endpoint: ENDPOINT },
-        { deps: { fetchArtifact, fetchFromIpfs: async () => payload } },
-      );
-      expect(result.ok).toBe(true);
-      if (!result.ok) return;
-      expect(result.artifact.provenance.source).toBe('origin');
-      expect(result.artifact.provenance.attempts[0]).toMatchObject({
-        leg: 'ipfs',
-        outcome: 'failed',
-        reason: 'unavailable',
-      });
-      expect(fetchArtifact).toHaveBeenCalledOnce();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const payload of cases) {
+        fetchArtifact.mockClear();
+        warn.mockClear();
+        const result = await fetchVerifiedArtifact(
+          { sha256: SHA },
+          { sources: ipfsSources(), ipfsGatewayUrl: GATEWAY, endpoint: ENDPOINT },
+          { deps: { fetchArtifact, fetchFromIpfs: async () => payload } },
+        );
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.artifact.provenance.source).toBe('origin');
+        expect(result.artifact.provenance.attempts[0]).toMatchObject({
+          leg: 'ipfs',
+          outcome: 'failed',
+          reason: 'malformed_payload',
+        });
+        expect(fetchArtifact).toHaveBeenCalledOnce();
+        // The warning and the attempt record must name the same fact, or an
+        // operator reading one and an automated consumer reading the other
+        // disagree about what happened.
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0]![0]).toMatch(/malformed-payload/);
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not let a malformed donation payload mask the origin 404', async () => {
+    // The gateway answered and what it served is permanently not this artifact;
+    // the origin answered and said absent. Both legs were conclusive, so the
+    // retrieval must not report `unavailable`/retryable and send the operator
+    // back to retry a call that can never succeed.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const result = await fetchVerifiedArtifact(
+      { sha256: SHA },
+      { sources: ipfsSources(), ipfsGatewayUrl: GATEWAY, endpoint: ENDPOINT },
+      {
+        deps: {
+          fetchFromIpfs: async () => ({ ...donation(BYTES), encoding: 'something.else' }),
+          fetchArtifact: async (): Promise<AcquireResult> => ({ ok: false, reason: 'not_found' }),
+        },
+      },
+    );
+    warn.mockRestore();
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.attempts.map((attempt) => attempt.reason))
+      .toEqual(['malformed_payload', 'not_found']);
+    expect(result.reason).toBe('not_found');
+    expect(result.retryable).toBe(false);
+  });
+
+  it('still yields to an inconclusive origin after a malformed donation payload', async () => {
+    // A decode failure is conclusive absence AT THAT LOCATOR only. It must never
+    // outrank a leg that genuinely learned nothing (#3441).
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const result = await fetchVerifiedArtifact(
+      { sha256: SHA },
+      { sources: ipfsSources(), ipfsGatewayUrl: GATEWAY, endpoint: ENDPOINT },
+      {
+        deps: {
+          fetchFromIpfs: async () => ({ ...donation(BYTES), encoding: 'something.else' }),
+          fetchArtifact: async (): Promise<AcquireResult> => ({ ok: false, reason: 'timeout' }),
+        },
+      },
+    );
+    warn.mockRestore();
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('timeout');
+    expect(result.retryable).toBe(true);
+  });
+
+  it('reports malformed_payload as the top-level reason when IPFS is the only leg tried', async () => {
+    // No endpoint, so the origin leg is skipped and the donated mirror is the only
+    // attempt. Every attempted leg answered conclusively absent, so the reason is
+    // that leg's own, not a generic `not_found`: the mirror served bytes that are
+    // permanently not this artifact, which is a different fact from a 404.
+    const cases: [string, unknown][] = [
+      ['an unexpected encoding', { ...donation(BYTES), encoding: 'something.else' }],
+      ['a donation for a different artifact', { ...donation(BYTES), sha256: 'f'.repeat(64) }],
+      ['a missing data field', { schemaVersion: 'jinn.artifact.donation.v1', encoding: 'jinn.artifact.donation.v1', sha256: SHA }],
+      ['a payload that is not an object', ['not', 'a', 'donation']],
+    ];
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const [label, payload] of cases) {
+        warn.mockClear();
+        const fetchArtifact = vi.fn();
+        const result = await fetchVerifiedArtifact(
+          { sha256: SHA },
+          { sources: ipfsSources(), ipfsGatewayUrl: GATEWAY },
+          { deps: { fetchArtifact, fetchFromIpfs: async () => payload } },
+        );
+
+        expect(result.ok, label).toBe(false);
+        if (result.ok) return;
+        expect(result.reason, label).toBe('malformed_payload');
+        expect(result.retryable, label).toBe(false);
+        expect(result.attempts, label).toEqual([
+          {
+            leg: 'ipfs',
+            sourceUri: 'ipfs://bafy-donated',
+            outcome: 'failed',
+            reason: 'malformed_payload',
+            message: expect.stringContaining('donation artifact'),
+          },
+          { leg: 'origin', sourceUri: '', outcome: 'skipped' },
+        ]);
+        expect(result.message, label).toContain('(malformed_payload)');
+        expect(fetchArtifact, label).not.toHaveBeenCalled();
+        // A broken donation still warns, and names the same fact as the reason.
+        expect(warn, label).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0]![0], label).toMatch(/malformed-payload/);
+      }
+    } finally {
+      warn.mockRestore();
     }
   });
 
@@ -316,6 +423,36 @@ describe('fetchVerifiedArtifact', () => {
     if (result.ok) return;
     expect(result.attempts.map((attempt) => attempt.reason)).toEqual(['too_large', 'timeout']);
     expect(result.reason).toBe('timeout');
+    expect(result.retryable).toBe(true);
+  });
+
+  it('prefers an inconclusive earlier leg over a conclusive later one', async () => {
+    // Pins the half of the tie-break the cheapest-first rule above does not:
+    // the inconclusive preference outranks leg order. Here the mirror's
+    // transport fails — nothing was learned — and the origin then answers a
+    // plain 404. Under a bare last-wins tie-break this reports
+    // `not_found`/not retryable, telling the operator the artifact is gone on
+    // the word of a leg that never saw the other's evidence; #3441 says absence
+    // is claimable only when every attempted leg answered absent.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const result = await fetchVerifiedArtifact(
+      { sha256: SHA },
+      { sources: ipfsSources(), ipfsGatewayUrl: GATEWAY, endpoint: ENDPOINT },
+      {
+        deps: {
+          fetchFromIpfs: async () => {
+            throw new IpfsFetchFailedError('gateway unreachable', [new Error('socket hang up')]);
+          },
+          fetchArtifact: async (): Promise<AcquireResult> => ({ ok: false, reason: 'not_found' }),
+        },
+      },
+    );
+    warn.mockRestore();
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.attempts.map((attempt) => attempt.reason)).toEqual(['unavailable', 'not_found']);
+    expect(result.reason).toBe('unavailable');
     expect(result.retryable).toBe(true);
   });
 

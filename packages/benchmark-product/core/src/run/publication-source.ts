@@ -35,10 +35,11 @@ import {
   type DurableSourceAppendIntent,
   type DurableSourceSigner,
   type DurableSourceState,
+  type IdleHeadRefreshOutcome,
   type SourceAppendIntentStore,
   type SourceStateStore,
 } from "@jinn-network/record-discovery-serve";
-import { createArchiveHttpHandler, createFsBlobStore, IMMUTABLE_CACHE_CONTROL } from "@jinn-network/record-discovery-transport-http";
+import { computeEtag, createArchiveHttpHandler, createFsBlobStore, IMMUTABLE_CACHE_CONTROL, ifNoneMatchSatisfied, notModifiedResponse, REVALIDATE_CACHE_CONTROL } from "@jinn-network/record-discovery-transport-http";
 import { sha256 as publicationSha256, type CasResult, type PublicationJournal, type PublicationJournalStore } from "@jinn-network/record-publication";
 import { atomicWriteFileSync, fsyncDirectorySync, readFileIfExistsSync } from "../fs/atomic.js";
 import { loadOrCreateReportSigningKey } from "../report/signing.js";
@@ -47,6 +48,13 @@ import { refuse } from "../errors.js";
 import { publicationJournalPath, publicationServeRoot, publicationStatePath, runsDir, runStatePath } from "../workspace/layout.js";
 import { acquirePublicationLock } from "./publication-lock.js";
 import { DEFAULT_PUBLICATION_SOURCE_NAME } from "./state.js";
+import {
+  acquireEntryAnchorAfterAppend,
+  flushPendingEntryAnchorAnnouncements,
+} from "../operations/source-entry-anchor.js";
+import type { RunAnchorDeps } from "../operations/run-anchor.js";
+
+const entryAnchorDepsByWorkspace = new Map<string, RunAnchorDeps>();
 
 /** Canonical archive-mount contract shared by registration, accounting, launch, and Report. */
 export function normalizePublicArchiveBaseUrl(value: string): string {
@@ -153,17 +161,21 @@ function sourceSigner(workspaceDir: string): DurableSourceSigner {
 /**
  * Reads the served well-known document's existing source entries.
  *
- * A document that cannot be read back as one is discarded rather than treated as fatal: it is
- * derived, an unreadable document is indistinguishable from an absent one to a consumer, and
- * every source's own next append rewrites its own entry. Refusing here would instead leave the
- * whole workspace permanently unable to refresh until someone deleted a derived file by hand.
+ * A document that is read but does not decode or parse as one is discarded rather than treated as
+ * fatal: it is derived, an unparseable document is indistinguishable from an absent one to a
+ * consumer, and every source's own next append rewrites its own entry. Refusing here would instead
+ * leave the whole workspace permanently unable to refresh until someone deleted a derived file by
+ * hand. A failure to *read* it is different (issue #3847): the bytes may be a good document listing
+ * other sources, and treating that as empty would overwrite it with this source's entry alone. Read
+ * errors propagate; the append path's refresh already swallows them and leaves the document
+ * untouched, and the serve path reports them as a failed refresh.
  */
 async function readWellKnownSources(
   blobs: { get(path: string): Promise<{ bytes: Uint8Array } | undefined> },
 ): Promise<readonly WellKnownSourceEntry[]> {
+  const stored = await blobs.get(WELL_KNOWN_PATH);
+  if (stored === undefined) return [];
   try {
-    const stored = await blobs.get(WELL_KNOWN_PATH);
-    if (stored === undefined) return [];
     return parseWellKnownDocument(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(stored.bytes))).sources;
   } catch {
     return [];
@@ -246,7 +258,12 @@ export interface WorkspacePublicationSource {
 }
 
 /** Creates/reopens the one stable source for this workspace. */
-export function createWorkspacePublicationSource(workspaceDir: string, sourceName: string): WorkspacePublicationSource {
+export function createWorkspacePublicationSource(
+  workspaceDir: string,
+  sourceName: string,
+  entryAnchorDeps?: RunAnchorDeps,
+): WorkspacePublicationSource {
+  if (entryAnchorDeps !== undefined) entryAnchorDepsByWorkspace.set(workspaceDir, entryAnchorDeps);
   const signer = sourceSigner(workspaceDir);
   const source: SourceIdentity = { agent: signer.keyId, name: sourceName };
   const sourceId = `${source.agent}\u001f${source.name}`;
@@ -287,12 +304,31 @@ export function createWorkspacePublicationSource(workspaceDir: string, sourceNam
     append: async (command) => {
       const receipt = await writer.append(command);
       await refreshWellKnown();
+      await acquireEntryAnchorAfterAppend(workspaceDir, {
+        sourceName,
+        agent: source.agent,
+        sequence: receipt.sequence,
+        entryDigest: receipt.entryDigest,
+        entryTimestamp: command.timestamp,
+        announcement: command.announcement,
+      }, entryAnchorDepsByWorkspace.get(workspaceDir) ?? {});
       return receipt;
     },
     recover: async () => {
       const report = await writer.recover();
       await refreshWellKnown();
       return report;
+    },
+    // The writer's refresh finishes a crashed append before it judges the head, which moves the
+    // position just as `recover` does. Recovering here first keeps the well-known document in
+    // step with it, and rewrites that document only when a position actually moved.
+    refreshIdleHead: async () => {
+      try {
+        if ((await writer.recover()).status === "recovered") await refreshWellKnown();
+      } catch (error) {
+        return { status: "faulted", error };
+      }
+      return writer.refreshIdleHead();
     },
   };
   return {
@@ -353,7 +389,16 @@ export async function withWorkspacePublicationSourceLock<T>(
   onContended?: () => void,
 ): Promise<T> {
   const lock = await acquirePublicationLock(workspaceDir, "__record-discovery-source__", undefined, { ...(onContended === undefined ? {} : { onContended }) });
-  try { return await run(); } finally { lock.release(); }
+  try {
+    const result = await run();
+    try {
+      await flushPendingEntryAnchorAnnouncements(
+        workspaceDir,
+        (name) => createWorkspacePublicationSource(workspaceDir, name),
+      );
+    } catch { /* never-blocks: a dedicated announce failure is a visible gap, not an append failure */ }
+    return result;
+  } finally { lock.release(); }
 }
 
 /**
@@ -371,6 +416,64 @@ export async function refreshWorkspacePublicationWellKnown(
     const blobs = createFsBlobStore(publicationServeRoot(workspaceDir));
     return writeSourceWellKnown(blobs, source.source, source.writer);
   }, onContended);
+}
+
+/** What one heartbeat did for the workspace source's head (#4187): the durable writer's own outcome. */
+export type WorkspacePublicationHeadRefresh = IdleHeadRefreshOutcome;
+
+/**
+ * One idle-head heartbeat for this workspace's source (#4187): re-signs the served head at its
+ * current position once no more than half of its window remains, so a reader that arrives while
+ * the source has nothing new to announce never fetches a stale head. Taken under the source lock,
+ * so it is serialized with every announcement exactly as announcements are with each other.
+ *
+ * It re-signs whatever state the workspace's runs are in, including while a publication stage is
+ * `in-progress` (#5389). The writer refuses any append that does not strictly advance the served
+ * head, and each stage freezes its `announcedAt` once and replays it on a retry. That frozen time
+ * is the earliest a record is announced, not the exact time: every stage announces through
+ * `announceAfterServedHead` or the same rule, so on a retry a record the source already holds is
+ * kept as it was and any other is announced at its planned time or one millisecond after the
+ * served head, whichever is later. What each stage does on a retry:
+ *
+ * - Registration freezes its time under this lock and makes every announcement in that hold
+ *   (#5347). A retry rebuilds the same plan at the stored time, reuses each Task, Benchmark or Run
+ *   the source holds under its announcement id, and announces the rest after the head (#5369).
+ * - Accounting freezes its time in its input hold under this lock (#5334). A retry reuses each
+ *   Submission the source already holds, found by digest, and appends any other at its planned
+ *   slot or after the head; its input plan of owned Deliveries, evidence and evaluations goes
+ *   through the same port (#5349). Its Accounting record is announced in a later hold through
+ *   that port (#5348).
+ * - Matrix v2 takes accounting's frozen time and is announced after the Accounting record, in the
+ *   same hold and through the same port.
+ * - Report freezes its time under this lock and announces its envelope in that hold through the
+ *   same port, under the id it has always been announced under (#5369).
+ *
+ * So a head re-signed while a stage is `in-progress`, between two attempts or between two holds
+ * of one attempt, is passed by that stage's next announcement, and the stage still finishes with
+ * its frozen time, plans and announcement ids unchanged. Each stage reads that floor from the
+ * served head this heartbeat re-signs, never from its own record of the head, which is the
+ * Colophon form of the floor coupling the heartbeat design states for the operator's requester leg
+ * (its §5.4).
+ *
+ * A prospective launch's Submission capture is not a stage and does not floor: it reads its time
+ * before it takes this lock, so a re-sign in that window refuses the capture before the backend
+ * sees it, and a resume reads a fresh time (#5324).
+ *
+ * Never throws: a lock that cannot be acquired is `faulted` like any other failure, because the
+ * caller is a loop and reports outcomes rather than exceptions.
+ */
+export async function refreshWorkspacePublicationHead(
+  workspaceDir: string,
+  sourceName: string,
+  onContended?: () => void,
+): Promise<WorkspacePublicationHeadRefresh> {
+  try {
+    return await withWorkspacePublicationSourceLock(workspaceDir, async () => {
+      return createWorkspacePublicationSource(workspaceDir, sourceName).writer.refreshIdleHead();
+    }, onContended);
+  } catch (error) {
+    return { status: "faulted", error };
+  }
 }
 
 /**
@@ -439,11 +542,18 @@ export function createWorkspacePublicationJournal(workspaceDir: string, draftId:
   };
 }
 
-/** Plain Request/Response composition for a future web mount (PUB-14 owns mounting). */
+/**
+ * The generated lock index (#3398). Same path the lock-index module writes; kept here as a
+ * literal so this handler does not import that module (it already imports this one).
+ */
+const PUBLICATION_LOCK_INDEX_HTTP_PATH = "/lock-index.json";
+const PUBLICATION_LOCK_INDEX_CONTENT_TYPE = "application/json";
+
+/** Plain Request/Response composition for the web mount and `publication serve`. */
 export function createWorkspacePublicationHttpHandler(workspaceDir: string): (request: Request) => Promise<Response> {
   const root = publicationServeRoot(workspaceDir);
   const confinedReader = {
-    async get(path: string): Promise<{ bytes: Uint8Array; contentType: string } | undefined> {
+    async get(path: string, fixedContentType?: string): Promise<{ bytes: Uint8Array; contentType: string } | undefined> {
       const rootReal = await realpath(root);
       const candidate = resolve(root, `.${path.startsWith("/") ? path : `/${path}`}`);
       if (candidate !== resolve(root) && !candidate.startsWith(resolve(root) + sep)) throw new Error("unsafe publication path");
@@ -465,6 +575,8 @@ export function createWorkspacePublicationHttpHandler(workspaceDir: string): (re
       };
       const bytes = await readConfined(candidate);
       if (bytes === undefined) return undefined;
+      // A fixed type is the caller's own, so the sidecar is neither read nor trusted (#4878).
+      if (fixedContentType !== undefined) return { bytes, contentType: fixedContentType };
       const declared = await readConfined(`${candidate}.content-type`);
       const contentType = declared === undefined
         ? "application/octet-stream"
@@ -497,6 +609,26 @@ export function createWorkspacePublicationHttpHandler(workspaceDir: string): (re
             "x-content-type-options": "nosniff",
           },
         });
+      }
+      if (path === PUBLICATION_LOCK_INDEX_HTTP_PATH) {
+        if (request.method !== "GET" && request.method !== "HEAD") return new Response(null, { status: 405, headers: { allow: "GET, HEAD" } });
+        // The generator fixes this type (#4878), so it is pinned here instead of read from a sidecar.
+        const object = await confinedReader.get(path, PUBLICATION_LOCK_INDEX_CONTENT_TYPE);
+        if (object === undefined) return new Response(null, { status: 404 });
+        const etag = computeEtag(object.bytes);
+        const headers = new Headers({
+          "content-type": object.contentType,
+          "cache-control": REVALIDATE_CACHE_CONTROL,
+          "x-content-type-options": "nosniff",
+          etag,
+        });
+        if (ifNoneMatchSatisfied(request.headers.get("if-none-match"), etag)) {
+          const notModified = notModifiedResponse(etag, REVALIDATE_CACHE_CONTROL);
+          notModified.headers.set("x-content-type-options", "nosniff");
+          return notModified;
+        }
+        headers.set("content-length", String(object.bytes.length));
+        return new Response(request.method === "HEAD" ? null : object.bytes, { status: 200, headers });
       }
       const response = await archive(request);
       const headers = new Headers(response.headers);

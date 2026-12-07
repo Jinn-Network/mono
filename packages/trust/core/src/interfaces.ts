@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import type { EoaCeremonyEvidence } from "./ceremony.js";
+import type { CeremonyCurrencyProfile, KeyBindingCeremonyEvidence } from "./ceremony.js";
 import type { KeyBinding } from "./key-binding.js";
 import type { Revocation } from "./revocation.js";
 import type { Sha256Digest } from "./types.js";
@@ -24,6 +24,11 @@ export interface ResolvedRevocation {
   /** The revocation's own anchor time -- §7.4b: "its effect starts at its
    * own anchor time," never earlier. */
   readonly effectiveTime: string;
+  /** The scope of the record this revocation names, present when that record
+   * was in window at `effectiveTime` and its ceremony verified. A key's own
+   * revocation draws on the record it names, and only the resolver sees that
+   * record: the one answering for the key at that instant may be another. */
+  readonly targetScope?: KeyBinding["scope"];
 }
 
 /**
@@ -41,25 +46,49 @@ export interface ResolvedBinding {
   readonly bindingDigest: Sha256Digest;
   /** `max(binding.validFrom, anchorTime)` -- §7.3's effective-start rule. */
   readonly effectiveStart: string;
-  /** Present when `binding.ceremony.type === "eoa"` -- the raw ceremony
-   * evidence for `core`'s own offline EIP-191 leg (`ceremony.ts`). */
-  readonly ceremonyEvidence?: EoaCeremonyEvidence;
+  /** Present when `binding.ceremony.type` is `"eoa"` or `"safe"` -- the raw
+   * ceremony evidence, of that type, for `core`'s own offline leg
+   * (`ceremony.ts`): the signed SIWE message, which `binding.ceremony.digest`
+   * commits to and which must match the record, and for an `eoa` ceremony the
+   * EIP-191 signature that names its signer. */
+  readonly ceremonyEvidence?: KeyBindingCeremonyEvidence;
   /** Present when `binding.ceremony.type === "safe"` -- the 1271 witness
-   * statement for the injected `WitnessVerifier` leg (§7.2a). */
+   * statement for the injected `WitnessVerifier` leg (§7.2a). `core` first
+   * requires the statement to name the voucher's chain and Safe, and the
+   * EIP-191 hash of `ceremonyEvidence.messageBytes`. */
   readonly witness?: Eip1271Witness;
+  /** The deployment's ceremony currency profile, present when the resolver
+   * applies `https://spec.jinn.network/profiles/ceremony-currency/v1`. `verify.ts`
+   * then checks an `eoa` or `safe` ceremony against it at `effectiveStart`. Absent,
+   * ceremonies are checked as they were before that text. Present, a ceremony
+   * that fails it gives no authority, so it can also lose a key conflict to
+   * another record or stop a revocation it signed from counting. */
+  readonly ceremonyCurrency?: CeremonyCurrencyProfile;
   /** True only for the founding binding of the Agent IRI -- no §7.4a
    * consent-chain check applies (design §7.4a: "the genesis binding of an
    * Agent IRI stands alone"). */
   readonly isGenesis: boolean;
-  /** The voucher currently holding a valid `controls`-relationship binding
-   * to this same Agent IRI, if any -- the fact §7.4a's self-extension
-   * check (option 1) compares this binding's own `voucher` against. */
-  readonly incumbentControlVoucher?: VoucherIdentity;
-  /** Every anchored revocation naming this binding's digest as `target`,
-   * whether or not its signer authority holds -- `verify.ts` (not the
-   * resolver) determines authority (§7.4b), consistent with §7.5 step 4
-   * being `core`'s job. */
+  /** Every other `controls`-relationship binding of this same Agent IRI in
+   * window at this binding's `effectiveStart`, whoever vouched for it, in an
+   * order independent of the store's -- the candidates §7.4a's self-extension
+   * check (option 1) tests. Data, like the rest of this record: `verify.ts`
+   * re-resolves the one it relies on and requires that binding to stand. */
+  readonly incumbentControls?: readonly IncumbentControl[];
+  /** Every anchored revocation naming as `target` this binding's digest, or
+   * the digest of another record for this key under this voucher when both
+   * were in window at the revocation's effective time, whether or not its
+   * signer authority holds -- `verify.ts` (not the resolver) determines
+   * authority (§7.4b), consistent with §7.5 step 4 being `core`'s job. A
+   * revocation ends a key's standing under a voucher, so it must not stay
+   * behind on a record a later one replaced, or lapse when one record ends. */
   readonly revocations: readonly ResolvedRevocation[];
+}
+
+/** One §7.4a incumbent candidate: the key that re-resolves it, and the
+ * voucher it claims. */
+export interface IncumbentControl {
+  readonly key: string; // did:key
+  readonly voucher: VoucherIdentity;
 }
 
 export interface BindingResolverQuery {
@@ -73,6 +102,10 @@ export interface BindingResolverQuery {
  * claim names which is in play). Anchor-ordered per §7.3; under
  * anchor-requiring profiles an unanchored binding does not resolve, so
  * implementations return `null` rather than an unanchored `ResolvedBinding`.
+ *
+ * `null` is an answer: nothing resolves for this pair. A resolver that could not
+ * find out, because a dependency it reads failed, throws instead, so a caller can
+ * tell a refusal from an outage. Both fail closed.
  */
 export interface BindingResolver {
   resolveBinding(query: BindingResolverQuery, atTime: string): Promise<ResolvedBinding | null>;
@@ -93,7 +126,10 @@ export interface AnchorResolver {
  * -- `{chainId, blockNumber, blockHash, isValidSignature result, verifier}`
  * -- carried here as its sealed envelope bytes plus the declared fields
  * `verify1271Witness` needs to locate and check it (witness-author
- * acceptability is a §9 policy purpose, applied by the caller). */
+ * acceptability is a §9 policy purpose, applied by the caller). The
+ * statement's payload also names the `safe` it asked and the `hash` it asked
+ * about, which `verify.ts` reads, with its `chainId`, to tie the witness to a
+ * ceremony. */
 export interface Eip1271Witness {
   readonly chainId: number;
   readonly blockNumber: number;

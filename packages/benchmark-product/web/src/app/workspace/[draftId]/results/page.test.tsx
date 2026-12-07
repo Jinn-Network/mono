@@ -24,8 +24,14 @@ vi.mock("@/components/verification-form", () => ({
   VerificationForm: () => <form>Verify records</form>,
 }));
 
+import type { RunResultsReport } from "@colophon-claims/core";
 import ResultsPage from "./page";
 import { PRODUCT_BRANDING } from "@/lib/branding";
+
+/** One sealed Report per-subject disclosure (`PerSubjectDisclosureSchema`). The fixture's entries
+ * are bound to it so a field named against the wrong schema is a compile error rather than a
+ * silent `undefined` (issue #3958). */
+type ReportSubjectDisclosure = RunResultsReport["record"]["disclosures"]["perSubject"][number];
 
 const matrixSha256 = "a".repeat(64);
 const reportSha256 = "b".repeat(64);
@@ -35,6 +41,21 @@ const envelopeSha256 = "c".repeat(64);
  * Report per-subject disclosure carries again for that subject alone. */
 function armCounts(expected: number) {
   return { expected, judged: expected, unjudged: 0, unscorable: 0, expired: 0, invalidated: 0, excluded: 0, replacements: 0 };
+}
+
+/** One subject's sealed disclosure with `baselineExpected` planned baseline slots. Only
+ * `subjectSha256` and `attrition.perArm[].expected` are read by the page; the rest is the sealed
+ * shape filled in consistently so the whole entry is one a real Report could carry. */
+function subjectDisclosure(subjectSha256: string, baselineExpected: number): ReportSubjectDisclosure {
+  const axis = { match: baselineExpected, mismatch: 0, unverifiable: 0 };
+  return {
+    subjectSha256,
+    integrityTiers: { "re-derivable": baselineExpected, "attested-only": 0 },
+    pinning: { harness: axis, model: axis, loadout: axis, isolation: axis },
+    independence: 0,
+    completeness: { expected: baselineExpected, judged: baselineExpected, floor: "1.0000", runOutcome: "complete" },
+    attrition: { perArm: { baseline: armCounts(baselineExpected) }, asymmetryFlags: [] },
+  };
 }
 
 function reportedView() {
@@ -111,7 +132,7 @@ function reportedView() {
                 },
               }],
             },
-            disclosures: { perSubject: [{ subjectSha256: matrixSha256, independence: 0, evidence: "report-disclosure-" + "y".repeat(256), attrition: { perArm: { baseline: armCounts(1) }, asymmetryFlags: [] } }] },
+            disclosures: { perSubject: [subjectDisclosure(matrixSha256, 1)] },
             limitations: ["Local self-run venue."],
           },
           claimPackage: {
@@ -293,7 +314,8 @@ describe("semantic results and report surface", () => {
 
     expect(markup).toContain(reportSha256);
     expect(markup).toContain(envelopeSha256);
-    expect(markup).toContain("jinn.benchmarking.method/wilson");
+    expect(markup).toContain("method/wilson");
+    expect(markup).not.toContain("jinn.benchmarking.method/wilson");
     expect(markup).toContain("Preregistered");
     expect(markup).toContain("Claim package");
     expect(markup).toContain("Claim scope arms and pinning");
@@ -417,12 +439,7 @@ describe("declared and all-slots denominators", () => {
       },
     });
     record.disclosures.perSubject[0]!.attrition.perArm.baseline = armCounts(2);
-    record.disclosures.perSubject.push({
-      subjectSha256: secondSubject,
-      independence: 0,
-      evidence: "report-disclosure-" + "z".repeat(256),
-      attrition: { perArm: { baseline: armCounts(9) }, asymmetryFlags: [] },
-    });
+    record.disclosures.perSubject.push(subjectDisclosure(secondSubject, 9));
     const markup = await render(view);
     const first = markup.indexOf(`Report subject ${matrixSha256}`);
     const second = markup.indexOf(`Report subject ${secondSubject}`);
@@ -461,5 +478,52 @@ describe("declared and all-slots denominators", () => {
     });
     const markup = await render(view);
     expect(tableFrom(markup, "Headline results by arm")).toContain("<td>2</td><td>Not stated</td><td>Not stated</td>");
+  });
+});
+
+/** Operator rulings of 2026-10-06, decision 6 (issue #4975). `wilson@1` seals `0.0000` for the
+ * rate and both interval bounds of an arm with `n` 0, and shown as sealed that reads as an arm
+ * that failed every task when it was never scored. */
+describe("an arm with no judged cell", () => {
+  beforeEach(() => loadResultsViewMock.mockReset());
+
+  function tableFrom(markup: string, caption: string): string {
+    const start = markup.indexOf(caption);
+    expect(start).toBeGreaterThan(0);
+    return markup.slice(start, markup.indexOf("</table>", start));
+  }
+
+  test("states no rate and no interval in either headline table, and a scored arm keeps its sealed values", async () => {
+    const view = reportedView();
+    const unscored = { n: 0, passRate: "0.0000", wilsonInterval: { low: "0.0000", high: "0.0000" } };
+    Object.assign(view.results.result.report.claimPackage.headline, { candidate: unscored });
+    Object.assign(view.results.result.report.record.results.perSubject[0]!.results.arms, { candidate: unscored });
+    loadResultsViewMock.mockReturnValue(view);
+    const markup = renderToStaticMarkup(await ResultsPage({ params: Promise.resolve({ draftId: "draft-1" }) }));
+
+    const claim = tableFrom(markup, "Headline results by arm");
+    const report = tableFrom(markup, "Stored Report headline by arm");
+    for (const table of [claim, report]) {
+      expect(table).toContain("<td>No rate is stated</td><td>Not stated</td></tr>");
+      expect(table).not.toContain("0.0000");
+    }
+    // The declared and planned counts beside it are unchanged: the Matrix planned one slot for the
+    // arm and none of it is in the denominator.
+    expect(claim).toContain("candidate</th><td>0</td><td>1</td><td>1</td><td>No rate is stated</td>");
+    // The other arm was scored, so its sealed rate and interval print as they are.
+    expect(claim).toContain("<td>1.0000</td><td>0.2065 to 1.0000</td></tr>");
+    expect(report).toContain("<td>0.2500</td><td>0.0100 to 0.7000</td></tr>");
+  });
+
+  test("an arm that was scored and failed every task keeps its sealed zero rate", async () => {
+    const view = reportedView();
+    Object.assign(view.results.result.report.claimPackage.headline, {
+      baseline: { n: 3, passRate: "0.0000", wilsonInterval: { low: "0.0000", high: "0.5615" } },
+    });
+    loadResultsViewMock.mockReturnValue(view);
+    const markup = renderToStaticMarkup(await ResultsPage({ params: Promise.resolve({ draftId: "draft-1" }) }));
+    const claim = tableFrom(markup, "Headline results by arm");
+    expect(claim).toContain("<td>0.0000</td><td>0.0000 to 0.5615</td></tr>");
+    expect(claim).not.toContain("No rate is stated");
   });
 });

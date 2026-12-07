@@ -17,6 +17,7 @@ import { TERMINAL_BENCH_2_SELECTION_SCHEMA } from "../runtime/terminal-bench-2/m
 import { TERMINAL_BENCH_2_1_SELECTION_SCHEMA, TerminalBench21RegistryMetadataSchema } from "../runtime/terminal-bench-2-1/manifest.js";
 import { TERMINAL_BENCH_3_0_SELECTION_SCHEMA, TerminalBench30RegistryMetadataSchema } from "../runtime/terminal-bench-3-0/manifest.js";
 import type { SuiteCoverage, SuiteProtocolId } from "../runtime/suite-protocol/comparability.js";
+import { officialTerminalBench21TaskNames } from "../intake/terminal-bench-2-1.js";
 import { coverageFromSelectedNames, namedSliceTaskNames } from "../runtime/suite-protocol/manifest.js";
 
 export {
@@ -50,6 +51,12 @@ export interface MethodCatalogRow {
   readonly framework: MethodFramework;
   readonly derivedExport: MethodDerivedExport;
   readonly hostKeys: readonly string[];
+  /**
+   * Whether binding this id refuses without `--host`. False only where the bind reads nothing from
+   * the host document, so a claimant is not asked to write a file whose content changes nothing
+   * (issue #4949). The flag is still accepted there.
+   */
+  readonly hostRequired: boolean;
 }
 
 export const METHOD_CATALOG = {
@@ -58,30 +65,35 @@ export const METHOD_CATALOG = {
     framework: "harbor",
     derivedExport: "harbor-hub",
     hostKeys: ["executable", "registryMetadataPath", "datasetRevision", "taskMaterialPath", "arms", "environment", "outputs"],
+    hostRequired: false,
   },
   "terminal-bench-3.0": {
     protocol: "terminal-bench-3.0",
     framework: "harbor",
     derivedExport: "harbor-hub",
     hostKeys: ["executable", "registryMetadataPath", "datasetRevision", "taskMaterialPath", "arms", "environment", "outputs"],
+    hostRequired: true,
   },
   "swe-bench-verified": {
     protocol: "swe-bench-verified",
     framework: "swebench-harness",
     derivedExport: "swebench-predictions",
     hostKeys: ["executable", "registryMetadataPath", "arms"],
+    hostRequired: true,
   },
   "apex-agents": {
     protocol: "apex-agents",
     framework: "archipelago",
     derivedExport: "apex-inspection",
     hostKeys: ["executable", "registryMetadataPath", "arms"],
+    hostRequired: true,
   },
   "apex-swe-dev": {
     protocol: "apex-swe-dev",
     framework: "apex-swe-dev",
     derivedExport: "apex-swe-package",
     hostKeys: ["apxExecutable", "pythonExecutable", "registryMetadataPath", "integrationTasksDir", "observabilityProjectDir", "arms"],
+    hostRequired: true,
   },
 } as const satisfies Record<string, MethodCatalogRow>;
 
@@ -107,6 +119,8 @@ export interface ResolveMethodOperandInput {
   readonly ids?: string;
   readonly n?: string;
   readonly hostPath?: string;
+  /** `--replicates`: planned trials of each task. Only `terminal-bench-2.1` reads it. */
+  readonly replicates?: string;
 }
 
 export type ResolvedMethod =
@@ -117,6 +131,8 @@ export type ResolvedMethod =
       readonly coverage: SuiteCoverage;
       readonly selectedIds?: readonly string[];
       readonly host: Record<string, unknown>;
+      /** Present only when `--replicates` was given. Absent, the bind leaves the draft's count. */
+      readonly replicates?: number;
     }
   | {
       readonly kind: "file";
@@ -202,6 +218,27 @@ function parseN(n: string): number {
   return Number.parseInt(n, 10);
 }
 
+function parseReplicates(replicates: string): number {
+  if (!/^[1-9][0-9]*$/u.test(replicates)) {
+    refuse("invalid-invocation", "--replicates", "--replicates must be a positive integer");
+  }
+  return Number.parseInt(replicates, 10);
+}
+
+/**
+ * `--replicates` is refused wherever the bind would not act on it, so a claimant is never left
+ * believing a count was planned that the draft does not carry. Only the `terminal-bench-2.1`
+ * catalog id sets a draft's replicate count: a method file is a complete document, and every other
+ * catalog id binds an identity and no count.
+ */
+function refuseIgnoredReplicates(): never {
+  refuse(
+    "invalid-invocation",
+    "--replicates",
+    "--replicates is only valid with the terminal-bench-2.1 catalog id; no other method sets a draft's replicate count",
+  );
+}
+
 function unknownMethodRef(ref: string): never {
   refuse("invalid-invocation", "method.ref", `"${ref}" is not a suite and not a file; known catalog ids: ${knownCatalogIds()}`);
 }
@@ -231,16 +268,32 @@ function selectedFromRegistry(
   cwd: string,
   n: number,
 ): { readonly coverage: SuiteCoverage; readonly selectedIds: readonly string[] } {
+  const inventory = catalogId === "terminal-bench-2.1"
+    ? officialTerminalBench21TaskNames()
+    : registryInventory(catalogId, host, cwd);
+  if (n > inventory.length) {
+    refuse(
+      "invalid-invocation",
+      "--n",
+      catalogId === "terminal-bench-2.1"
+        ? `--n ${n} is larger than the official Terminal-Bench 2.1 slate (${inventory.length})`
+        : `--n ${n} is larger than the registry inventory (${inventory.length})`,
+    );
+  }
+  const selectedIds = namedSliceTaskNames(inventory, "full").slice(0, n);
+  return { coverage: coverageFromSelectedNames(inventory, selectedIds), selectedIds };
+}
+
+function registryInventory(
+  catalogId: MethodCatalogId,
+  host: Record<string, unknown>,
+  cwd: string,
+): readonly string[] {
   const registryMetadataPath = host.registryMetadataPath;
   if (typeof registryMetadataPath !== "string" || registryMetadataPath.length === 0) {
     refuse("invalid-invocation", "--host", "host.registryMetadataPath must be a string path");
   }
-  const inventory = registryIds(catalogId, readJsonObject(resolvePath(cwd, registryMetadataPath), "--host"));
-  if (n > inventory.length) {
-    refuse("invalid-invocation", "--n", `--n ${n} is larger than the registry inventory (${inventory.length})`);
-  }
-  const selectedIds = namedSliceTaskNames(inventory, "full").slice(0, n);
-  return { coverage: coverageFromSelectedNames(inventory, selectedIds), selectedIds };
+  return registryIds(catalogId, readJsonObject(resolvePath(cwd, registryMetadataPath), "--host"));
 }
 
 export function resolveMethodOperand(input: ResolveMethodOperandInput): ResolvedMethod {
@@ -255,6 +308,7 @@ export function resolveMethodOperand(input: ResolveMethodOperandInput): Resolved
     if (input.ids !== undefined) refuse("invalid-invocation", "--ids", "--ids is only valid with a catalog id");
     if (input.n !== undefined) refuse("invalid-invocation", "--n", "--n is only valid with a catalog id");
     if (input.hostPath !== undefined) refuse("invalid-invocation", "--host", "--host is only valid with a catalog id");
+    if (input.replicates !== undefined) refuseIgnoredReplicates();
     const path = resolvePath(input.cwd, input.ref);
     const raw = readJsonObject(path, "method.ref");
     const { documentKind, official } = documentKindFrom(raw);
@@ -263,8 +317,12 @@ export function resolveMethodOperand(input: ResolveMethodOperandInput): Resolved
   }
   const catalogId = input.ref;
   if (!isMethodCatalogId(catalogId)) unknownMethodRef(input.ref);
-  if (input.hostPath === undefined || input.hostPath === "") {
-    refuse("invalid-invocation", "--host", "--host is required for a catalog id");
+  if (input.replicates !== undefined && catalogId !== "terminal-bench-2.1") refuseIgnoredReplicates();
+  const replicates = input.replicates === undefined ? {} : { replicates: parseReplicates(input.replicates) };
+  const row = METHOD_CATALOG[catalogId];
+  const hostPath = input.hostPath === undefined || input.hostPath === "" ? undefined : input.hostPath;
+  if (hostPath === undefined && row.hostRequired) {
+    refuse("invalid-invocation", "--host", "--host is required for this catalog id");
   }
   if (input.n !== undefined && (input.slice !== undefined || input.ids !== undefined)) {
     refuse("invalid-invocation", "--n", "pass --slice, --ids, or --n, not more than one");
@@ -276,8 +334,9 @@ export function resolveMethodOperand(input: ResolveMethodOperandInput): Resolved
     refuse("invalid-invocation", "--slice", "--slice, --ids, or --n is required for a catalog id");
   }
   const n = input.n === undefined ? undefined : parseN(input.n);
-  const row = METHOD_CATALOG[catalogId];
-  const host = readJsonObject(resolvePath(input.cwd, input.hostPath), "--host");
+  // A named host file is always read, even where it is optional: a path that cannot be read is a
+  // mistake to report, not a value to drop.
+  const host = hostPath === undefined ? {} : readJsonObject(resolvePath(input.cwd, hostPath), "--host");
   if (input.ids !== undefined) {
     return {
       kind: "catalog",
@@ -286,6 +345,7 @@ export function resolveMethodOperand(input: ResolveMethodOperandInput): Resolved
       coverage: "custom",
       selectedIds: parseIds(input.ids),
       host,
+      ...replicates,
     };
   }
   if (input.slice !== undefined) {
@@ -295,6 +355,7 @@ export function resolveMethodOperand(input: ResolveMethodOperandInput): Resolved
       protocol: row.protocol,
       coverage: coverageFromSlice(parseHumanSlice(input.slice)),
       host,
+      ...replicates,
     };
   }
   if (n === undefined) {
@@ -309,6 +370,7 @@ export function resolveMethodOperand(input: ResolveMethodOperandInput): Resolved
       coverage: "custom",
       selectedIds: sliced.selectedIds,
       host,
+      ...replicates,
     };
   }
   return {
@@ -317,5 +379,6 @@ export function resolveMethodOperand(input: ResolveMethodOperandInput): Resolved
     protocol: row.protocol,
     coverage: sliced.coverage,
     host,
+    ...replicates,
   };
 }

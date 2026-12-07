@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
-import { BUNDLE_FORMAT, BUNDLE_V10_FORMAT } from "@colophon-claims/verify";
+import { BUNDLE_FORMAT, BUNDLE_V10_FORMAT } from "@colophon-claims/check";
 import type { PublicAssetInput } from "./assets.js";
 import { buildPublicAssets } from "./assets.js";
 
@@ -540,11 +540,10 @@ describe("binary qualification public assets", () => {
     // Design §6 H (issue #4191). `binaryFactsHtml` opens with the tail of the sentence
     // `neutralClaimHtml` renders in the header, which is exactly the repetition ruling 1 retires.
     //
-    // UNREACHABLE through a real bundle today: `/10` mirrors `/6`, which is non-qualifying, so no
-    // `/10` bundle renders a binary page. The edit is made because the ruling binds it, and
-    // because the capability entry is what the next qualification-projecting allocation will
-    // register -- at which point the drop becomes live with no further code change. Driven by a
-    // direct call for that reason, and driven HERE because this is where the binary fixture lives.
+    // Written while `/10` was `/6`'s closure and no `/10` bundle could render a binary page.
+    // Reachable since `/10` became the capability generation (issue #3403): a `/10` bundle
+    // declaring `binary-qualification` renders this page. Driven by a direct call, and driven
+    // HERE, because this is where the binary fixture lives.
     const opening = "Qualification facts are presented per instrument without comparative conclusions.";
     const binary = binaryAssetFixture();
     const published = text(buildPublicAssets(binary)["index.html"]);
@@ -592,8 +591,8 @@ describe("binary qualification public assets", () => {
 
   test("fails closed when replay-verified admission/instrument facts are absent or attached to a legacy method", () => {
     const binary = binaryAssetFixture();
-    expect(() => buildPublicAssets({ ...binary, binaryQualification: undefined })).toThrow(/require exactly one/u);
-    expect(() => buildPublicAssets({ ...fixture(), binaryQualification: binary.binaryQualification })).toThrow(/require exactly one/u);
+    expect(() => buildPublicAssets({ ...binary, binaryQualification: undefined } as unknown as PublicAssetInput)).toThrow(/require exactly one/u);
+    expect(() => buildPublicAssets({ ...fixture(), binaryQualification: binary.binaryQualification } as unknown as PublicAssetInput)).toThrow(/require exactly one/u);
   });
 
   // Issue #3643: the mismatch above refuses with the package's typed error, so a caller can branch
@@ -605,7 +604,7 @@ describe("binary qualification public assets", () => {
     for (const input of [
       { ...binary, binaryQualification: undefined },
       { ...fixture(), binaryQualification: binary.binaryQualification },
-    ]) {
+    ] as unknown as PublicAssetInput[]) {
       expect(() => buildPublicAssets(input)).toThrow(expect.objectContaining({
         name: "BenchmarkProductError",
         code: "record-integrity",
@@ -838,16 +837,18 @@ describe("Task 6: paired-delta@1 bundle asset dispatch", () => {
 });
 
 /**
- * Task-selection provenance is NOT projected onto the face (issues #2980, #3416).
+ * Task-selection provenance is NOT projected from anything but the claim section (issues #2980,
+ * #3416).
  *
- * The declaration is sealed into the Run and checked under `claim-consistency`, but the render was
- * held back: the classic and anchored allocations pin `@colophon-claims/verify@0.1.0`, whose
- * `verifyPublicBundleSnapshot` byte-compares every presentation asset against its own rebuild. A
- * bundle that rendered the mode would carry an instruction to run a verifier that refuses it.
+ * The declaration is sealed into the Run and checked under `claim-consistency`. The classic and
+ * anchored allocations pin `@colophon-claims/verify@0.1.0`, whose `verifyPublicBundleSnapshot`
+ * byte-compares every presentation asset against its own rebuild, so their pages must never carry
+ * it. The face states it only through the composed claim's `taskSelection` section, which a `/10`
+ * bundle carries exactly when it declares the `task-selection` capability (the checker's
+ * `assets-task-selection.test.ts`, and end to end in `v10-materialize.test.ts`).
  *
- * So the property under test is the builder's INSENSITIVITY to the declaration. That is not a
- * weaker statement than the render tests it replaces -- it is the exact reader-compatibility
- * invariant the hold exists to preserve, and it is what must keep holding until #3416 lands.
+ * So the property under test here is the builder's INSENSITIVITY to the declaration arriving any
+ * other way: this fixture's claim carries no section, and a stray mode beside it is not one.
  */
 describe("task-selection provenance is not projected onto the face", () => {
   /** The three sentences the held render would have emitted. */
@@ -872,7 +873,7 @@ describe("task-selection provenance is not projected onto the face", () => {
     // the non-declaring build, which is precisely what the pinned 0.1.0 verifier rebuilds.
     const plain = buildPublicAssets(fixture());
     for (const mode of ["claimant-chosen", "fixed-public-set", "drawn-post-lock"] as const) {
-      const declaring = buildPublicAssets({ ...fixture(), taskSelection: mode } as PublicAssetInput);
+      const declaring = buildPublicAssets({ ...fixture(), taskSelection: mode } as unknown as PublicAssetInput);
       expect(Object.keys(declaring).sort()).toEqual(Object.keys(plain).sort());
       for (const path of Object.keys(plain)) {
         expect(declaring[path], `${path} must not depend on a declared ${mode}`).toEqual(plain[path]);

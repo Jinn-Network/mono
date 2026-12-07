@@ -21,14 +21,18 @@ export {
   type ExclusionReason,
 } from "./announcements.js";
 export {
-  UNVERIFIED_CHAIN_ACKNOWLEDGEMENT,
+  SYNC_ABORTED_REASON,
+  SYNC_TRUNCATED_REASON,
+  UNVERIFIED_CHAIN_ACKNOWLEDGMENT,
   createDriverChainVerification,
   createRejectingChainVerification,
   createUnverifiedChainVerification,
   type ChainVerification,
   type ChainVerificationInput,
   type ChainVerificationOutcome,
-  type UnverifiedChainAcknowledgement,
+  type HeadRevalidationInput,
+  type UnverifiedChainAcknowledgment,
+  type WalkTruncation,
 } from "./chain-verification.js";
 export {
   createCorpusCapability,

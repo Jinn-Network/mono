@@ -51,6 +51,9 @@ const OPERATOR_CI_SELECTED_PATHS = [
   'packages/**/package.json',
   '.github/workflows/ci.yml',
   '.github/workflows/npm-publish.yml',
+  // `npm-publish-workflow.test.mjs`, which this lane runs, pins the npm that both npm
+  // publish workflows install (#5094).
+  '.github/workflows/sdk-npm-publish.yml',
   // The image lanes and the operator-facing deploy documents, guarded by
   // `test/scripts/ghcr-image-references.test.ts` (#2811).
   '.github/workflows/docker.yml',
@@ -58,7 +61,12 @@ const OPERATOR_CI_SELECTED_PATHS = [
   'DEPLOY.md',
   'deploy/**',
   '.github/scripts/npm-publish-workflow.test.mjs',
+  // docker.yml's three #2811 controls are pinned by this file alone, so an
+  // edit confined to it must still run the lane that executes it.
+  '.github/scripts/docker-workflow.test.mjs',
   '.github/scripts/operator-*.test.mjs',
+  // Shared portal-closure walk imported by the operator image guards (#4645).
+  'test-support/dockerfile-portals/**',
 ];
 
 function selectionEntries(path: string): string[] {
@@ -278,6 +286,24 @@ describe('packed client workflow coverage', () => {
     expect(smoke).not.toContain("'jinn-layer',");
   });
 
+  // Issue #4427: the packed `jinn doctor --json` run probed the default public
+  // testnet RPC chain under a 60s spawnSync timeout, so a transient stall
+  // failed a post-merge-only lane with no PR-lane warning. The run stays (it
+  // is the one check proving a config-bearing subcommand executes end to end
+  // from the packed install) but its RPC is pinned to loopback port 9, which
+  // Node's fetch rejects client-side as a blocked port before any socket is
+  // opened. The envelope's `rpc_network` check is asserted to have failed
+  // against that loopback host, so a run whose probe reached any other host
+  // (a regressed env precedence) fails the smoke instead of passing (#4548).
+  it('runs the packed doctor offline and asserts its rpc_network probe hit the pinned loopback', () => {
+    const smoke = workflow('operator/scripts/smoke-test-pack.mjs');
+
+    expect(smoke).toContain("env: { ...smokeEnv, JINN_RPC_URL: 'http://127.0.0.1:9' },");
+    expect(smoke).toContain("checks.find((check) => check?.name === 'rpc_network')");
+    expect(smoke).toContain('rpcNetwork?.ok !== false');
+    expect(smoke).toContain("rpcNetwork.detail.includes('via 127.0.0.1:9:')");
+  });
+
   it('proves the public no-install invocation without letting its guard pass on detection', () => {
     const smoke = workflow('operator/scripts/smoke-test-pack.mjs');
 
@@ -395,20 +421,26 @@ describe('packed client workflow coverage', () => {
     expect(sdkPublish).toContain("'.github/workflows/npm-publish.yml'");
   });
 
+  // npm processes a publish asynchronously, so the version can take minutes to
+  // reach `npm view`. The budget is pinned as an invariant (tries x sleep), not
+  // as exact loop strings, so retuning the loop cannot quietly shrink the wait.
   it.each([
-    [
-      '.github/workflows/sdk-npm-publish.yml',
-      'Validate canary gitHead',
-    ],
-    [
-      '.github/workflows/npm-publish.yml',
-      'Validate client canary gitHead',
-    ],
-  ])('%s allows a full minute for npm registry propagation', (path, stepName) => {
+    ['.github/workflows/sdk-npm-publish.yml', 'Validate canary gitHead'],
+    ['.github/workflows/npm-publish.yml', 'Validate client canary gitHead'],
+    ['.github/workflows/npm-publish.yml', 'Validate stable client gitHead'],
+  ])('%s step "%s" waits at least ten minutes for npm to process a publish', (path, stepName) => {
     const run = workflowStep(path, stepName);
+    const tries = Number(run.match(/seq 1 (\d+)/)?.[1]);
+    const sleepSeconds = Number(run.match(/sleep (\d+)/)?.[1]);
 
-    expect(run).toContain('for _ in $(seq 1 30); do');
-    expect(run).toContain('sleep 2');
+    expect(tries).toBeGreaterThan(0);
+    expect(sleepSeconds).toBeGreaterThan(0);
+    expect(tries * sleepSeconds).toBeGreaterThanOrEqual(600);
+    // A longer wait must still fail loudly when the version never resolves.
+    expect(run).toContain(
+      'echo "::error::${PACKAGE_SPEC} gitHead did not resolve to ${JINN_BUILD_COMMIT}"',
+    );
+    expect(run).toMatch(/^exit 1$/m);
   });
 
   it('waits for the client canary archive before registry consumer acceptance', () => {

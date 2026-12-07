@@ -7,12 +7,15 @@ ends where operator work begins: provisioning the host and domain.
 
 ## What is being served
 
-Under `<workspace>/publication/public/` the product maintains the standard
-Record Discovery serving layout:
+Under `<workspace>/publication/public/` the product maintains the Record
+Discovery serving layout plus two further kinds of object: the derived
+`/lock-index.json` listing and the publication artifacts. This table lists all
+of them:
 
 | Path | What it is | Mutability |
 |------|------------|------------|
 | `/.well-known/jinn-record-discovery` | names this workspace's source, its head path, and its newest archive page | rewritten after every announcement |
+| `/lock-index.json` | generated listing of this workspace's announced locks, each with archive paths and carried anchors | rewritten when regenerated; everything it points at is immutable |
 | `/sources/<name>/head` | the signed source head — current sequence, entry digest, `refreshBy` | rewritten after every announcement |
 | `/sources/<name>/entries/<page>` | a signed archive page, one entry per page, linked to its predecessor via `prevArchive` | immutable once written |
 | `/records/<sha256>` | the exact announced record bytes | immutable |
@@ -22,11 +25,18 @@ Everything a consumer trusts is signed or digest-addressed, so serving is a
 read-only static problem. There is no write route, no session, and no
 credential: the archive subtree is public by construction.
 
-The well-known document is the one derived object. It exists so a first-time
+The well-known document is one derived object. It exists so a first-time
 consumer can find the newest archive page without being told its name —
 `coldSync` starts there and walks `prevArchive` back to genesis. It is rewritten
 from the writer's committed position after every append, and rebuilt at serve
 time for any workspace whose announcements predate this serving path.
+
+`/lock-index.json` is the other derived object: a presentation listing of
+announced locks. It is rewritten on regeneration; every path it names is
+digest-addressed or signed and never changes. It is not part of a bundle, a
+claim package, a registration closure, or the Record Discovery path grammar.
+A static host should serve it as `application/json` and must re-sync it with
+the head after each regeneration.
 
 ## Before you announce: the public URL must already serve
 
@@ -108,8 +118,9 @@ Three things the static host must get right:
    from what you publish (as above) and configure the media types yourself:
    `application/vnd.jinn.record-discovery.head.v1+json` for the head,
    `application/vnd.jinn.record-discovery.well-known.v1+json` for the
-   well-known document, `application/json` for archive pages, and each record's
-   own announced media type for its digest path. Cold sync and returning sync
+   well-known document, `application/json` for archive pages and for
+   `/lock-index.json`, and each record's own announced media type for its digest
+   path. Cold sync and returning sync
    do not check the declared type, but consumers that stream the live tail do —
    and a mirror that serves everything as `text/plain` is a mirror nobody can
    build a typed reader against.
@@ -118,10 +129,13 @@ Three things the static host must get right:
    stale head against fresh pages is a chain a consumer reads as behind, not
    broken — but a stale well-known document points at an archive page that is no
    longer the newest, and a cold-syncing consumer silently misses everything
-   after it.
+   after it. `/lock-index.json` is rewritten the same way and must be copied
+   with those two files.
 3. **Do not serve anything else from the mount.** Publish the archive subtree at
-   its own path or origin. The product's handler enforces a closed path grammar;
-   a static host enforces whatever directory you point it at.
+   its own path or origin. The product's handler serves a closed allow-list of
+   three path shapes: the Record Discovery archive paths in the table above,
+   `/publication-artifacts/sha256/<digest>`, and `/lock-index.json`. Other paths
+   are not served. A static host enforces whatever directory you point it at.
 
 Neither option is required to be the only one: serving locally while mirroring
 statically is fine, because both read the same bytes.
@@ -180,37 +194,40 @@ and the reader who kept the record is the one who can see it. That protection
 rests entirely on the reader's own note; it carries no third-party evidence, and
 the publisher cannot know which readers hold which notes.
 
-Head anchoring would raise that ceiling by one step, and only one.
+Head anchoring raises that ceiling by one step, and only one.
 [The 2026-09-01 head-anchoring design](../superpowers/specs/2026-09-01-publication-head-anchoring-design.md)
-specifies obtaining third-party time evidence over an announcement entry's
-digest and announcing that evidence on the chain, so a reader who recorded an
-anchored entry could refuse a later chain that does not contain it — truncation
-below an anchored point becomes detectable to a reader who recorded it, and
-nothing more. It would still not prove publication-by-time, would still not make
-the stream provably complete, and would still do nothing for a reader who never
-looked. **It is designed, not implemented** (tracked as #4127), so nothing this
-runbook serves is anchored today. Until it ships, the ceiling to state is the
-one above. §3 and §6 of that design are the authority for both.
+obtains third-party time evidence over an announcement entry's digest and
+announces that evidence on the chain, so a reader who recorded an anchored
+entry can refuse a later chain that does not contain it — truncation below an
+anchored point becomes detectable to a reader who recorded it, and nothing
+more. It still does not prove publication-by-time, still does not make the
+stream provably complete, and still does nothing for a reader who never
+looked. The producer path is the never-blocks `acquireEntryAnchorAfterAppend`
+hook (#4127); the consumer refusal is the named `anchored-entry-hold`
+procedure (#4129). §3 and §6 of that design are the authority for the
+ceiling.
 
 ## Coverage: which sequences are anchored
 
-> **Designed, not implemented** (tracked as #4127). Nothing this runbook serves
-> carries an anchor announcement today, so the walk below currently reports every
-> substantive sequence as unanchored, with the newest reported as pending. It is
-> recorded here because the mechanism is ruled and its shape is fixed
-> ([`docs/superpowers/specs/2026-09-01-publication-head-anchoring-design.md`](../superpowers/specs/2026-09-01-publication-head-anchoring-design.md)),
-> and because the walk itself does not change when the mechanism lands. Landing
-> #4127 must clear this marker.
-
-Once head anchoring is live, each substantive entry's digest is anchored through a
-third-party provider, and the resulting `AnchorEvidence` record is announced by a
-later entry on this same chain. That makes coverage a property of the archive
-rather than an operator claim about it: anybody holding the archive — the operator,
-or a stranger who cold-synced it — enumerates exactly which sequences are anchored
-and which are not, from the archive alone. That last phrase is the whole value of
-the walk, and it is only earned if each step reads the records themselves rather
-than the publisher's description of them, which is why step 3 is written the way it
+Coverage is a property of the archive rather than an operator claim about it.
+`enumerateEntryAnchorCoverage` in `@jinn-network/record-discovery-protocol`
+covers steps 2 and 4 to 6 of the walk below (classification, read-off, the
+pending tail, and naming what is left) over anchor subjects the caller has
+already fetched and verified per step 3; it does not fetch those records
+itself. Anybody holding the archive, the operator, or a stranger who
+cold-synced it, enumerates exactly which sequences are anchored, which are
+not, and which the archive cannot currently say either way about, from the
+archive alone. That last phrase is the whole value of the walk, and it is
+only earned if each step reads the records themselves rather than the
+publisher's description of them, which is why step 3 is written the way it
 is.
+
+Once the workspace configures an anchor provider, each substantive append
+acquires an `AnchorEvidence` record over that entry's digest and announces it
+on a later dedicated entry. An all-anchor entry is not itself anchored
+(the stopping rule). Acquisition failure never blocks the append: the gap is
+visible. Until a provider is configured, the walk reports every substantive
+sequence as unanchored, with the newest reported as pending.
 
 ### The walk
 
@@ -251,8 +268,14 @@ already yields every entry oldest-first. Then:
    `facts` of the shape `{subject: {kind, digest}, provider, upgrades?}`, and that card
    is an aid to reading the result rather than an index into it: `facts` is advisory
    metadata about an announced record while the record's own bytes stay authoritative
-   (design §5.2), it is schema-optional on the announcement, and nothing in the walk
-   this section builds on ever compares it to the record it describes. An announcement
+   (design §5.2), it is schema-optional on the announcement, and the archive walk this
+   section builds on — `source-chain-verification` over the entries, as "Verify it from
+   another machine" runs it — never compares it to the record it describes. Facts are
+   compared to record bytes on a different path: `facts-consistency.ts`
+   (`packages/discovery/protocol/src/verify/`) recomputes and compares them under
+   `verifyItem`, and design §7 item 2 provisions the anchor-announcement facts profile
+   that would bring anchor cards under it. This walk does not take that path, so
+   "advisory" here means unchecked *by this walk*, not never checked. An announcement
    with no facts card is a record to fetch, not an absent anchor. For each anchor
    announcement, fetch the `AnchorEvidence` record from `<base>/records/<sha256>` — the
    announcement's `record.digest` with the `sha256:` prefix stripped — confirm the
@@ -261,33 +284,63 @@ already yields every entry oldest-first. Then:
    them. An announcement whose record cannot be fetched, fails that check, or does not
    parse contributes no subject, so nothing it might have anchored is counted as
    anchored. That record is also the evidence that would have said which side of step
-   2's partition its announcing entry belongs on, so the entry cannot be resolved on it.
-   Default that entry into the denominator as substantive, because a sequence dropped
-   from the denominator is one a reader cannot see at all, and carry its sequence as
-   *unreadable* rather than as an ordinary gap, so a reader is not left to read a
-   hosting fault as a missing anchor. A missing record or a digest mismatch is a serving
-   fault, which "Verify it from another machine" step 4 diagnoses; bytes that hash
-   correctly and still do not parse as an `AnchorEvidence` record are a producer fault,
-   which it does not. Keep only subjects whose `subject.kind` is
+   2's partition its announcing entry belongs on. When nothing else in the entry settles
+   that side (no ordinary announcement, and no readable anchor announcement over an
+   announcement-entry subject), the entry cannot be resolved. Default that entry into
+   the denominator as substantive, because a sequence dropped from the denominator is
+   one a reader cannot see at all, and carry its sequence as *unreadable* rather than
+   as an ordinary gap, so a reader is not left to read a hosting fault as a missing
+   anchor. An entry step 2 already settled on another announcement keeps that
+   classification and takes no unreadable marking: an ordinary announcement made it
+   substantive with no record needed, and a readable anchor announcement over an
+   announcement-entry subject settles it on the anchor-announcing side, which the
+   unreadable one cannot change. Neither shape arises here — this producer's writer
+   writes exactly one announcement per entry — so for the one shape it emits the
+   condition always holds. What the unreadable record withheld is its *subject*, the
+   earlier sequence that anchor covered, and the archive cannot recover it: in §5.2's
+   ordinary case that is the announcing entry's predecessor, but a late anchor or an
+   upgrade (§4.4) can name any earlier sequence, and only the record says which. That
+   sequence is therefore reported exactly as it would be without this announcement —
+   as a gap, byte-identical to any other, unless another readable anchor covers it —
+   and the unreadable marking on the announcing entry is the one place the archive can
+   record that an earlier gap may be a hosting fault rather than a missing anchor. A
+   missing record or a digest mismatch is a serving fault, which "Verify it from
+   another machine" step 4 diagnoses; bytes that hash correctly and still do not parse
+   as an `AnchorEvidence` record are a producer fault, which it does not. Keep only
+   subjects whose `subject.kind` is
    `https://spec.jinn.network/records/announcement-entry/v1`: §4.2 minted that URI to
    make `subject.kind` normative, and a record covering anything else anchors no
    sequence on this chain — an entry announcing only such non-entry anchors is
-   substantive after all and rejoins the denominator. That rejoin refines §4.3, which
-   states its stopping rule over announcement kind alone and so would read such an entry
-   out of the denominator; neither of §4.3's own two reasons reaches it, because
-   anchoring it terminates one step later exactly as the ordinary case does, and an
-   anchor over a record of some other kind is content a reader loses to truncation — the
-   test §4.3 names. The rejoin is per-entry while this sweep is per-announcement, so
-   carry each fetched subject's announcing entry along with it. Sweeping announcements
-   rather than anchor-announcing entries is deliberate: an anchor riding on a mixed
-   entry is still collected. No design section rules mixed entries out — §4.3 rules
-   which entries are anchored and §5.2 where an anchor is announced, and §7's sketch has
-   a pending anchor ride on the next substantive append — so what keeps them off this
-   chain is only this producer's one-announcement-per-entry writer. Step 3 therefore
-   revises step 2's provisional partition, and steps 4 through 6 read the revised one.
-   Deduplicate by `subject.digest`, because several announcements can cover one subject
-   two ways: an OpenTimestamps upgrade is announced as a second *announcement* naming
-   the pending record through `upgrades` in its facts, and the anchor ledger is keyed
+   substantive after all and rejoins the denominator. That rejoin departs from §4.3,
+   which states its stopping rule over announcement kind alone and so would read such an
+   entry out of the denominator; neither ground of that stopping rule reaches it — not
+   "would not terminate", because anchoring it terminates one step later exactly as the
+   ordinary case does, and not "drops nothing a reader loses", because an anchor over a
+   record of some other kind is content a reader loses to truncation, the test §4.3
+   names. (§4.3's "two consequences" are a different pair: the stopping rule is the
+   first of them, and these are the two grounds inside it.) The departure has a
+   consequence the design does not describe: a producer conformant to §4.3 classifies
+   by announcement kind and so never anchors such an entry, while this walk holds it in
+   the denominator, so the report shows that sequence as a gap permanently — not an
+   outage and not a declined anchor, but the two documents applying different tests.
+   The direction is conservative, under-claiming coverage rather than over-claiming
+   it, and the shape does not arise on this chain: once #4127 lands, this producer's
+   anchor announcements all carry announcement-entry subjects. Which test governs is a
+   §4.3 question and is not settled here. The rejoin is per-entry while this sweep is
+   per-announcement, so carry each fetched subject's announcing entry along with it.
+   Sweeping announcements rather than anchor-announcing entries is deliberate: an anchor
+   riding on a mixed entry is still collected. No design section rules mixed entries
+   out — §4.3 rules which entries are anchored and §5.2 where an anchor is announced,
+   and §7's sketch has an anchor obtained but not yet announced ride on the next
+   substantive append — so what keeps them off this chain is only this producer's
+   one-announcement-per-entry writer. Step 3 therefore revises step 2's provisional
+   partition, and steps 4 through 6 read the revised one.
+   Deduplicate by the subject digest in the normalized form step 4 requires — not by
+   `subject.digest` as read, which is a digest set rather than a string, so comparing
+   the values as read compares objects and deduplicates nothing — because several
+   announcements can cover one subject two ways: an OpenTimestamps upgrade is announced
+   as a second *announcement* naming, through `upgrades` in its facts, the earlier
+   record whose still-incomplete proof it completes, and the anchor ledger is keyed
    `(entryDigest, provider)` (§4.4), so two different providers may each anchor the same
    entry with no upgrade relationship between them. Count subjects rather than
    announcements.
@@ -299,21 +352,26 @@ already yields every entry oldest-first. Then:
    same value in two spellings — comparing them unnormalized yields zero matches, which
    reads exactly like total coverage failure.
 5. **Separate the gap from the tail.** The unanchored substantive sequences are the
-   gap — with one caveat at the tip. An entry's anchor is announced by a *later* entry,
-   so a substantive append whose anchor-announcing append has not landed yet reads as
-   unanchored until it does. If the newest entry on the chain is substantive rather
-   than anchor-announcing, treat its sequence as pending rather than as a gap. Pending
-   is a reading, not a verdict: at the tip an anchor that has not landed yet and one
-   that never will are byte-identical, the same way a mid-chain outage and a declined
-   anchor are. Nor is *unanchored* settled anywhere on the chain — §4.4 rules no
-   window at all, and rules an anchor obtained late a weaker anchor rather than an
-   invalid one, so a sequence that is a gap today can be anchored tomorrow. Excusing
-   only the tip is accordingly conservative: it is the one sequence the ruled cadence
-   guarantees is in flight, but §4.3 (acquisition never blocks an append) and §4.4
-   together let an anchor land arbitrarily later, so a mid-chain sequence can be in
-   flight too and still reads as a gap.
-6. **Name what is left exactly.** Because the denominator is exact, report the
-   remaining unanchored sequences by sequence rather than as a count or a proportion.
+   gap — with two carve-outs. The first is already made: a sequence step 3 marked
+   *unreadable* is substantive and reads as unanchored by construction, and it stays
+   held out of the gap here, because its true side of the partition is unknown rather
+   than known to be missing. The second is at the tip. An entry's anchor is announced
+   by a *later* entry, so a substantive append whose anchor-announcing append has not
+   landed yet reads as unanchored until it does. If the newest entry on the chain is
+   substantive rather than anchor-announcing, treat its sequence as *pending* rather
+   than as a gap. Pending is a reading, not a verdict: at the tip an anchor that has not
+   landed yet and one that never will are byte-identical, the same way a mid-chain
+   outage and a declined anchor are. Nor is *unanchored* settled anywhere on the chain
+   — §4.4 rules no window at all, and rules an anchor obtained late a weaker anchor
+   rather than an invalid one, so a sequence that is a gap today can be anchored
+   tomorrow. Excusing only the tip as pending is accordingly conservative: it is the one
+   sequence the ruled cadence guarantees is in flight, but §4.3 (acquisition never
+   blocks an append) and §4.4 together let an anchor land arbitrarily later, so a
+   mid-chain sequence can be in flight too and still reads as a gap.
+6. **Name what is left exactly.** Because the denominator is exact — up to the
+   unreadable sequences, which step 3 placed in it by default rather than by evidence —
+   report the remaining unanchored sequences by sequence rather than as a count or a
+   proportion.
    List the tip's pending sequence, and any sequence step 3 marked unreadable,
    separately from the gap: a sequence held out of the gap and named nowhere reads as
    anchored.
@@ -336,6 +394,88 @@ already yields every entry oldest-first. Then:
 - **The tripwire is the reader's, not the publisher's.** Coverage read today tells
   you which sequences you *could* record. It protects you only from the moment you
   record `(origin, sequence, entry)` and check a later chain against it.
+
+## The freeze post: a pointer, not an announcement
+
+A freeze post is the venue comment that tells an audience a lock exists. It is a
+distribution act and nothing else. Once the lock carries a proof-carrying time
+anchor, **the post carries no evidentiary weight at all**: its timestamp is not
+load-bearing, its edit history is not load-bearing, and the venue deleting it
+destroys no evidence. A reader who distrusts the venue entirely loses the
+pointer, which the archive and the bundle both reproduce, and loses nothing
+else. Format is settled here so it stops being re-derived per run
+([neutral freeze-announcement design](../superpowers/specs/2026-08-29-neutral-freeze-announcement-surface.md)
+§6, ratifying the closing ruling on #2866).
+
+The post carries four things and nothing else that is load-bearing:
+
+1. **The lock digest, inline in the post body.** `result.runSha256` from
+   `lock --json`. Inline because a link alone can point at mutable content.
+2. **The provider and the dating fact each anchor's proof bytes carry.** Name
+   the provider profile URI and that fact, and nothing the bytes do not hold: an
+   RFC 3161 token carries `genTime`, which is a time; an OpenTimestamps proof
+   carries only the attested Bitcoin block height, an index whose time a reader
+   derives from block headers the proof does not supply. Quote the height, never
+   a timestamp. A calendar proof still `pending` has no dating fact to quote at
+   all: say `pending` rather than quoting the acquisition moment, which proves
+   nothing.
+3. **The archive URL of the sealed Run record and of each anchor record.** The
+   Run record is the registration pointer; the anchor records are what a stranger
+   re-verifies against it. Take each URL from the served path the index gives —
+   `/records/<sha256>` for an announced record, `/publication-artifacts/sha256/<sha256>`
+   for a publication artifact — rather than composing one.
+4. **The standing immutability clause**, one sentence:
+   `Nothing in the sealed freeze moves once judging starts.`
+
+Items 1 and 3 come off `/lock-index.json` in the served archive, which the
+product regenerates after every `publication register` and at `publication
+serve` start: the row for a lock names its `lockSha256`, its `runPath`, the
+announcing `entryPath`, and every carried anchor's `subject`, `provider`,
+`recordSha256`, and served `path`. The row carries no anchor time and no proof
+status, so item 2 is read off the anchor itself; item 4 is the standing
+sentence. A `null` path means those exact bytes are not served here, so quote
+the digest and do not invent a URL for it. `anchor --subject lock --json`
+reports the same `provider` and `recordSha256` plus the `proofStatus` item 2
+asks for — `pending`, `present`, or `verified` — so no one parses sealed proof
+bytes to learn it. The dating fact itself does live in those bytes, which
+the sealed record carries unchanged: print an RFC 3161 one with
+`openssl ts -reply -in <file> -text`, adding `-token_in` only when `<file>` is
+a bare DER `TimeStampToken`. An ordinary out-of-band TSA exchange hands back a
+full `TimeStampResp`, on which `-token_in` fails; the product's own anchor path
+stores the bare token, because it extracts one from the response before sealing.
+
+Expect every anchor `path` to be `null` for an anchor this run acquired through
+`anchor`: that verb seals its `AnchorEvidence` into the workspace store and
+records a run-state entry naming `subject`, `provider`, and `recordSha256`, with
+no served path among its fields. It never announces the record, so those bytes
+never reach the serving root and the index has no URL to give, and item 3
+resolves to the Run record's URL plus each anchor's digest quoted inline. The
+archive does serve `AnchorEvidence` records as a kind: the entry-anchor path
+announces each one together with its bytes at `/records/<sha256>`, which is
+exactly what the anchor-coverage walk above fetches. So a `/records/<sha256>`
+fetch that fails for an *announced* anchor is the hosting fault that walk
+defines, not expected behavior.
+
+What does not belong in the post:
+
+- **Results, findings, or any interpretation.** The freeze post is written
+  before judging starts; there is nothing to say yet.
+- **The anchor's raw proof bytes or an out-of-band stamp file.** Keep those with
+  the operator freeze notes. The archive path is the pointer.
+- **A rendered announcement.** There is no freeze-announcement renderer and none
+  is planned; the post is prose around four values.
+- **Any of the prohibited words above** — "witnessed", "transparency log",
+  "append-only proven", "tamper-proof". An anchored lock is dated bytes, not a
+  witnessed stream, and the post is the surface most likely to overstate it.
+
+The judge-report program runs this format with item 2 out of band:
+[its freeze step](./judge-report-official-run.md) posts the archive URL, the
+inline lock digest, and the immutability clause, and keeps the OpenTimestamps
+stamp in the operator notes rather than in the post. Its stamp is taken outside
+the product's records entirely, so no `AnchorEvidence` record exists for it at
+all, neither sealed nor announced, and there is no `provider` or `proofStatus`
+surface to read item 2 off; when a run acquires its anchor through `anchor`,
+item 2 is in the post.
 
 ## Disclosure: why this producer has no disclosure gate
 

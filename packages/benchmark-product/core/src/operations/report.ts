@@ -54,7 +54,7 @@
  * the crash-safety ordering above.
  */
 
-import { BENCHMARKING_METHOD_IDS, parseMatrix, parseRun } from "@jinn-network/benchmarking-records";
+import { BENCHMARKING_METHOD_IDS, parseBenchmark, parseMatrix, parseRun } from "@jinn-network/benchmarking-records";
 import { produceReport, type ProducedReport } from "@jinn-network/benchmarking-aggregate";
 import { readRunAnchorCarriage } from "../anchor/carriage.js";
 import { join } from "node:path";
@@ -66,6 +66,18 @@ import {
   DISCLOSURE_SPECIFICATION_EXTENSION,
   DISCLOSURE_SPECIFICATION_MEDIA_TYPE,
 } from "@jinn-network/benchmarking-records";
+import {
+  DISCLOSURE_SPECIFICATION_CAPABILITY,
+  EXTERNAL_IMPORT_CAPABILITY,
+  OWNER_CONTROLLED_PUBLICATION_CAPABILITY,
+  OWNER_CONTROLLED_PUBLICATION_LIMIT,
+  TERMINAL_BENCH_21_COMPARABILITY_CAPABILITY,
+  TERMINAL_BENCH_21_COMPARABILITY_LIMIT,
+  activeCapabilityVector,
+  carriesOfficialTerminalBench21Slate,
+  deriveClaimTaskSelection,
+  projectClaimTerminalBench21Comparability,
+} from "@colophon-claims/check";
 import { readRunDisclosureCarriage } from "../disclosure/carriage.js";
 import { buildClaimPackage, writeClaimPackage, type ClaimPackage } from "../report/claim.js";
 import { buildMethodPorts } from "../report/ports.js";
@@ -80,6 +92,7 @@ import {
 import { INSPECT_ADAPTER_ID } from "../runtime/inspect/manifest.js";
 import { createReportDsseSigner, loadOrCreateReportSigningKey } from "../report/signing.js";
 import { previewDisclosureLine, readPreviewLog } from "../run/preview-log.js";
+import { loadPublicExternalImport } from "../run/imported-run.js";
 import { primaryAnalysisPlanLength } from "../run/compile.js";
 import { requireRunState, writeRunState } from "../run/state.js";
 import { draftPath } from "../workspace/layout.js";
@@ -108,6 +121,20 @@ import { artifactsDir } from "../workspace/layout.js";
 
 export interface RunReportInput {
   readonly draftId: string;
+  /**
+   * Selects the composed generation (bundle-capability-composition design §10 step 4, issue
+   * #3405): every claim this invocation seals is the composed `claim-package/7`, and `publish`
+   * then emits `benchmark-product-public-bundle/10` with the capability vector the registry's
+   * activation predicates derive. **On by default (D1 clean cutover)**: omitted or `true`, this
+   * operation emits `/10`. `false` is the rollback onto the enumerated `/2` `/4` `/6` `/7` `/8`
+   * producer path. The verifier's legacy path for those formats remains forever.
+   *
+   * An operation input and deliberately not a CLI switch. Rollback is flipping this default
+   * back, not a second emit. The choice is made here, at `report`, because this is where the
+   * claim is sealed; `publish` reads it back from the sealed claim rather than being told a
+   * second time.
+   */
+  readonly composedFormat?: boolean;
 }
 
 /** One additional non-canonical Report this invocation sealed (packet P5, spec §8.3 option 5) —
@@ -229,6 +256,51 @@ export function runReport(
       }
       const additionalSelected = planEntries.slice(primaryPlanLength);
       type SealedAnalysisPlanEntry = (typeof planEntries)[number];
+      // D1 clean cutover (issue #3405): omitted means composed `/10`. `false` is the rollback.
+      const composedFormat = input.composedFormat !== false;
+      const importedCarriage = loadPublicExternalImport(
+        clockedContext.workspaceDir,
+        input.draftId,
+        runState,
+      );
+      if (importedCarriage !== undefined && input.composedFormat === false) {
+        refuse(
+          "conflict",
+          `runs.${input.draftId}.externalImport`,
+          `draft ${input.draftId} imported its results from an external harness, so composedFormat: false is refused — an imported run can only be reported as composed /10, whose external-import capability is how the sealed disclosure states that no venue dispatched these cells`,
+        );
+      }
+      const importedRun = importedCarriage !== undefined;
+
+      // A run brought onto the official Terminal-Bench 2.1 slate (operator rulings of 2026-10-06,
+      // decisions 2 and 7). Its report declares `terminal-bench-2-1-comparability`: one sealed
+      // sentence, and a claim section projected from the Benchmark's own official-slate extension.
+      // The projection is the checker's, and it is run HERE, before anything is sealed: it holds the
+      // extension and every item to the slate the checker pins, and the import marker to Harbor. A
+      // draft that fails it would be refused by every reader after the single-shot transition
+      // below, so it is refused now, while the operator can still read why.
+      //
+      // A slate run this product drove itself is not imported, declares nothing, and keeps the
+      // older suite sentence its bound runtime derives. The two never meet on one Report unless a
+      // bound runtime was also imported, and then this one follows that one.
+      const benchmarkRecord = parseBenchmark(getSealedBytes(clockedContext.workspaceDir, benchmarkSha256));
+      const officialTerminalBench21Slate = carriesOfficialTerminalBench21Slate(benchmarkRecord);
+      const comparability = importedCarriage !== undefined && officialTerminalBench21Slate
+        ? projectClaimTerminalBench21Comparability({
+          benchmarkRecord,
+          importSourceHarness: importedCarriage.claim.source.harness,
+        })
+        : undefined;
+      if (comparability !== undefined && comparability.section === undefined) {
+        refuse(
+          "record-integrity",
+          `runs.${input.draftId}.terminalBench21Comparability`,
+          `draft ${input.draftId} imported its results onto the official Terminal-Bench 2.1 slate, so its report`
+          + ` declares ${TERMINAL_BENCH_21_COMPARABILITY_CAPABILITY}, but ${comparability.contradiction}; every reader`
+          + " would refuse that bundle, so nothing is sealed",
+        );
+      }
+      const comparabilitySection = comparability?.section;
 
       // BP-20 (spec §7.2): a pure read of this draft's own preview log — every logged preview
       // necessarily precedes this run's lock (module header). `previewed` is `undefined`'s own
@@ -238,7 +310,6 @@ export function runReport(
       const previewLimitation = previewLog !== undefined && previewLog.count > 0
         ? previewDisclosureLine(previewLog)
         : undefined;
-      const venueLimits = localVenueLimitsForRun(runRecord);
       const inspectLimits = document.spec.evaluationRuntime?.adapterId === INSPECT_ADAPTER_ID
         && deriveInspectEvaluationStrategy(runRecord.policy.evaluation) === "separate-log-verification"
         ? INSPECT_SEPARATE_ASSURANCE_LIMITATIONS
@@ -315,7 +386,6 @@ export function runReport(
       // so rather than silently reprojecting a document the operator already read. Computed once —
       // method-independent, so every entry's claim package shares it.
       const carriage = readRunAnchorCarriage(clockedContext.workspaceDir, runState);
-      const venueHonesty = buildLocalVenueHonesty(matrixRecord.cells, runRecord, carriage.anchors);
       // issue #2839: the sealed disclosure declaration, if this run has one. Read once for the same
       // reason the anchors are -- it is method-independent, so every entry's Report carries the same
       // extension and every entry's claim the same section. Absent for every run that never
@@ -356,6 +426,54 @@ export function runReport(
             );
           }
         }
+        // ONE predicate for both halves of the binding (issue #2839). The Report extension and the
+        // claim section have to agree: G0 refuses a Report carrying the extension on any closure
+        // other than `/8`, and `/8` is the anchored binary-qualification cell. A run's sibling
+        // analyses project no qualification, so their Reports carry neither.
+        //
+        // The composed generation (issue #3403) replaces that one enumerated cell with the
+        // registry's own rule: the record rides the binary-qualification analysis, anchored or not.
+        // The vector is never chosen here. It is what the activation predicates derive from the
+        // run's own facts, and each section below is supplied exactly when the vector declares it.
+        const composedCapabilities = composedFormat
+          ? activeCapabilityVector({
+            anchoredClosure: carriage.anchoredClosure,
+            projectsBinaryQualification: entry.method === BENCHMARKING_METHOD_IDS.binaryInstrument,
+            declaresDisclosure: disclosureCarriage !== undefined,
+            importedRun,
+            // Issue #3416: a fact about the sealed Run, so every entry of a declaring run declares it
+            // and the builder projects every entry's section from the same Run.
+            declaresTaskSelection: deriveClaimTaskSelection(runRecord) !== undefined,
+            // A fact about the Benchmark, so every entry of a brought slate run declares it too.
+            officialTerminalBench21Slate,
+          })
+          : undefined;
+        const entryIsDisclosed = composedCapabilities !== undefined
+          ? composedCapabilities.includes(DISCLOSURE_SPECIFICATION_CAPABILITY)
+          : disclosureCarriage !== undefined
+            && carriage.anchoredClosure
+            && entry.method === BENCHMARKING_METHOD_IDS.binaryInstrument;
+        const entryIsImported = composedCapabilities !== undefined
+          && composedCapabilities.includes(EXTERNAL_IMPORT_CAPABILITY);
+        // issue #3401: the sixth venue sentence follows the vector exactly as the section does, so the
+        // sealed Report, the claim's venue sentences, and the section cannot disagree. Without the
+        // declaration -- every rollback entry -- the Report and the claim keep the five byte for byte.
+        const entryPublicationDisclosed = composedCapabilities !== undefined
+          && composedCapabilities.includes(OWNER_CONTROLLED_PUBLICATION_CAPABILITY);
+        // The comparability sentence follows the vector exactly as its section does. Its slot is
+        // directly after `suiteLimits` in both branches below: after the binary-instrument lines,
+        // before the paired-estimate line. Both claim-consistency copies hold it there.
+        const entryIsComparable = composedCapabilities !== undefined
+          && composedCapabilities.includes(TERMINAL_BENCH_21_COMPARABILITY_CAPABILITY);
+        const comparabilityLimits = entryIsComparable ? [TERMINAL_BENCH_21_COMPARABILITY_LIMIT] : [];
+        const venueLimits = localVenueLimitsForRun(runRecord, importedRun, entryPublicationDisclosed);
+        const venueHonesty = buildLocalVenueHonesty(
+          matrixRecord.cells,
+          runRecord,
+          carriage.anchors,
+          importedRun,
+          entryPublicationDisclosed,
+        );
         // paired-majority-delta@1 carries the same PAIRED_ESTIMATE_LIMITATION as paired-delta@1
         // (coordinator ruling, packet #2837): the line describes the method's SHAPE -- an
         // estimator rather than a gate -- not its unit, and both methods are estimators. The
@@ -370,20 +488,14 @@ export function runReport(
               ...venueLimits,
               ...inspectLimits,
               ...suiteLimits,
+              ...comparabilityLimits,
               PAIRED_ESTIMATE_LIMITATION,
               ...(previewLimitation === undefined ? [] : [previewLimitation]),
             ]
           : previewLimitation === undefined
-            ? [...venueLimits, ...inspectLimits, ...binaryLimits, ...suiteLimits]
-            : [...venueLimits, ...inspectLimits, ...binaryLimits, ...suiteLimits, previewLimitation];
+            ? [...venueLimits, ...inspectLimits, ...binaryLimits, ...suiteLimits, ...comparabilityLimits]
+            : [...venueLimits, ...inspectLimits, ...binaryLimits, ...suiteLimits, ...comparabilityLimits, previewLimitation];
 
-        // ONE predicate for both halves of the binding (issue #2839). The Report extension and the
-        // claim section have to agree: G0 refuses a Report carrying the extension on any closure
-        // other than `/8`, and `/8` is the anchored binary-qualification cell. A run's sibling
-        // analyses project no qualification, so their Reports carry neither.
-        const entryIsDisclosed = disclosureCarriage !== undefined
-          && carriage.anchoredClosure
-          && entry.method === BENCHMARKING_METHOD_IDS.binaryInstrument;
         let produced: ProducedReport;
         try {
           produced = await produceReport(
@@ -451,6 +563,12 @@ export function runReport(
           },
           ...(carriage.anchoredClosure ? { anchors: carriage.anchors } : {}),
           ...(entryIsDisclosed ? { disclosure: disclosureCarriage!.disclosure } : {}),
+          ...(entryIsImported ? { externalImport: importedCarriage!.claim } : {}),
+          ...(entryPublicationDisclosed ? { ownerControlledPublication: OWNER_CONTROLLED_PUBLICATION_LIMIT } : {}),
+          // Declared exactly when the run is imported and on the slate, which is exactly when the
+          // projection above ran and did not refuse.
+          ...(entryIsComparable ? { terminalBench21Comparability: comparabilitySection! } : {}),
+          ...(composedCapabilities === undefined ? {} : { composedCapabilities }),
           ...(previewLog !== undefined && previewLog.count > 0
             ? { previewDisclosure: { previewCount: previewLog.count, timestamps: previewLog.previews.map((preview) => preview.at) } }
             : {}),
@@ -486,7 +604,19 @@ export function runReport(
       if (disclosureCarriage !== undefined) {
         const carriedBy = [primarySelected, ...additionalSelected].filter((entry) =>
           entry.method === BENCHMARKING_METHOD_IDS.binaryInstrument);
-        if (carriedBy.length === 0 || !carriage.anchoredClosure) {
+        // The composed generation carries the record on the qualification analysis whether or not
+        // the run is anchored, so there only a missing analysis loses the declaration.
+        if (composedFormat && carriedBy.length === 0) {
+          refuse(
+            "conflict",
+            "disclosure",
+            "this run carries a sealed disclosure declaration that no report it is about to produce"
+            + " could carry: a disclosure record rides the binary-qualification analysis, and this run"
+            + " has none. Give it a binary-instrument analysis, or remove the declaration before"
+            + " reporting; a declaration made now could never enter any sealed claim.",
+          );
+        }
+        if (!composedFormat && (carriedBy.length === 0 || !carriage.anchoredClosure)) {
           refuse(
             "conflict",
             "disclosure",

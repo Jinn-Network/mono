@@ -8,7 +8,7 @@ import { readFileSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { verifyDomainBinding } from "@colophon-claims/verify";
+import { verifyDomainBinding } from "@colophon-claims/check";
 import { readAuditEntries } from "../audit/journal.js";
 import { loadOrCreateReportSigningKey } from "../report/signing.js";
 import type { OperationContext } from "./context.js";
@@ -104,6 +104,16 @@ describe("identityBind (issue #2983)", () => {
     expect(last.action).toBe("identity.bind");
     expect(last.actor).toBe("sponsor-1");
     expect(last.outcome).toBe("ok");
+  });
+
+  test("statedAt is the same instant as the audit entry (issue #3677)", () => {
+    const result = identityBind(contextFor(), { domain: "example.com" });
+    if (!result.ok) throw new Error(result.error.detail);
+    const document = JSON.parse(readFileSync(result.result.documentPath, "utf8")) as {
+      statedAt: string;
+    };
+    const last = readAuditEntries(workspaceDir).at(-1)!;
+    expect(document.statedAt).toBe(last.at);
   });
 
   test("ungated does not mean unauthenticated: a non-member cannot name this workspace's key", () => {

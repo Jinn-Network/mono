@@ -74,7 +74,7 @@ The nine types and their node ids as of 2026-05-21:
 
 ```bash
 # Write body to a temp file
-BODY_FILE=$(mktemp /tmp/issue-body-XXXXXX.md)
+BODY_FILE=$(mktemp /tmp/issue-body.md.XXXXXX)
 cat > "$BODY_FILE" << 'BODY'
 **Context.** ...
 
@@ -313,7 +313,8 @@ prerequisite is an open PR, an issue must stand for it — the PR carries
 `closedByPullRequestsReferences` is the query that proves the link exists (it
 is the inverse of a PR's `closingIssuesReferences`).
 These two fields are not behind the `issue_dependencies` feature flag, so they
-need no `GraphQL-Features` header (unlike `addBlockedBy` / `blockedBy` above).
+need no `GraphQL-Features` header (unlike the `addBlockedBy` mutation in
+`SKILL.md` Step 5).
 
 ```bash
 # Which PRs will close this issue?
@@ -326,15 +327,15 @@ query($owner:String!,$name:String!,$number:Int!){
       }
     }
   }
-}' -F owner=Jinn-Network -F name=mono -F number=<N> \
+}' -F owner=Jinn-Network -F name=mono -F number="<N>" \
   --jq '.data.repository.issue.closedByPullRequestsReferences.nodes'
 ```
 
 An empty array means the PR body has no `Closes #N` for this issue — add it
 before relying on the edge, or the dependent never auto-unblocks when the PR
 merges. `gh pr edit --body-file` replaces the whole body, so read the existing
-body into the file first (`gh pr view <pr> --json body --jq .body`) and append
-`Closes #N` to it.
+body into a temp file first (`gh pr view "<pr>" --json body --jq .body`) and
+append `Closes #N` to it; `SKILL.md` Step 5 has the full recipe.
 
 The mirror check, from the PR side:
 
@@ -346,7 +347,7 @@ query($owner:String!,$name:String!,$number:Int!){
       closingIssuesReferences(first:10){ nodes{ number url } }
     }
   }
-}' -F owner=Jinn-Network -F name=mono -F number=<PR> \
+}' -F owner=Jinn-Network -F name=mono -F number="<PR>" \
   --jq '.data.repository.pullRequest.closingIssuesReferences.nodes'
 ```
 

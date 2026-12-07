@@ -15,6 +15,9 @@
   "files": [
     "dist/"
   ],
+  "engines": {
+    "node": ">=22"
+  },
   "publishConfig": {
     "access": "public"
   },
@@ -44,7 +47,6 @@
   "dependencies": {
     "@huggingface/transformers": "^4.2.0",
     "@jinn-network/plugin": "0.1.2",
-    "@lmoe/gliner-onnx": "0.1.0",
     "@noble/hashes": "^2.2.0",
     "@secretlint/core": "^13.0.2",
     "@secretlint/secretlint-rule-preset-recommend": "^13.0.2",
@@ -52,17 +54,12 @@
     "canonicalize": "^3.0.0",
     "zod": "4.4.3"
   },
-  "peerDependencies": {
-    "vitest": "^4.1.8"
-  },
-  "peerDependenciesMeta": {
-    "vitest": {
-      "optional": true
-    }
+  "optionalDependencies": {
+    "@lmoe/gliner-onnx": "0.1.0"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.0",
-    "@types/node": "^26.1.0",
+    "@types/node": "^22.0.0",
     "typescript": "^5.4.0",
     "vitest": "^4.1.8"
   },

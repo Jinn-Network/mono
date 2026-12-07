@@ -11,12 +11,12 @@ import {
   readRunPublicationExtension,
 } from "@jinn-network/benchmarking-records";
 import { RECORD_KINDS } from "@jinn-network/record-discovery-protocol";
-import { createDiscoverySourceAnnouncementPort } from "@jinn-network/record-publication";
 import {
   executePublicationPlan,
   sha256,
   type OriginVerificationPort,
   type PublicationArtifact,
+  type PublicationFaultInjector,
   type PublicationPlan,
   type PublicationRecord,
 } from "@jinn-network/record-publication";
@@ -39,6 +39,7 @@ import {
   withWorkspacePublicationSourceLock,
 } from "../run/publication-source.js";
 import { acquirePublicationLock } from "../run/publication-lock.js";
+import { refreshWorkspacePublicationLockIndex } from "../run/publication-lock-index.js";
 import {
   WORKSPACE_AUTHORSHIP_ROLE,
   readPublicationOrigin,
@@ -47,6 +48,7 @@ import {
 import { requireRunState, writeRunState } from "../run/state.js";
 import type { OperationContext } from "./context.js";
 import { operateAsync } from "./operate-async.js";
+import { announceAfterServedHead, timestampAfter } from "./publication-report-timestamp.js";
 import type { OperationResult } from "./result.js";
 
 export interface PublicationConfigureInput {
@@ -65,6 +67,11 @@ export interface PublicationRegistrationResult {
   readonly postHoc: boolean;
   readonly sourceSequence: string;
   readonly recordSha256: string;
+  /**
+   * Present only when the archive lock index could not be rebuilt after this registration. The
+   * registration itself is complete; the served index may be missing this lock until it is rebuilt.
+   */
+  readonly lockIndexRefreshFailure?: string;
 }
 
 export interface PublicationRegisterDeps {
@@ -72,6 +79,8 @@ export interface PublicationRegisterDeps {
   readonly verifyOrigin?: OriginVerificationPort;
   /** Test-only crash seam after the completed registration plan is publicly probed, before its RunState checkpoint. */
   readonly afterPlanBeforeCheckpoint?: () => Promise<void>;
+  /** Test-only crash seam in the registration plan: after each action, before its journal checkpoint. */
+  readonly planFaults?: PublicationFaultInjector;
 }
 
 async function probeExact(base: string, digest: `sha256:${string}`, bytes: Uint8Array): Promise<void> {
@@ -366,28 +375,41 @@ export function publicationRegister(
       const runBytes = getSealedBytes(context.workspaceDir, lockedRunSha256);
 
       const postHoc = state.closedAt !== undefined;
-      const timestamp = publication.registration.announcedAt ?? context.clock();
+      const clockAt = publication.registration.announcedAt ?? context.clock();
+      let timestamp = clockAt;
       publication = { ...publication, mode: postHoc ? "local" : "prospective" };
-      if (publication.registration.state === "not-started") {
-        publication = { ...publication, registration: { ...publication.registration, state: "in-progress", announcedAt: timestamp, postHoc } };
-        state = {
-          ...state,
-          publication,
-        };
-        writeRunState(context.workspaceDir, input.draftId, state);
-      }
-      const members = buildRegistrationClosure(context.workspaceDir, runBytes, lockedRunSha256, timestamp);
+      // Built here so a closure that cannot be registered is refused before the stage freezes a time.
+      let members = buildRegistrationClosure(context.workspaceDir, runBytes, lockedRunSha256, timestamp);
       if (members.some((member) => "kind" in member && member.authority.mode === "origin-reference") && deps.verifyOrigin === undefined) {
         refuse("record-integrity", `runs.${input.draftId}.publication.origin`, "foreign registration dependencies require an injected exact origin verifier");
       }
-      const plan: PublicationPlan = {
-        id: `benchmark-registration:${input.draftId}:${lockedRunSha256}`,
-        stages: [{ stage: "registration", members }],
-      };
       let receipt: { sequence: string; entryDigest: `sha256:${string}` } | undefined;
-      const announcement = createDiscoverySourceAnnouncementPort({ writer: source.writer });
+      // Each record's planned time is the earliest it is announced, not the exact time (#5369): a
+      // retry replays this plan, and the head can pass a planned time between attempts.
+      const announcement = announceAfterServedHead(source, "publication.registration.announcedAt");
       await withWorkspacePublicationSourceLock(context.workspaceDir, async () => {
         await source.writer.recover();
+        // The stage time is frozen here, under the source lock, strictly after the head served now
+        // and in the same lock hold as every registration announcement, not when the clock was read
+        // (#5347). Every announcement goes through `announceAfterServedHead`, so a retry after the
+        // head moved, including a heartbeat re-sign while this stage is `in-progress` (#5389), is
+        // announced after the served head. Freezing here keeps a first attempt's records at exactly
+        // their planned times, because under the lock only this hold's own appends move the head.
+        if (publication.registration.state === "not-started") {
+          timestamp = timestampAfter(clockAt, (await source.head.getExact())?.issuedAt, "publication.registration.announcedAt");
+          publication = { ...publication, registration: { ...publication.registration, state: "in-progress", announcedAt: timestamp, postHoc } };
+          state = {
+            ...state,
+            publication,
+          };
+          writeRunState(context.workspaceDir, input.draftId, state);
+          // The same closure, its announcements timed from the frozen time.
+          members = buildRegistrationClosure(context.workspaceDir, runBytes, lockedRunSha256, timestamp);
+        }
+        const plan: PublicationPlan = {
+          id: `benchmark-registration:${input.draftId}:${lockedRunSha256}`,
+          stages: [{ stage: "registration", members }],
+        };
         await executePublicationPlan(plan, {
           objects: source.artifactStore,
           journal: createWorkspacePublicationJournal(context.workspaceDir, input.draftId),
@@ -415,6 +437,7 @@ export function publicationRegister(
             receipt = durable;
             return durable;
           } },
+          faults: deps.planFaults,
         });
       });
       // A completed executor journal can be replayed without calling announce, so recover the
@@ -447,7 +470,18 @@ export function publicationRegister(
           },
         },
       });
-      return { source: source.source, postHoc, sourceSequence: receipt.sequence, recordSha256: lockedRunSha256 };
+      // Derived presentation over what was just announced, so it cannot fail a durable
+      // registration. A failure is returned rather than swallowed: the index is rebuilt only by the
+      // next registration or the next `publication serve` start (a server already running never
+      // rebuilds it), so until then a stale index would otherwise carry no signal at all.
+      let lockIndexRefreshFailure: string | undefined;
+      try { await refreshWorkspacePublicationLockIndex(context.workspaceDir); } catch (cause) {
+        lockIndexRefreshFailure = cause instanceof Error ? cause.message : String(cause);
+      }
+      return {
+        source: source.source, postHoc, sourceSequence: receipt.sequence, recordSha256: lockedRunSha256,
+        ...(lockIndexRefreshFailure === undefined ? {} : { lockIndexRefreshFailure }),
+      };
       } finally {
         operationLock.release();
       }

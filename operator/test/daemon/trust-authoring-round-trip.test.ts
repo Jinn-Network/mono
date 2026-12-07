@@ -10,7 +10,7 @@
  * could not distinguish "the package authors production-valid artifacts" from "the fixtures and the
  * package agree with each other".
  */
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -23,19 +23,29 @@ import {
   openCatalogAuthority,
   openRoleSigners,
   performEoaCeremony,
+  roleBindingTerms,
   submitAnchor,
+  voucherAccountSigner,
   NATIVE_ROLE_IDENTITY_REQUIREMENTS,
   NATIVE_ROLE_IDENTITY_ROLES,
   type AnchorDeclaration,
   type CatalogAuthoritySigner,
+  type RevokeBindingInput,
   type RoleSigner,
   type SealedBindingEntry,
 } from '@jinn-network/trust-authoring';
-import { dssePreAuthEncoding, recordDigest } from '@jinn-network/trust-core';
-import { createTrustAdapter } from '@jinn-network/record-discovery-client';
-import { MEDIA_HEAD, sealJson } from '@jinn-network/record-discovery-protocol';
+import {
+  didPkh,
+  dssePreAuthEncoding,
+  recordDigest,
+  sealRevocation,
+  type DsseSigner,
+} from '@jinn-network/trust-core';
+import { createTrustAdapter, type Transport } from '@jinn-network/record-discovery-client';
+import { MEDIA_HEAD, RECORD_DISCOVERY_VERSION, sealJson, type SourceHead } from '@jinn-network/record-discovery-protocol';
 import { DISCOVERY_SIGNING_SCOPE } from '@jinn-network/record-discovery-protocol';
 import { ADMISSION_RECEIPT_TRUST_SCOPE } from '@jinn-network/marketplace-binding';
+import { hexToBytes } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { describe, expect, it } from 'vitest';
 import {
@@ -46,6 +56,8 @@ import {
   openRoleIdentitySet,
   type NativeRoleIdentityRole,
 } from '../../src/daemon/role-identities.js';
+import { buildNativeDiscoverySources } from '../../src/daemon/native-discovery-trust.js';
+import { Store } from '../../src/store/store.js';
 
 const PASSWORD = 'trust-authoring-round-trip-password';
 const AGENT_A = 'urn:uuid:11111111-1111-4111-8111-111111111111';
@@ -81,6 +93,15 @@ function ownershipFor(safe: `0x${string}`, owners: readonly `0x${string}`[]) {
         && owners.some((owner) => owner.toLowerCase() === signer.toLowerCase());
     },
   };
+}
+
+/** Key authority section 8: the account signs the DSSE pre-authentication encoding with EIP-191. */
+function accountSigner(account: typeof ceremonyAccountA): DsseSigner {
+  const keyid = didPkh(84532, account.address);
+  return async ({ preAuthEncoding }) => [{
+    keyid,
+    signature: hexToBytes(await account.signMessage({ message: { raw: preAuthEncoding } })),
+  }];
 }
 
 /** The only other stand-in: the finalized-anchor read. Every declared anchor reads back finalized. */
@@ -129,6 +150,7 @@ async function authorOperator(input: {
       agent: input.agent,
       didKey: signer.keyId,
       issuedAt: input.validFrom,
+      terms: roleBindingTerms(role, input.validFrom),
       ...(isSettlementRole(role) ? { settlementSafe: input.settlementSafe } : {}),
     });
     bindings.push(await authorRoleBinding({
@@ -352,6 +374,7 @@ describe('@jinn-network/trust-authoring → production verifiers', () => {
       storePath: genesis.solverStore,
       password: PASSWORD,
       bindingResolver: trust.bindingResolver,
+      revocationAuthority: trust,
       verifyRoleBinding: trust.verifyRoleBinding,
       now: () => now,
     });
@@ -382,6 +405,7 @@ describe('@jinn-network/trust-authoring → production verifiers', () => {
       storePath: genesis.requesterStore,
       password: PASSWORD,
       bindingResolver: trust.bindingResolver,
+      revocationAuthority: trust,
       verifyRoleBinding: trust.verifyRoleBinding,
       now: () => now,
     });
@@ -391,6 +415,7 @@ describe('@jinn-network/trust-authoring → production verifiers', () => {
       storePath: genesis.admissionStore,
       password: PASSWORD,
       bindingResolver: trust.bindingResolver,
+      revocationAuthority: trust,
       verifyRoleBinding: trust.verifyRoleBinding,
       now: () => now,
     });
@@ -446,6 +471,7 @@ describe('@jinn-network/trust-authoring → production verifiers', () => {
       storePath: genesis.solverStore,
       password: PASSWORD,
       bindingResolver: trust.bindingResolver,
+      revocationAuthority: trust,
       verifyRoleBinding: trust.verifyRoleBinding,
       now: () => at,
     });
@@ -483,6 +509,7 @@ describe('@jinn-network/trust-authoring → production verifiers', () => {
       storePath: genesis.solverStore,
       password: PASSWORD,
       bindingResolver: trust.bindingResolver,
+      revocationAuthority: trust,
       verifyRoleBinding: trust.verifyRoleBinding,
       now: () => now,
     });
@@ -548,6 +575,7 @@ describe('@jinn-network/trust-authoring → production verifiers', () => {
       storePath: b.storePath,
       password: PASSWORD,
       bindingResolver: trust.bindingResolver,
+      revocationAuthority: trust,
       verifyRoleBinding: trust.verifyRoleBinding,
       now: () => now,
     });
@@ -557,6 +585,7 @@ describe('@jinn-network/trust-authoring → production verifiers', () => {
       storePath: genesis.solverStore,
       password: PASSWORD,
       bindingResolver: trust.bindingResolver,
+      revocationAuthority: trust,
       verifyRoleBinding: trust.verifyRoleBinding,
       now: () => now,
     });
@@ -595,6 +624,7 @@ describe('cross-operator discovery key resolution over a real catalog (#2525)', 
       bindingResolver: trust.resolverFor({ family: 'observations', purpose: `native:${role}-discovery` }),
       keyCatalog: { candidateKeys: async (agent: string) => [...trust.candidateKeys(agent)] },
       verifier: trust.rawSignatureVerifier,
+      revocationAuthority: trust,
     });
   }
 
@@ -702,5 +732,257 @@ describe('admission binding carries the receipt-issuing scope every verifier che
     const scope = decodeBindingScope(admissionBindings[0]!.envelopeBytes);
     expect(scope).toContain(ADMISSION_RECEIPT_TRUST_SCOPE);
     expect(scope).not.toContain('authorizations');
+  });
+});
+
+/**
+ * Role identities read revocations through the revocation authority rule, as every other reader
+ * does (#5147). `revocations` lists every record naming a binding, whoever signed it, so a role
+ * that counts the list stops on anyone's say-so, and one that cannot check the voucher account's
+ * signature never stops at all: a role binding holds no `bindings` scope, so on the native path
+ * its voucher account is the one party that can revoke it.
+ *
+ * The record is sealed with trust-core and given its own, later anchor, so each case controls the
+ * signer; `revokeBinding`'s own round trip is `trust-rotation-round-trip.test.ts` (#5236).
+ * Everything else is production code. One case signs it with `voucherAccountSigner`, the signer
+ * `revokeBinding`'s input fixes (#5211).
+ */
+describe('role identities apply the revocation authority rule over a real catalog (#5147)', () => {
+  const REVOKED_ROLE = 'solver-delivery' as const;
+  const SOLVER_ROLES: readonly NativeRoleIdentityRole[] = ['solver-delivery', 'solver-settlement', 'solver-discovery'];
+
+  /** `revokeBinding`'s designed signer: the voucher its input names, through `voucherAccountSigner`. */
+  function revokeBindingSigner(): readonly [string, DsseSigner] {
+    const voucher: RevokeBindingInput['voucher'] = ceremonyAccountA;
+    const { keyId, dsseSigner } = voucherAccountSigner(voucher);
+    return [keyId, dsseSigner];
+  }
+
+  async function catalogRevokedBy(revoker: 'voucher-account' | 'revoke-binding-voucher' | 'unbound-key') {
+    const genesis = await genesisForOperatorA();
+    const target = genesis.bindings.find(({ role, agent }) => role === REVOKED_ROLE && agent === AGENT_A)!;
+    const anchorDigest = recordDigest(new TextEncoder().encode(`revocation-anchor-${revoker}`));
+    const chain = anchorChain(1_786_000_600);
+    const locator = await submitAnchor({
+      walletClient: chain.walletClient,
+      publicClient: chain.publicClient,
+      target: '0x00000000000000000000000000000000000a11c0',
+      digest: anchorDigest,
+    });
+    // The catalog authority's key signs policies and holds no binding to the Agent. It is the key
+    // `revokeBinding`'s input named before #5211.
+    const [revokedBy, signer] = revoker === 'voucher-account'
+      ? [didPkh(84532, ceremonyAccountA.address), accountSigner(ceremonyAccountA)]
+      : revoker === 'revoke-binding-voucher'
+        ? revokeBindingSigner()
+        : [genesis.authority.keyId, genesis.authority.dsseSigner];
+    const revocation = await sealRevocation({
+      protocol: 'https://spec.jinn.network/trust/revocation/v1',
+      target: target.digest,
+      revokedBy,
+      anchors: [{ digest: anchorDigest }],
+      effectiveFrom: locator.anchorTime,
+    }, signer);
+    const catalog = JSON.parse(await readFile(genesis.catalogPath, 'utf8')) as {
+      anchors: unknown[];
+      revocations: unknown[];
+    };
+    catalog.anchors.push(anchorDeclaration(anchorDigest, locator));
+    catalog.revocations.push({
+      digest: revocation.recordDigest,
+      envelope: Buffer.from(revocation.envelopeBytes).toString('base64'),
+    });
+    await writeFile(genesis.catalogPath, JSON.stringify(catalog));
+
+    const revokedAt = locator.anchorTime;
+    const trust = await openNativeTrustCatalog({
+      path: genesis.catalogPath,
+      expectedPolicyGenesisDigest: genesis.policyGenesisDigest,
+      anchorClient: anchorClientFor([
+        { digest: genesis.anchor.digest, anchorTime: genesis.anchorTime, transactionHash: genesis.anchor.locator.transactionHash },
+        { digest: anchorDigest, anchorTime: revokedAt, transactionHash: locator.transactionHash },
+      ]),
+      settlementOwnershipClient: ownershipFor(SAFE_A, [ceremonyAccountA.address]),
+      now: new Date(revokedAt),
+    });
+    const openAt = (at: string) => openRoleIdentitySet({
+      agent: AGENT_A,
+      requiredRoles: SOLVER_ROLES,
+      storePath: genesis.solverStore,
+      password: PASSWORD,
+      bindingResolver: trust.bindingResolver,
+      revocationAuthority: trust,
+      verifyRoleBinding: trust.verifyRoleBinding,
+      now: () => new Date(at),
+    });
+    return { trust, openAt, key: target.keyId, bootedBefore: genesis.anchorTime, revokedAt };
+  }
+
+  it('ignores a revocation signed by a key that holds no binding to the Agent', async () => {
+    const { openAt, revokedAt } = await catalogRevokedBy('unbound-key');
+
+    const roles = await openAt(revokedAt);
+    await expect(roles.resolveEffective(REVOKED_ROLE, revokedAt)).resolves.toMatchObject({ ok: true });
+  });
+
+  it("takes the voucher account's revocation at boot, at effective time, and in the role's authority gate", async () => {
+    const { trust, openAt, key, bootedBefore, revokedAt } = await catalogRevokedBy('voucher-account');
+
+    await expect(openAt(revokedAt)).rejects.toThrow(/"solver-delivery" binding is revoked at boot/u);
+    const roles = await openAt(bootedBefore);
+    await expect(roles.resolveEffective(REVOKED_ROLE, bootedBefore)).resolves.toMatchObject({ ok: true });
+    await expect(roles.resolveEffective(REVOKED_ROLE, revokedAt)).resolves.toEqual({ ok: false, reason: 'revoked' });
+    await expect(roles.resolveEffective('solver-discovery', revokedAt)).resolves.toMatchObject({ ok: true });
+    await expect(trust.verifyRoleBinding({
+      role: REVOKED_ROLE,
+      key,
+      agent: AGENT_A,
+      family: 'deliveries',
+      atTime: revokedAt,
+    })).rejects.toThrow(/revoked/u);
+  });
+
+  it("takes a revocation signed as revokeBinding's input fixes it, by the voucher account (#5211)", async () => {
+    const { trust, openAt, key, bootedBefore, revokedAt } = await catalogRevokedBy('revoke-binding-voucher');
+
+    await expect(openAt(revokedAt)).rejects.toThrow(/"solver-delivery" binding is revoked at boot/u);
+    const roles = await openAt(bootedBefore);
+    await expect(roles.resolveEffective(REVOKED_ROLE, revokedAt)).resolves.toEqual({ ok: false, reason: 'revoked' });
+    await expect(trust.verifyRoleBinding({
+      role: REVOKED_ROLE,
+      key,
+      agent: AGENT_A,
+      family: 'deliveries',
+      atTime: revokedAt,
+    })).rejects.toThrow(/revoked/u);
+  });
+});
+
+/**
+ * One revoked discovery key stops only itself (#5212). An Agent that runs two roles holds a
+ * discovery key for each, and the consumer of either of its sources resolves both. Revoking one, to
+ * retire or rotate it, must leave what the other signs verifiable. The family resolver threw on the
+ * revoked candidate instead, so every read of the Agent was refused from the revocation on.
+ *
+ * Production code throughout: an authored catalog, the shipped opener, and the source
+ * `native-discovery-trust.ts` builds. The revocation is the voucher account's, sealed with
+ * trust-core as in the block above.
+ */
+describe('a revoked discovery key stops only itself over a real catalog (#5212)', () => {
+  const SOURCE = { agent: AGENT_A, name: 'native-requester' } as const;
+
+  async function catalogWithRevokedDiscoveryKey() {
+    const genesis = await genesisForOperatorA();
+    // Agent A's solver-discovery key is revoked. Its requester-discovery key, bound to the same
+    // Agent by the same account, is not.
+    const target = genesis.bindings.find(({ role, agent }) => role === 'solver-discovery' && agent === AGENT_A)!;
+    const anchorDigest = recordDigest(new TextEncoder().encode('discovery-revocation-anchor'));
+    const chain = anchorChain(1_786_000_600);
+    const locator = await submitAnchor({
+      walletClient: chain.walletClient,
+      publicClient: chain.publicClient,
+      target: '0x00000000000000000000000000000000000a11c0',
+      digest: anchorDigest,
+    });
+    const revocation = await sealRevocation({
+      protocol: 'https://spec.jinn.network/trust/revocation/v1',
+      target: target.digest,
+      revokedBy: didPkh(84532, ceremonyAccountA.address),
+      anchors: [{ digest: anchorDigest }],
+      effectiveFrom: locator.anchorTime,
+    }, accountSigner(ceremonyAccountA));
+    const catalog = JSON.parse(await readFile(genesis.catalogPath, 'utf8')) as {
+      anchors: unknown[];
+      revocations: unknown[];
+    };
+    catalog.anchors.push(anchorDeclaration(anchorDigest, locator));
+    catalog.revocations.push({
+      digest: revocation.recordDigest,
+      envelope: Buffer.from(revocation.envelopeBytes).toString('base64'),
+    });
+    await writeFile(genesis.catalogPath, JSON.stringify(catalog));
+
+    const trust = await openNativeTrustCatalog({
+      path: genesis.catalogPath,
+      expectedPolicyGenesisDigest: genesis.policyGenesisDigest,
+      anchorClient: anchorClientFor([
+        { digest: genesis.anchor.digest, anchorTime: genesis.anchorTime, transactionHash: genesis.anchor.locator.transactionHash },
+        { digest: anchorDigest, anchorTime: locator.anchorTime, transactionHash: locator.transactionHash },
+      ]),
+      settlementOwnershipClient: ownershipFor(SAFE_A, [ceremonyAccountA.address]),
+      now: new Date(locator.anchorTime),
+    });
+    const solver = await openRoleSigners({
+      storePath: genesis.solverStore,
+      password: PASSWORD,
+      ownedRoles: ['solver-delivery', 'solver-settlement', 'solver-discovery'],
+      create: false,
+    });
+    const requester = await openRoleSigners({
+      storePath: genesis.requesterStore,
+      password: PASSWORD,
+      ownedRoles: ['requester-submission', 'requester-discovery'],
+      create: false,
+    });
+    expect(solver.get('solver-discovery')!.keyId).toBe(target.keyId);
+    return {
+      trust,
+      before: genesis.anchorTime,
+      revokedAt: locator.anchorTime,
+      revoked: solver.get('solver-discovery')!,
+      valid: requester.get('requester-discovery')!,
+    };
+  }
+
+  /** A head of Agent A's requester source, signed by `signer` at `at`, judged at `at`. */
+  async function verifyHeadAt(
+    trust: Awaited<ReturnType<typeof openNativeTrustCatalog>>,
+    at: string,
+    signer: RoleSigner,
+  ) {
+    const head: SourceHead = {
+      protocol: RECORD_DISCOVERY_VERSION,
+      origin: `${SOURCE.agent}/${SOURCE.name}`,
+      sequence: '0000000000000001',
+      entry: recordDigest(new TextEncoder().encode('discovery-entry')),
+      issuedAt: at,
+      refreshBy: new Date(Date.parse(at) + 3_600_000).toISOString(),
+    };
+    const bytes = sealJson(head).bytes;
+    const [signature] = await signer.dsseSigner({
+      preAuthEncoding: dssePreAuthEncoding(MEDIA_HEAD, bytes),
+      payloadType: MEDIA_HEAD,
+      payloadBytes: bytes,
+    });
+    const noFetch: Transport = {
+      async fetch(url: string) { throw new Error(`head revalidation must not fetch ${url}`); },
+    };
+    const [source] = buildNativeDiscoverySources({
+      configured: [{ role: 'requester', agent: SOURCE.agent, name: SOURCE.name, baseUrl: 'https://requester.example' }],
+      store: new Store(':memory:'),
+      transport: noFetch,
+      trust,
+      now: () => new Date(at),
+    });
+    return source!.verifyHead({
+      source: SOURCE,
+      head,
+      signature: {
+        payloadType: MEDIA_HEAD,
+        payload: Buffer.from(bytes).toString('base64'),
+        signatures: [{ keyid: signer.keyId, sig: Buffer.from(signature!.signature).toString('base64') }],
+      },
+    });
+  }
+
+  it("verifies what the Agent's other discovery key signs after one is revoked", async () => {
+    const { trust, revokedAt, valid } = await catalogWithRevokedDiscoveryKey();
+    await expect(verifyHeadAt(trust, revokedAt, valid)).resolves.toEqual({ status: 'ok' });
+  });
+
+  it('refuses what the revoked key signs from its revocation on, and only from then', async () => {
+    const { trust, before, revokedAt, revoked } = await catalogWithRevokedDiscoveryKey();
+    await expect(verifyHeadAt(trust, before, revoked)).resolves.toEqual({ status: 'ok' });
+    await expect(verifyHeadAt(trust, revokedAt, revoked)).resolves.toEqual({ status: 'unauthorized-signer' });
   });
 });

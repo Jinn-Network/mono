@@ -19,7 +19,7 @@ import {
   KIT_AUTHORITY_SEED,
   KIT_BITCOIN_BLOCK_HEIGHT,
   KIT_CALENDAR_URI,
-  buildLinearOtsProof,
+  buildOtsCalendarNodeBody,
   createFixtureAuthority,
 } from "@jinn-network/trust-testing";
 import { runCli } from "../cli/main.js";
@@ -266,13 +266,13 @@ function rfc3161SourceFor(subjectSha256: string): AnchorProofSource {
 }
 
 function calendarBody(height?: number): Uint8Array {
-  return buildLinearOtsProof({
+  return buildOtsCalendarNodeBody({
     fileDigest: new Uint8Array(32),
     operations: [{ kind: "append", argument: Uint8Array.of(0x6a, 0x69, 0x6e, 0x6e) }, { kind: "sha256" }],
     attestations: height === undefined
       ? [{ kind: "pending", uri: KIT_CALENDAR_URI }]
       : [{ kind: "bitcoin", height }],
-  }).subarray(31 + 1 + 1 + 32);
+  });
 }
 
 function calendarTransport(state: { confirmed: boolean }): AnchorHttpFetch {
@@ -343,7 +343,29 @@ describe("runVerify — happy path", () => {
       expect(outcome.result.matrixSha256).toBe(runState.matrixSha256);
       expect(outcome.result.reportEnvelopeSha256).toBe(runState.reportEnvelopeSha256);
     },
-    30_000,
+  );
+
+  test(
+    "a reported run names the reader checks it did not run, taken from its own claim package",
+    async () => {
+      const clock = makeClock();
+      await setUpReportedRun(clock);
+
+      const outcome = await runVerify(contextFor(clock), { draftId: "draft-1" });
+      expect(outcome.ok, JSON.stringify(outcome)).toBe(true);
+      if (!outcome.ok) return;
+
+      // The claim package lists the reader's checks and `claim-consistency` has just proved that
+      // list is the one this bundle's reader runs, so every name here is a check `publish` will run
+      // on the bundle and `verify` did not run itself (issue #4940).
+      const claim = JSON.parse(readFileSync(claimPackageArtifactPath(workspaceDir, "draft-1"), "utf8")) as {
+        verification: { checks: string[] };
+      };
+      expect(outcome.result.readerChecksNotRun).toEqual(["manifest", "evidence-closure", "trust"]);
+      expect(outcome.result.readerChecksNotRun).toEqual(
+        claim.verification.checks.filter((check) => !outcome.result.checks.includes(check as never)),
+      );
+    },
   );
 
   test(
@@ -358,8 +380,9 @@ describe("runVerify — happy path", () => {
 
       expect(outcome.result.checks).toEqual(["matrix-rederivation"]);
       expect(outcome.result.reportEnvelopeSha256).toBeUndefined();
+      // No claim package exists yet, so there are no reader checks to name.
+      expect(outcome.result.readerChecksNotRun).toBeUndefined();
     },
-    30_000,
   );
 });
 
@@ -400,7 +423,10 @@ describe("runVerify — pre-report integrity anchors", () => {
       "claim-consistency",
       "integrity-anchors",
     ]);
-  }, 30_000);
+    // `integrity-anchors` is a reader check this run's claim names and `verify` ran, so it is not
+    // listed as unrun.
+    expect(afterReport.result.readerChecksNotRun).toEqual(["manifest", "evidence-closure", "trust"]);
+  });
 
   test("does not trust producer bookkeeping to resolve a pending proof", async () => {
     const clock = makeClock();
@@ -455,7 +481,7 @@ describe("runVerify — pre-report integrity anchors", () => {
       }),
     ]));
     expect(outcome.result.anchoringWindow).toEqual({ closingOperation: "report" });
-  }, 30_000);
+  });
 
   test("keeps an upgraded pending record listed without warning that its window is open", async () => {
     const clock = makeClock();
@@ -489,7 +515,7 @@ describe("runVerify — pre-report integrity anchors", () => {
     ]));
     expect(outcome.result.anchors?.anchors).toHaveLength(2);
     expect(outcome.result.anchoringWindow).toBeUndefined();
-  }, 30_000);
+  });
 
   test("reports declared-but-absent anchoring intent before report", async () => {
     const clock = makeClock();
@@ -514,7 +540,24 @@ describe("runVerify — pre-report integrity anchors", () => {
       ],
       invalid: [],
     });
-  }, 30_000);
+
+    // The human lines name each outcome as the reader tool does (spec §4.2, v1.14; issue #5241).
+    const human = await runCli(verifyArgs(), cliContext(clock));
+    expect(human.exitCode, human.stderr).toBe(0);
+    expect(human.stdout).toContain("Timestamp coverage");
+    expect(human.stdout).toContain(
+      "lock: promised but missing — this run promised rfc3161-tsa/v1 and the bundle carries no matching timestamp proof",
+    );
+    expect(human.stdout).toContain("the runs: none — no timestamp proof was carried and none was promised");
+    expect(human.stdout).not.toMatch(/Anchor subjects|declared-but-absent|: absent\b/u);
+
+    // `--json` is contract: the raw outcome values stay byte for byte.
+    const json = await runCli(verifyArgs(true), cliContext(clock));
+    expect(json.exitCode, json.stderr).toBe(0);
+    expect(json.stdout).toContain('"outcome":"declared-but-absent"');
+    expect(json.stdout).toContain('"outcome":"absent"');
+    expect(json.stdout).toContain('"subject":"matrix"');
+  });
 
   test("refuses an anchor the shared evaluator marks invalid", async () => {
     const clock = makeClock();
@@ -546,7 +589,7 @@ describe("runVerify — pre-report integrity anchors", () => {
     expect(outcome.error.code).toBe("record-integrity");
     expect(outcome.error.detail).toContain("carried anchor is invalid");
     expect(outcome.error.detail).toContain("after this run's own pre-registered close instant");
-  }, 30_000);
+  });
 
   test("preserves the legacy unanchored closed result shape", async () => {
     const clock = makeClock();
@@ -560,7 +603,7 @@ describe("runVerify — pre-report integrity anchors", () => {
       checks: ["matrix-rederivation"],
       matrixSha256: readRunState(workspaceDir, "draft-1")?.matrixSha256,
     });
-  }, 30_000);
+  });
 
   test("CLI human and JSON modes expose pending anchors and the report boundary", async () => {
     const clock = makeClock();
@@ -572,15 +615,36 @@ describe("runVerify — pre-report integrity anchors", () => {
     const human = await runCli(verifyArgs(), cliContext(clock));
     expect(human.exitCode, human.stderr).toBe(0);
     expect(human.stdout.split("\n")[0]).toBe("verified draft draft-1: matrix-rederivation, integrity-anchors");
-    expect(human.stdout).toContain(`anchor lock: ${OPENTIMESTAMPS_ANCHOR_PROFILE}, authority-time, pending, record ${recordSha256}`);
-    expect(human.stdout).toContain("unresolved pending anchor evidence exists and `report` closes the anchoring window.");
+    expect(human.stdout).toContain(`lock timestamp proof: ${OPENTIMESTAMPS_ANCHOR_PROFILE}, authority-time, pending, record ${recordSha256}`);
+    expect(human.stdout).toContain("no Bitcoin attestation");
+    expect(human.stdout).toContain("Timestamp coverage\n  lock: timestamped\n  the runs: none");
+    expect(human.stdout).toContain("a timestamp proof is still pending, and `report` closes the anchoring window.");
+    expect(human.stdout).not.toMatch(/anchor lock|Anchor subjects|: anchored\b|anchor evidence/u);
 
     const json = await runCli(verifyArgs(true), cliContext(clock));
     expect(json.exitCode, json.stderr).toBe(0);
     const parsed = JSON.parse(json.stdout) as { result: { anchors?: unknown; anchoringWindow?: unknown } };
     expect(parsed.result.anchors).toBeDefined();
     expect(parsed.result.anchoringWindow).toEqual({ closingOperation: "report" });
-  }, 30_000);
+  });
+
+  test("CLI human and JSON modes say which reader checks a reported run's verify did not run", async () => {
+    const clock = makeClock();
+    await setUpReportedRun(clock);
+
+    const human = await runCli(verifyArgs(), cliContext(clock));
+    expect(human.exitCode, human.stderr).toBe(0);
+    const lines = human.stdout.split("\n");
+    expect(lines[0]).toBe("verified draft draft-1: matrix-rederivation, report-verification, claim-consistency");
+    expect(lines[1]).toBe(
+      "not run here (publish runs them on the bundle and refuses if one fails): manifest, evidence-closure, trust",
+    );
+
+    const json = await runCli(verifyArgs(true), cliContext(clock));
+    expect(json.exitCode, json.stderr).toBe(0);
+    const parsed = JSON.parse(json.stdout) as { result: { readerChecksNotRun?: string[] } };
+    expect(parsed.result.readerChecksNotRun).toEqual(["manifest", "evidence-closure", "trust"]);
+  });
 
   test("CLI human mode does not render terminal controls from malformed anchor metadata", async () => {
     const clock = makeClock();
@@ -604,7 +668,7 @@ describe("runVerify — pre-report integrity anchors", () => {
     expect(human.exitCode).toBe(1);
     expect(human.stderr).toContain("error (record-integrity)");
     expect(human.stderr).not.toContain(controlSequence);
-  }, 30_000);
+  });
 });
 
 describe("runVerify — matrix tamper detection", () => {
@@ -621,7 +685,6 @@ describe("runVerify — matrix tamper detection", () => {
       expect(outcome.error.code).toBe("record-integrity");
       expect(outcome.error.detail).toMatch(/cancel marker/iu);
     },
-    30_000,
   );
 
   test(
@@ -658,7 +721,6 @@ describe("runVerify — matrix tamper detection", () => {
       expect(outcome.error.issues?.[0]?.path).toBe("matrix-rederivation");
       expect(outcome.error.detail).toContain("matrix-rederivation");
     },
-    30_000,
   );
 
   test(
@@ -681,7 +743,6 @@ describe("runVerify — matrix tamper detection", () => {
       // strong-tamper case above, on purpose (module header: two independent layers).
       expect(outcome.error.detail).toContain("stored bytes do not match their digest");
     },
-    30_000,
   );
 });
 
@@ -719,7 +780,6 @@ describe("runVerify — report tamper detection", () => {
       expect(outcome.error.issues?.[0]?.path).toBe("report-verification");
       expect(outcome.error.detail).toContain("report-authenticity");
     },
-    30_000,
   );
 });
 
@@ -741,7 +801,6 @@ describe("runVerify — claim package tamper detection", () => {
       expect(outcome.error.issues?.[0]?.path).toBe("claim-consistency");
       expect(outcome.error.detail).toContain("records.matrixSha256");
     },
-    30_000,
   );
 
   test(
@@ -763,7 +822,6 @@ describe("runVerify — claim package tamper detection", () => {
       expect(outcome.error.issues?.[0]?.path).toBe("claim-consistency");
       expect(outcome.error.detail).toContain("results");
     },
-    30_000,
   );
 });
 

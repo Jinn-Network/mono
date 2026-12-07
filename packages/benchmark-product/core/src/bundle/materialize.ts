@@ -31,18 +31,18 @@ import { canonicalJsonBytes, dssePreAuthEncoding, parseDsseEnvelope } from "@jin
 import { refuse } from "../errors.js";
 import { parseDraftDocument } from "../domain/draft.js";
 import { atomicWriteFileSync, fsyncDirectorySync } from "../fs/atomic.js";
+import { loadPublicExternalImport } from "../run/imported-run.js";
 import {
   additionalClaimPackagePath,
   ANCHORED_BINARY_QUALIFICATION_CLAIM_PACKAGE_SCHEMA_ID,
   BINARY_QUALIFICATION_CLAIM_PACKAGE_SCHEMA_ID,
   ClaimPackageSchema,
+  COMPOSED_CLAIM_PACKAGE_SCHEMA_ID,
   DISCLOSED_CLAIM_PACKAGE_SCHEMA_ID,
 } from "../report/claim.js";
-import { verifyBinaryJudgmentAdmissionClosureInWorkspace } from "../human-review/verification-workspace.js";
-import type { AdmissionAuthorityRole, BinaryJudgmentAdmissionRecordRole } from "../human-review/verification.js";
-import {
-  parseBinaryItemBankIntakeExtension,
-} from "../intake/binary-item-bank.js";
+import { verifyBinaryJudgmentAdmissionClosureInWorkspace } from "../run/admission-workspace.js";
+import type { AdmissionAuthorityRole, BinaryJudgmentAdmissionRecordRole } from "@colophon-claims/check/admission";
+import { parseBinaryItemBankIntakeExtension } from "../run/binary-instrument-profile.js";
 import { loadOrCreateReportSigningKey } from "../report/signing.js";
 import {
   scanPredictionSnapshotAdmissionReceiptRecords,
@@ -57,7 +57,7 @@ import { claimPackageArtifactPath, draftPath, publicBundlePath, publicBundlesDir
 import { getSealedBytes, sha256Hex } from "../workspace/sealed-store.js";
 import { assertWorkspace } from "../workspace/workspace.js";
 import { BUNDLE_FORMAT, BUNDLE_V4_FORMAT, BUNDLE_V6_FORMAT, BUNDLE_V7_FORMAT } from "../legacy-closures.js";
-import { BUNDLE_V8_FORMAT, buildBundleManifest, verifyBundleManifest } from "./manifest.js";
+import { BUNDLE_V8_FORMAT, BUNDLE_V10_FORMAT, buildBundleManifest, verifyBundleManifest } from "./manifest.js";
 import { readRunAnchorCarriage } from "../anchor/carriage.js";
 import { readRunDisclosureCarriage } from "../disclosure/carriage.js";
 import { buildPublicAssets } from "./assets.js";
@@ -98,7 +98,13 @@ import {
 } from "../runtime/inspect/binary-judge-manifest.js";
 import { deriveInspectEvaluationStrategy } from "../runtime/inspect/assurance.js";
 import { INSPECT_SELECTION_CORRELATION_ROLE } from "../runtime/adapter.js";
-import { derivePublicComparison } from "@colophon-claims/verify";
+import {
+  activeCapabilityVector,
+  carriesOfficialTerminalBench21Slate,
+  deriveClaimTaskSelection,
+  derivePublicComparison,
+  EXTERNAL_IMPORT_BUNDLE_MEMBER,
+} from "@colophon-claims/check";
 
 const ROLE_ORDER: readonly BundleV4EvidenceRole[] = BUNDLE_V4_EVIDENCE_ROLES;
 
@@ -154,14 +160,17 @@ function resolveReportIdentity(
 }
 
 export interface MaterializeBundleDeps {
-  /** Fault-injection hooks used only by crash-safety tests. */
+  /** Fault-injection hook used only by crash-safety tests. */
   readonly beforeRename?: () => void;
+  /** Fault-injection hook used only by crash-safety tests. Fires on both the created and adopted
+   * paths after the digest-addressed target is in place. */
   readonly afterRename?: () => void;
   /** Called with the digest-addressed target the moment `renameSync` succeeds — before the parent
    * fsync and before this function returns. A caller that cleans up after a refusal learns the path
    * of a directory this invocation created even when the throw lands in that window, instead of
    * only on the success path (issue #3195). Never called for an adopted target: that directory
-   * belongs to whoever published it first. */
+   * belongs to whoever published it first. Cleanup therefore keys off this callback, not a return
+   * field. */
   readonly onRenamed?: (bundleDir: string) => void;
 }
 
@@ -169,10 +178,6 @@ export interface MaterializedBundle {
   readonly bundleDir: string;
   readonly identity: string;
   readonly files: readonly string[];
-  /** True when the digest-addressed target already held these exact bytes and was adopted rather
-   * than created by this call. A caller that cleans up after a refused publication must remove only
-   * what it created — an adopted directory belongs to whoever published it first. */
-  readonly adopted: boolean;
 }
 
 function addRole(
@@ -245,13 +250,18 @@ function exactJson<T>(bytes: Uint8Array, schema: { parse(value: unknown): T }, l
 function recordClosure(input: MaterializeBundleInput): {
   readonly files: Map<string, Uint8Array>;
   readonly evidenceRecords: Map<string, Set<BundleV4EvidenceRole>>;
-  readonly format:
-    | typeof BUNDLE_FORMAT
-    | typeof BUNDLE_V4_FORMAT
-    | typeof BUNDLE_V6_FORMAT
-    | typeof BUNDLE_V7_FORMAT
-    | typeof BUNDLE_V8_FORMAT;
-} {
+} & (
+  | {
+    readonly format:
+      | typeof BUNDLE_FORMAT
+      | typeof BUNDLE_V4_FORMAT
+      | typeof BUNDLE_V6_FORMAT
+      | typeof BUNDLE_V7_FORMAT
+      | typeof BUNDLE_V8_FORMAT;
+  }
+  /** Emitted only for a run whose `report` was explicitly asked for the composed generation. */
+  | { readonly format: typeof BUNDLE_V10_FORMAT; readonly capabilities: readonly string[] }
+) {
   const { workspaceDir, draftId, benchmarkSha256, runState, reportSelector } = input;
   if (
     runState.runSha256 === undefined
@@ -317,6 +327,10 @@ function recordClosure(input: MaterializeBundleInput): {
   if (!Buffer.from(canonicalJsonBytes(claim)).equals(Buffer.from(claimBytes))) {
     refuse("record-integrity", "claim-package.json", "claim package is not in exact canonical JSON encoding");
   }
+  // Which generation `report` was asked for (issue #3403). It is the one fact this function takes
+  // from the claim's schema id: the operator's choice, sealed at `report` and recorded nowhere
+  // else. Every capability the bundle then DECLARES is derived below from the run's own records.
+  const composedGeneration = claim.claimSchema === COMPOSED_CLAIM_PACKAGE_SCHEMA_ID;
   // Both binary allocations project the same qualification and carry the same `qualification.json`:
   // claim-package/5 is /2 plus the anchors section (issue #3205). Whether the run is ALSO anchored
   // is read below from the run's own recorded anchors, never from the claim's schema id.
@@ -325,7 +339,11 @@ function recordClosure(input: MaterializeBundleInput): {
     // claim-package/6 is /5 plus a disclosure section (issue #2839): same projection, same
     // `qualification.json`. Whether the run is also disclosed is read below from the run's own
     // sealed declaration, never from the claim's schema id.
-    || claim.claimSchema === DISCLOSED_CLAIM_PACKAGE_SCHEMA_ID;
+    || claim.claimSchema === DISCLOSED_CLAIM_PACKAGE_SCHEMA_ID
+    // The composed claim carries one id for every vector, so it says whether it projects a
+    // qualification by carrying the section (issue #3403). The guard below binds that to the
+    // sealed Report's method exactly as it binds the three ids above.
+    || (composedGeneration && claim.qualification !== undefined);
   if (binaryQualification !== (report.method.id === BENCHMARKING_METHOD_IDS.binaryInstrument)) {
     refuse("record-integrity", "claim-package.json", "claim schema and sealed Report method disagree on binary qualification");
   }
@@ -383,11 +401,15 @@ function recordClosure(input: MaterializeBundleInput): {
   // contents, for the same reason the anchors section is: an undisclosed claim inside a disclosed
   // closure is exactly as wrong as a disclosed claim whose section drifted.
   const disclosureCarriage = readRunDisclosureCarriage(workspaceDir, runState);
+  const importedCarriage = loadPublicExternalImport(workspaceDir, draftId, runState);
   // A run publishes one bundle per analysis. Only the QUALIFICATION bundle can be disclosed, because
   // `/8` is the one disclosed cell; a sibling headline or comparison analysis publishes on its own
   // closure without the section, exactly as it did before this feature existed.
-  const disclosed = disclosureCarriage !== undefined && anchored && binaryQualification;
-  if (disclosureCarriage !== undefined && binaryQualification && !anchored) {
+  //
+  // The composed generation has no such cell to run out of: its registry lets the record ride any
+  // qualification bundle, anchored or not, so there the guard below never fires (issue #3403).
+  const disclosed = disclosureCarriage !== undefined && binaryQualification && (anchored || composedGeneration);
+  if (disclosureCarriage !== undefined && binaryQualification && !anchored && !composedGeneration) {
     // The one enumerated cell this closure occupies. Refusing loudly here rather than inventing a
     // second disclosed allocation is deliberate: every extra cell doubles the enumeration that the
     // capability-composition design (issue #2889) exists to replace, and the flagship case is
@@ -412,6 +434,28 @@ function recordClosure(input: MaterializeBundleInput): {
       + " — a declaration made or replaced after the run was reported is recorded, but this claim"
       + " predates it and cannot be republished as though it did not",
     );
+  }
+
+  // ── The composed claim's task-selection section (issue #3416) ──────────────────────────────
+  //
+  // The Run's `task-selection/v1` declaration is sealed at lock, so it cannot drift after `report`;
+  // what can is a composed claim reported before the capability existed, which carries no section
+  // for a Run that declares one. Its bundle would declare the capability over a claim that does not
+  // state it, and every reader would refuse it. Refused here instead, where the operator can act.
+  if (composedGeneration) {
+    const storedTaskSelection = (claim as { readonly taskSelection?: unknown }).taskSelection;
+    const expectedTaskSelection = deriveClaimTaskSelection(run);
+    if (!Buffer.from(canonicalJsonBytes({ taskSelection: storedTaskSelection ?? null } as never)).equals(
+      Buffer.from(canonicalJsonBytes({ taskSelection: expectedTaskSelection ?? null } as never)),
+    )) {
+      refuse(
+        "record-integrity",
+        "claim-package.json",
+        "the sealed claim's taskSelection section is not the projection of the task-selection/v1"
+        + " declaration this run sealed at lock; the claim was reported before the task-selection"
+        + " capability existed, and a composed bundle cannot state who chose its tasks without it",
+      );
+    }
   }
 
   const files = new Map<string, Uint8Array>([
@@ -1065,6 +1109,9 @@ function recordClosure(input: MaterializeBundleInput): {
     })
     : BundleTrustSchema.parse({ format: BUNDLE_TRUST_FORMAT, ...trustBase });
   files.set("trust/public-keys.json", canonicalJsonBytes(trust));
+  if (composedGeneration && importedCarriage !== undefined) {
+    files.set(EXTERNAL_IMPORT_BUNDLE_MEMBER, importedCarriage.bytes);
+  }
   const dissentCellKeys = assemblyCells
     .filter((cell) => new Set(cell.verdicts.map((verdict) => verdict.verdict)).size > 1)
     .map((cell) => cell.cellKey)
@@ -1077,16 +1124,24 @@ function recordClosure(input: MaterializeBundleInput): {
       record.sha256,
       getSealedBytes(workspaceDir, record.sha256),
     ])),
+    // The Terminal-Bench 2.1 projector is keyed on the claim section `report` sealed, the same
+    // fact the checker keys it on, so the page rendered here is the page it rebuilds. A claim
+    // sealed in a rollback format carries no such section and renders the page it always did.
+    ...(claim.terminalBench21Comparability === undefined ? {} : { officialSuite: claim.terminalBench21Comparability }),
   });
   // Hoisted above the render because `buildPublicAssets` now needs it: the format selects which
   // presentation generation's page is rendered, and the verifier byte-compares the result against
-  // the same selection read from `bundle.json`. THE EMITTED FORMAT IS UNCHANGED -- this is the
-  // same expression the return below used to compute inline, moved, not edited. No run emits
-  // `/10`: its claim seals `PUBLIC_BUNDLE_V10_VERIFICATION_COMMAND`, a released reader that
-  // predates `/10` and refuses it at manifest parse, so the bundle would be permanently
-  // unverifiable under its own instruction (issue #4191). The producer flips in the change that
-  // pins `/10` to the release serving it.
-  const format = anchored
+  // the same selection read from `bundle.json`.
+  //
+  // D1 clean cutover (issue #3405): a run whose sealed claim is the composed generation emits
+  // `/10` and states capability in its vector rather than in the choice of number (issue #3403).
+  // The vector comes from the registry's activation predicates over the facts derived above --
+  // the same facts, and the same predicates, `report` sealed the claim's sections from. An
+  // imported run is a fourth fact (issue #3417), and a Run declaring its task selection a fifth
+  // (issue #3416). A Benchmark carrying the official Terminal-Bench 2.1 slate is a sixth, and with
+  // the import it declares `terminal-bench-2-1-comparability`. `composedFormat: false` at `report`
+  // still seals a legacy claim, and this function then emits the enumerated cell that claim implies.
+  const legacyFormat = anchored
     ? binaryQualification
       ? disclosed
         ? BUNDLE_V8_FORMAT
@@ -1095,7 +1150,8 @@ function recordClosure(input: MaterializeBundleInput): {
     : binaryQualification
       ? BUNDLE_V4_FORMAT
       : BUNDLE_FORMAT;
-  for (const [path, bytes] of Object.entries(buildPublicAssets({
+  const format = composedGeneration ? BUNDLE_V10_FORMAT : legacyFormat;
+  const assetFacts = {
     format,
     claim,
     matrix,
@@ -1104,22 +1160,74 @@ function recordClosure(input: MaterializeBundleInput): {
     matrixSha256: runState.matrixSha256,
     recordSha256s: evidenceCatalog.records.map((record) => record.sha256),
     dissentCellKeys,
-    comparison,
-    ...(binaryAssetQualification === undefined ? {} : { binaryQualification: binaryAssetQualification }),
-  }))) {
+  };
+  // One profile per input (#3331): the qualification path never carries a comparison key, and the
+  // comparison path never carries a binaryQualification key.
+  let publicAssets: ReturnType<typeof buildPublicAssets>;
+  if (binaryAssetQualification !== undefined) {
+    publicAssets = buildPublicAssets({ ...assetFacts, binaryQualification: binaryAssetQualification });
+  } else if (comparison !== undefined) {
+    publicAssets = buildPublicAssets({ ...assetFacts, comparison });
+  } else {
+    // Unreachable: `binaryAssetQualification` is assigned unconditionally on the qualification
+    // path and `comparison` on every other one, so both-absent is unsatisfiable. Kept as a type
+    // narrowing for the one-profile union, not a new runtime branch.
+    refuse(
+      "record-integrity",
+      "bundle.presentation",
+      "comparison public assets require the producer-derived comparison projection",
+    );
+  }
+  for (const [path, bytes] of Object.entries(publicAssets)) {
     files.set(path, bytes);
   }
   return {
     files,
     evidenceRecords,
-    // Three independent axes: carrying an anchor moves a bundle onto an anchored closure,
-    // projecting a binary qualification moves it onto a qualification closure, and declaring a
-    // disclosure record moves it onto the disclosed one. Everything else emits exactly the version
-    // it emitted before any of these features existed, byte for byte. Derived above, where the
-    // presentation render also reads it -- one selection, so the manifest and the page can never
-    // disagree about which generation this bundle is.
-    format,
+    // The enumerated-cell axes stay independent: carrying an anchor, projecting a binary
+    // qualification, declaring a disclosure record. `external-import` is additive and has no
+    // pre-composition cell. Everything else emits exactly the version it emitted before any of
+    // these features existed, byte for byte. Derived above, where the presentation render also
+    // reads it -- one selection, so the manifest and the page can never disagree about which
+    // generation this bundle is.
+    ...(composedGeneration
+      ? {
+        format: BUNDLE_V10_FORMAT,
+        capabilities: activeCapabilityVector({
+          anchoredClosure: anchored,
+          projectsBinaryQualification: binaryQualification,
+          declaresDisclosure: disclosureCarriage !== undefined,
+          importedRun: importedCarriage !== undefined,
+          declaresTaskSelection: deriveClaimTaskSelection(run) !== undefined,
+          officialTerminalBench21Slate: carriesOfficialTerminalBench21Slate(benchmark),
+        }),
+      }
+      : { format: legacyFormat }),
   };
+}
+
+/** How many times to try creating the stage directory when the parent keeps disappearing. */
+const STAGE_CREATE_ATTEMPTS = 5;
+
+/** Creates the stage directory, and the `public-bundles` parent with it when it is missing.
+ *
+ * Staging runs outside the publication lock, and a publisher that was refused removes an EMPTY
+ * `public-bundles` directory on its way out (`runPublish`, issue #4941). A concurrent stager can
+ * therefore find the parent gone. A recursive `mkdir` recreates it, but creating the parent and the
+ * stage are two filesystem calls, so a removal landing between them surfaces as `ENOENT`; that is
+ * the only outcome retried, because the parent exists again by the next attempt. Each retry is paid
+ * for by another publisher's completed refusal, and the bound keeps a path that stays missing for
+ * any other reason from looping. The stage name is a fresh UUID, so `recursive` cannot adopt a
+ * directory that belongs to anyone else. */
+function createStageDirectory(stage: string): void {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      mkdirSync(stage, { recursive: true });
+      return;
+    } catch (cause) {
+      if (nodeCode(cause) !== "ENOENT" || attempt >= STAGE_CREATE_ATTEMPTS) throw cause;
+    }
+  }
 }
 
 export function materializePublicBundle(
@@ -1127,9 +1235,8 @@ export function materializePublicBundle(
   deps: MaterializeBundleDeps = {},
 ): MaterializedBundle {
   const parent = publicBundlesDir(input.workspaceDir, input.draftId);
-  mkdirSync(parent, { recursive: true });
   const stage = join(parent, `.stage-${randomUUID()}`);
-  mkdirSync(stage, { recursive: false });
+  createStageDirectory(stage);
   let renamed = false;
   try {
     const closure = recordClosure(input);
@@ -1142,7 +1249,13 @@ export function materializePublicBundle(
       }
       atomicWriteFileSync(join(stage, ...path.split("/")), bytes);
     }
-    const built = buildBundleManifest(stage, paths, { format: closure.format });
+    const built = buildBundleManifest(
+      stage,
+      paths,
+      closure.format === BUNDLE_V10_FORMAT
+        ? { format: closure.format, capabilities: closure.capabilities }
+        : { format: closure.format },
+    );
     atomicWriteFileSync(join(stage, "bundle.json"), built.bytes);
     fsyncDirectorySync(stage);
     const target = publicBundlePath(input.workspaceDir, input.draftId, built.identity);
@@ -1160,10 +1273,10 @@ export function materializePublicBundle(
         refuse("conflict", "bundle.target", "the digest-addressed publication target is occupied by different bytes; refusing to overwrite it");
       }
       deps.afterRename?.();
-      return { bundleDir: target, identity: existing.identity, files: existing.manifest.files.map((file) => file.path), adopted: true };
+      return { bundleDir: target, identity: existing.identity, files: existing.manifest.files.map((file) => file.path) };
     }
     deps.afterRename?.();
-    return { bundleDir: target, identity: built.identity, files: built.manifest.files.map((file) => file.path), adopted: false };
+    return { bundleDir: target, identity: built.identity, files: built.manifest.files.map((file) => file.path) };
   } finally {
     if (!renamed && existsSync(stage)) rmSync(stage, { recursive: true, force: true });
   }

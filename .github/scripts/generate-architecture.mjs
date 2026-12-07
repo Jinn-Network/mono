@@ -8,10 +8,12 @@ import {
   readdirSync,
   rmSync,
   writeFileSync,
+  existsSync,
+  realpathSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import { ARCHITECTURE_OWNERS_PATH, committedOwnershipView, validateArchitectureControl } from './architecture-control.mjs';
 import { canonicalJsonBytes } from './build-prepublication-bundle.mjs';
@@ -306,7 +308,7 @@ export function renderArchitectureMarkdown(report) {
       `| ${groupId} | ${group.packages.length} | ${cell(group.requiredGateIds)} | ${cell(group.publishPolicies)} | ${group.stackPublished} | ${group.canary} | ${group.stable} |`
     )),
     '',
-    `The exact ${report.release.stackPublished.packages.length}-package trusted-publisher set is the union of stack-published groups. Receipt-gated canary publication is enabled for every stack-published group. **Stable publication is disabled until live \`spec.jinn.network\` profile hosting verification passes.** The ${report.release.experimentalPolicy.packages.length} \`experimental-policy\` packages remain disabled. Legacy and product lines publish independently or remain private/never-published according to the catalog.`,
+    `The exact ${report.release.stackPublished.trustedPublishers.length}-package trusted-publisher set is the union of canary-eligible groups: the ${report.release.stackPublished.packages.length} stack-published packages plus every canary-only group, which publishes npm canaries but is never stack-published or served at \`spec.jinn.network\`. Receipt-gated canary publication is enabled for every canary-eligible group. **Stable publication is disabled until live \`spec.jinn.network\` profile hosting verification passes.** The ${report.release.experimentalPolicy.packages.length} \`experimental-policy\` packages remain disabled. Legacy and product lines publish independently or remain private/never-published according to the catalog.`,
     '',
     '| Package | Workflow | Environment field |',
     '| --- | --- | --- |',
@@ -495,7 +497,11 @@ function parseArgs(argv) {
   return parsed;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (
+  process.argv[1] &&
+  existsSync(process.argv[1]) &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+) {
   try {
     const options = parseArgs(process.argv.slice(2));
     const outDir = options.outDir ?? resolve(options.repoRoot, GENERATED_DIRECTORY);

@@ -11,6 +11,7 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { PRODUCT_BRANDING } from "@/lib/branding";
 import { GUI_SERVER_ACTIONS } from "@/lib/server/gui-action-registry";
 import { loadResultsView } from "@/lib/server/view-models";
+import { presentProtocolText } from "@/lib/present-protocol-profile";
 
 const ATTRITION_FIELDS = ["expected", "judged", "unjudged", "unscorable", "expired", "invalidated", "excluded", "replacements"] as const;
 const AXES = ["harness", "model", "loadout", "isolation"] as const;
@@ -52,7 +53,9 @@ interface PresentedComparisonParameters {
 
 function formatFact(value: unknown): string {
   if (value === null) return "null";
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return String(value);
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return presentProtocolText(String(value));
+  }
   if (Array.isArray(value)) return value.map(formatFact).join(", ");
   if (typeof value === "object") {
     return Object.entries(value as Readonly<Record<string, unknown>>)
@@ -218,6 +221,10 @@ function ExcludedFromDeclared({ value }: { readonly value: number | undefined })
  * `accounting` is `undefined` when the caller has no per-arm accounting it can attribute to this
  * headline. Every arm then withholds its strict number, which is what `armDenominators` already
  * does for an arm the accounting does not carry.
+ *
+ * An arm with `n` 0 states no rate and no interval. `wilson@1` seals `0.0000` for all three, and
+ * shown as sealed that reads as an arm that failed every task when it was never scored. The stored
+ * records are not changed.
  */
 function HeadlineByArm({
   caption,
@@ -233,7 +240,7 @@ function HeadlineByArm({
   const denominators = armDenominators(arms, accounting ?? NO_ACCOUNTING);
   return <div tabIndex={0} aria-label={ariaLabel} className="min-w-0 max-w-full overflow-x-auto"><table className="w-max min-w-full text-left text-sm"><caption className="pb-2 text-left font-semibold">{caption}</caption><thead><tr><th scope="col">Arm</th><th scope="col">Judged n</th><th scope="col">All planned slots</th><th scope="col">Not in the denominator</th><th scope="col">Pass rate</th><th scope="col">Wilson interval</th></tr></thead><tbody>{arms.map((arm, index) => {
     const pair = denominators[index]!;
-    return <tr key={arm.armId} className="border-t"><th scope="row" className="py-2 pr-4">{arm.armId}</th><td>{pair.declared}</td><td>{pair.allSlots ?? "Not stated"}</td><td><ExcludedFromDeclared value={pair.excludedFromDeclared} /></td><td>{arm.passRate}</td><td>{arm.low} to {arm.high}</td></tr>;
+    return <tr key={arm.armId} className="border-t"><th scope="row" className="py-2 pr-4">{arm.armId}</th><td>{pair.declared}</td><td>{pair.allSlots ?? "Not stated"}</td><td><ExcludedFromDeclared value={pair.excludedFromDeclared} /></td><td>{arm.n === 0 ? "No rate is stated" : arm.passRate}</td><td>{arm.n === 0 ? "Not stated" : <>{arm.low} to {arm.high}</>}</td></tr>;
   })}</tbody></table></div>;
 }
 
@@ -362,7 +369,7 @@ function StoredReportResults({ report }: { readonly report: RunResultsReport }) 
 function Report({ report, attrition }: { readonly report: RunResultsReport; readonly attrition: RunResultsDocument["attrition"] }) {
   return <section aria-labelledby="report-heading" className="min-w-0 space-y-6">
     <Card className="min-w-0 overflow-hidden"><CardHeader><h2 id="report-heading" className="text-xl font-semibold">Sealed report</h2></CardHeader><CardContent className="min-w-0 space-y-5 [overflow-wrap:anywhere]">
-      <dl className="grid min-w-0 gap-3 sm:grid-cols-2"><div><dt className="font-medium">Report digest</dt><dd><Digest>{report.reportSha256}</Digest></dd></div><div><dt className="font-medium">Envelope digest</dt><dd><Digest>{report.reportEnvelopeSha256}</Digest></dd></div><div><dt className="font-medium">Method</dt><dd>{report.record.method.id} version {report.record.method.version}</dd></div><div><dt className="font-medium">Method parameters</dt><dd>{formatFact(report.record.method.parameters)}</dd></div><div><dt className="font-medium">Preregistered</dt><dd>{report.record.preregistered === true ? "Yes" : "No"}</dd></div><div><dt className="font-medium">Report disclosures</dt><dd>{report.record.disclosures.perSubject.length} subject disclosure block(s)</dd></div></dl>
+      <dl className="grid min-w-0 gap-3 sm:grid-cols-2"><div><dt className="font-medium">Report digest</dt><dd><Digest>{report.reportSha256}</Digest></dd></div><div><dt className="font-medium">Envelope digest</dt><dd><Digest>{report.reportEnvelopeSha256}</Digest></dd></div><div><dt className="font-medium">Method</dt><dd>{presentProtocolText(report.record.method.id)} version {report.record.method.version}</dd></div><div><dt className="font-medium">Method parameters</dt><dd>{formatFact(report.record.method.parameters)}</dd></div><div><dt className="font-medium">Preregistered</dt><dd>{report.record.preregistered === true ? "Yes" : "No"}</dd></div><div><dt className="font-medium">Report disclosures</dt><dd>{report.record.disclosures.perSubject.length} subject disclosure block(s)</dd></div></dl>
       <StoredReportResults report={report} />
       <div className="min-w-0"><h3 className="font-semibold">Stored report per-subject disclosures</h3><ol className="min-w-0 list-decimal pl-5 [overflow-wrap:anywhere]">{report.record.disclosures.perSubject.map((disclosure: unknown, index: number) => <li className="min-w-0 break-words" key={index}>{formatFact(disclosure)}</li>)}</ol></div>
       <div role="status" className="rounded-md border p-3"><p className="font-semibold">Signature / verification status: {report.verification.status}</p><p>{report.verification.detail}</p></div>

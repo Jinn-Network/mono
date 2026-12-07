@@ -2,11 +2,14 @@ import { createPublicKey, verify as cryptoVerify, type KeyObject } from 'node:cr
 import { lstat, readFile } from 'node:fs/promises';
 import bs58 from 'bs58';
 import {
+  compareCalendarStrictRfc3339Instants,
+  didPkh,
   dssePreAuthEncoding,
   parseExactDsseEnvelope,
   recordDigest,
   recoverEip191Address,
   resolveBindingForAgent,
+  TRUST_REVOCATION_MEDIA_TYPE,
   validateKeyBinding,
   validateRevocation,
   verifyEnvelopeBinding,
@@ -15,6 +18,7 @@ import {
   type BindingResolver,
   type DsseChainVerifier,
   type EoaCeremonyEvidence,
+  type KeyBinding,
   type PolicyCheckInput,
   type Sha256Digest,
   type WitnessVerifier,
@@ -130,7 +134,29 @@ function decodeSignature(value: string): Uint8Array | undefined {
   }
 }
 
-/** Real Ed25519/multicodec DSSE verification; key IDs are never accepted by declaration alone. */
+/**
+ * Key authority section 8, "An account's signature": an account signs a revocation with a DSSE
+ * signature whose keyid is its `did:pkh`, a 65-byte EIP-191 `personal_sign` signature over the
+ * pre-authentication encoding, recovering to that account. The text defines it for a revocation and
+ * for no other record, so nothing else takes one. Without this, no voucher account's revocation
+ * could take effect on the native path, and a role binding, which holds no `bindings` scope, could
+ * then be revoked by no one.
+ */
+function accountSignatureValid(payloadType: string, pae: Uint8Array, keyid: string, sig: string): boolean {
+  if (payloadType !== TRUST_REVOCATION_MEDIA_TYPE) return false;
+  const chainId = /^did:pkh:eip155:([0-9]+):0x[0-9a-fA-F]{40}$/u.exec(keyid)?.[1];
+  if (chainId === undefined) return false;
+  try {
+    return didPkh(chainId, recoverEip191Address(pae, new Uint8Array(Buffer.from(sig, 'base64')))) === keyid;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Real DSSE verification; key IDs are never accepted by declaration alone. Ed25519 `did:key`
+ * signatures on any record, and an account's `did:pkh` signature on a revocation.
+ */
 export const verifyNativeDsse: DsseChainVerifier = (envelopeBytes) => {
   try {
     const envelope = parseExactDsseEnvelope(envelopeBytes);
@@ -138,6 +164,10 @@ export const verifyNativeDsse: DsseChainVerifier = (envelopeBytes) => {
     const valid = new Set<string>();
     for (const signature of envelope.signatures) {
       if (signature.keyid === undefined) continue;
+      if (signature.keyid.startsWith('did:pkh:')) {
+        if (accountSignatureValid(envelope.payloadType, pae, signature.keyid, signature.sig)) valid.add(signature.keyid);
+        continue;
+      }
       const bytes = decodeSignature(signature.sig);
       if (bytes === undefined) continue;
       try {
@@ -378,6 +408,8 @@ export async function openNativeTrustCatalog(input: {
     bindings: store,
     anchors: anchorResolver,
     requireAnchors: true,
+    recordSignedByItsKey: ({ binding, envelopeBytes }) =>
+      verifyNativeDsse(envelopeBytes).validSignerKeyids.includes(binding.key.didKey),
     onConflict: (conflict) => conflicts.push(conflict),
   });
   const policyFor = (purpose: string): PolicyCheckInput => {
@@ -387,34 +419,39 @@ export async function openNativeTrustCatalog(input: {
   };
 
   /**
-   * `authorize`'s two outcomes. A candidate binding can fail to authorize a family for two
-   * categorically different reasons, and the two consumers of this authority want OPPOSITE
-   * behaviour on them (issue #2525):
+   * `authorize`'s outcomes. A candidate binding can fail to authorize a family for categorically
+   * different reasons, and the two consumers of this authority want OPPOSITE behavior on some of
+   * them (issues #2525, #5212):
    *
-   *  - **not trustworthy** — bad signature, unresolvable pair (wrong agent / not-yet-effective /
-   *    expired), failed ceremony, broken consent chain, revoked, policy-rejected, or conflicting
-   *    bindings. Nobody may ever proceed past one of these, so `authorize` THROWS: there is no
-   *    "return a value the caller might ignore" for an untrustworthy binding.
-   *  - **not scoped for this family** — the binding is fully valid and fully verified, it simply
-   *    does not carry `family` in its scope. That is trust-core's `scope-violation` (`verify.ts`
-   *    step 4, the ONLY site that produces that reason), and it is an ordinary, expected fact about
-   *    a correctly minted multi-scope agent: the native ceremony mints one narrowly scoped key per
-   *    role, so exactly one of an agent's keys covers any given family and the rest do not.
+   *  - **not trustworthy**: bad signature, wrong agent, failed ceremony, broken consent chain,
+   *    policy-rejected, or conflicting bindings. Nobody may ever proceed past one of these, so
+   *    `authorize` THROWS: there is no "return a value the caller might ignore" for an
+   *    untrustworthy binding.
+   *  - **not this key, here and now**: the binding is authentic, but the key does not sign
+   *    `family` at `atTime`. That is trust-core's `scope-violation` (the binding does not carry
+   *    `family`; the native ceremony mints one narrowly scoped key per role, so most of an Agent's
+   *    keys do not cover any given family), trust-core's `revoked` (an authorized revocation took
+   *    effect at or before `atTime`), or no binding of the pair in effect at `atTime`.
    *
-   * `authorize` therefore RETURNS the second case rather than throwing it, and each caller decides:
-   * `verified` (a call site that names one specific key and demands that key cover the family)
-   * re-raises it verbatim; `resolverFor` (whose consumer ENUMERATES an agent's keys looking for the
-   * one that covers the family) skips the candidate and keeps going.
+   * `authorize` therefore RETURNS the second kind, with the refusal a caller that needs this key
+   * throws, and each caller decides: `verified` (a call site that names one specific key and
+   * demands that key cover the family) throws it verbatim; `resolverFor` (whose consumer
+   * ENUMERATES an Agent's keys and keeps the ones that apply) skips the candidate and keeps going,
+   * once it has shown a pair that resolves nothing at `atTime` is out of window rather than absent.
    *
-   * The discriminator is trust-core's own typed `VerificationFailureReason`, never a string match
-   * on a message: `scope-violation` is emitted at exactly one place in `verifyEnvelopeBinding`, and
-   * only after step 1 (DSSE signature), step 2 (resolve for this exact key+agent), step 3
-   * (ceremony) and the validity-window checks have all already PASSED. So reaching this branch is
-   * itself proof the candidate is authentic and current — the only thing it lacks is this family.
+   * The discriminator is trust-core's own typed `VerificationFailureReason` and the resolver's
+   * `null`, never a string match on a message. `verifyEnvelopeBinding` reaches `scope-violation`
+   * only after the DSSE signature, the resolution for this exact key and Agent, the ceremony and
+   * the validity window have PASSED, and `revoked` only after the scope and the consent chain have
+   * too.
    */
   type BindingAuthorization =
     | { readonly authorized: true; readonly bindingDigest: `sha256:${string}` }
-    | { readonly authorized: false; readonly outOfScopeDetail: string };
+    | {
+      readonly authorized: false;
+      readonly reason: 'scope-violation' | 'revoked' | 'binding-not-resolved';
+      readonly refusal: string;
+    };
 
   async function authorize(inputValue: {
     readonly key: string;
@@ -432,7 +469,9 @@ export async function openNativeTrustCatalog(input: {
     if (conflicts.length !== conflictCount) {
       throw new NativeTrustCatalogError(`conflicting bindings for ${inputValue.key} and ${inputValue.agent}`);
     }
-    if (resolved === null) throw new NativeTrustCatalogError(`binding did not resolve for ${inputValue.key}`);
+    if (resolved === null) {
+      return { authorized: false, reason: 'binding-not-resolved', refusal: `binding did not resolve for ${inputValue.key}` };
+    }
     const outcome = await verifyEnvelopeBinding({
       envelopeBytes: resolved.envelopeBytes,
       key: inputValue.key,
@@ -447,8 +486,11 @@ export async function openNativeTrustCatalog(input: {
     });
     if (!outcome.ok || outcome.resolvedBinding === undefined) {
       const detail = `${outcome.reason ?? 'unknown'}${outcome.detail === undefined ? '' : ` (${outcome.detail})`}`;
-      if (outcome.reason === 'scope-violation') return { authorized: false, outOfScopeDetail: detail };
-      throw new NativeTrustCatalogError(`binding authority refused for ${inputValue.key}: ${detail}`);
+      const refusal = `binding authority refused for ${inputValue.key}: ${detail}`;
+      if (outcome.reason === 'scope-violation' || outcome.reason === 'revoked') {
+        return { authorized: false, reason: outcome.reason, refusal };
+      }
+      throw new NativeTrustCatalogError(refusal);
     }
     return { authorized: true, bindingDigest: outcome.resolvedBinding.bindingDigest };
   }
@@ -461,10 +503,47 @@ export async function openNativeTrustCatalog(input: {
     readonly atTime: string;
   }): Promise<{ readonly bindingDigest: `sha256:${string}` }> {
     const outcome = await authorize(inputValue);
-    if (!outcome.authorized) {
-      throw new NativeTrustCatalogError(`binding authority refused for ${inputValue.key}: ${outcome.outOfScopeDetail}`);
-    }
+    if (!outcome.authorized) throw new NativeTrustCatalogError(outcome.refusal);
     return { bindingDigest: outcome.bindingDigest };
+  }
+
+  /** §7.3's `max(validFrom, earliest anchor time)`, over the finalized anchors read above. */
+  function effectiveStartOf(binding: KeyBinding): string | undefined {
+    let earliest: string | undefined;
+    for (const { digest } of binding.anchors) {
+      const anchorTime = anchors.get(digest)?.anchorTime;
+      if (anchorTime === undefined) continue;
+      if (earliest === undefined || compareCalendarStrictRfc3339Instants(anchorTime, earliest) === -1) earliest = anchorTime;
+    }
+    if (earliest === undefined) return undefined;
+    return compareCalendarStrictRfc3339Instants(binding.validFrom, earliest) === 1 ? binding.validFrom : earliest;
+  }
+
+  /**
+   * Whether a pair that resolves nothing at the instant asked is authentic at an instant one of
+   * its bindings is in effect, which makes it out of window then (expired, or not yet in effect)
+   * rather than absent. `authorize` runs in full at each such instant and its throws propagate, so
+   * an out-of-window binding with a failing ceremony, a broken consent chain, a conflict or a
+   * policy refusal still stops the consumer, and a key with no record it signed is still refused.
+   * The skip rests on the binding resolver resolving the pair at that instant, so a start computed
+   * wrongly can leave a key refused but cannot skip one that is in effect at no instant.
+   */
+  async function inEffectAtAnotherInstant(inputValue: {
+    readonly key: string;
+    readonly agent: string;
+    readonly family: string;
+    readonly purpose: string;
+  }): Promise<boolean> {
+    let inEffect = false;
+    for (const { binding } of bindings) {
+      if (binding.key.didKey !== inputValue.key || binding.agent !== inputValue.agent) continue;
+      const start = effectiveStartOf(binding);
+      if (start === undefined) continue;
+      // eslint-disable-next-line no-await-in-loop -- a pair has few bindings; each check reads the catalog.
+      const outcome = await authorize({ ...inputValue, atTime: start });
+      if (outcome.authorized || outcome.reason !== 'binding-not-resolved') inEffect = true;
+    }
+    return inEffect;
   }
 
   return {
@@ -484,9 +563,13 @@ export async function openNativeTrustCatalog(input: {
     },
     assertFresh,
     candidateKeys(agent) {
+      // The discovery trust adapter's `everBound` resolves each key at `probeAt`, so it must be an
+      // instant the binding is in effect: its effective start, which is later than `validFrom` when
+      // the binding's earliest anchor is (#5243). The opener above observed every binding's anchors,
+      // so the start is always defined; `validFrom` is only the type's fallback.
       return bindings.filter(({ binding }) => binding.agent === agent).map(({ binding }) => ({
         keyid: binding.key.didKey,
-        probeAt: binding.validFrom,
+        probeAt: effectiveStartOf(binding) ?? binding.validFrom,
       }));
     },
     policy: policyFor,
@@ -593,19 +676,26 @@ export async function openNativeTrustCatalog(input: {
      * answer `BindingResolver` already gives for an unknown pair — and enumeration continues to the
      * key that does cover `family`. Throwing there aborted the whole enumeration on candidate #1
      * and made every multi-scope agent unconsumable (issue #2525, live DR-2026-08-05 round 4).
+     * A key revoked at the instant asked, or out of window at it, is `null` for the same reason:
+     * throwing on one revoked or expired discovery key refused every read of the Agent, including
+     * what its other, valid discovery keys signed (issue #5212). `null` is never the binding, so
+     * nothing such a key signs verifies at an instant it is not in effect.
      *
-     * `null` here is a SKIP and nothing else: every other refusal — invalid signature, wrong agent,
-     * failed ceremony, out-of-window, broken consent chain, revoked, policy-rejected, conflicting
-     * bindings — still throws out of `authorize`, so it propagates through this resolver and stops
-     * the consumer loud rather than degrading it into a silent filter. See `authorize`'s doc for
-     * why the discriminator is sound.
+     * `null` here is a SKIP and nothing else. Every other refusal (invalid signature, wrong agent,
+     * failed ceremony, broken consent chain, policy-rejected, conflicting bindings, or a key with
+     * no binding of the pair in effect at any instant) still throws, so it propagates through this
+     * resolver and stops the consumer loud rather than degrading it into a silent filter. That holds
+     * for an out-of-window key too: see `inEffectAtAnotherInstant`. See `authorize`'s doc for why
+     * the discriminator is sound.
      */
     resolverFor({ family, purpose }) {
       return {
         async resolveBinding(query, atTime) {
           const outcome = await authorize({ ...query, family, purpose, atTime });
-          if (!outcome.authorized) return null;
-          return bindingResolver.resolveBinding(query, atTime);
+          if (outcome.authorized) return bindingResolver.resolveBinding(query, atTime);
+          if (outcome.reason !== 'binding-not-resolved') return null;
+          if (await inEffectAtAnotherInstant({ ...query, family, purpose })) return null;
+          throw new NativeTrustCatalogError(outcome.refusal);
         },
       };
     },

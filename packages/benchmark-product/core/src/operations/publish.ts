@@ -1,4 +1,10 @@
-import { rmSync } from "node:fs";
+import { existsSync, rmSync, rmdirSync } from "node:fs";
+import { join } from "node:path";
+// `/5` is a format the verifier classifies and core never emits, so core keeps no copy of it: the
+// refusal sites below compare `verified.format`, which `verifyPublicBundle` returns typed by the
+// check package. Contrast `BUNDLE_V8_FORMAT` and `BUNDLE_V10_FORMAT` in `../bundle/manifest.js`,
+// which core emits and so must carry as independent copies.
+import { BUNDLE_V5_FORMAT } from "@colophon-claims/check";
 import type { DraftDocument } from "../domain/draft.js";
 import { transition } from "../domain/lifecycle.js";
 import { refuse } from "../errors.js";
@@ -6,9 +12,8 @@ import { atomicWriteFileSync } from "../fs/atomic.js";
 import { materializePublicBundle, type MaterializeBundleDeps } from "../bundle/materialize.js";
 import { verifyPublicBundle, type PublicBundleVerificationCheck } from "../bundle/verify.js";
 import { acquirePublicationLock, type PublicationLock } from "../run/publication-lock.js";
-import { externalRunImportMarker, importedRunPublicationRefusal } from "../run/imported-run.js";
 import { readRunState, requireRunState, writeRunState, type RunState } from "../run/state.js";
-import { draftPath, publicBundlePath } from "../workspace/layout.js";
+import { draftPath, publicBundlePath, publicBundlesDir } from "../workspace/layout.js";
 import type { OperationContext } from "./context.js";
 import { readDraftDocument } from "./drafts.js";
 import { operateAsync } from "./operate-async.js";
@@ -23,7 +28,13 @@ export interface RunPublishInput {
   readonly includeNativeArtifacts?: boolean;
 }
 
+/** Publication seams. `runPublish` owns inherited `onRenamed`: it records created directories for
+ * refusal cleanup and overrides any caller-supplied hook — the cleanup list is this operation's. */
 export interface RunPublishDeps extends MaterializeBundleDeps {
+  /** Race-test boundary after every bundle is materialized and verified, before the publication
+   * lock is taken. The only point at which a concurrent publisher that has ADOPTED a peer's
+   * directory can be observed after it has finished verifying it and before it can name it. */
+  readonly beforeLock?: () => void | Promise<void>;
   /** Fault-injection boundary after the final directory is durable, before RunState. */
   readonly beforeRunState?: () => void | Promise<void>;
   /** Race-test boundary while the publication lock is held and RunState is durable. */
@@ -90,7 +101,7 @@ async function materializeAndVerifyBundle(
     onRenamed: (bundleDir) => { created.push(bundleDir); },
   });
   const verified = await verifyPublicBundle(materialized.bundleDir);
-  if (verified.format === "benchmark-product-public-bundle/5") {
+  if (verified.format === BUNDLE_V5_FORMAT) {
     refuse("conflict", "bundle.json", "managed publication must materialize its frozen legacy bundle profile");
   }
   if (verified.identity !== materialized.identity) {
@@ -135,11 +146,13 @@ function bundleDirsNamedByRunState(workspaceDir: string, draftId: string): Reado
  * serializes publication, and skipping every directory that lock-held read finds named, keeps this
  * invocation's refusal from deleting a bundle a peer has already published.
  *
- * This NARROWS the race rather than closing it. Only the peer's `writeRunState` is inside the lock;
- * its adoption of the directory is not. A peer that has adopted but not yet named its bundle is
- * still invisible to the lock-held read, so `adopt → we take the lock and read → we remove →
- * peer takes the lock and names` remains reachable. Closing it needs adoption itself moved inside
- * the lock (or a materialization-side marker), which is a larger change to where bundles are built.
+ * The window that leaves is closed from the other end (issue #3242). Adoption still happens outside
+ * this lock and is still invisible to the read above — a peer that has adopted but not yet named its
+ * bundle cannot be seen here. It does not need to be: naming requires this same lock, so before
+ * `runPublish` writes RunState it re-checks, under the lock it holds, that every directory that
+ * write names is still on disk. The two critical sections cannot interleave. Either the peer names
+ * first, and this read finds the directory named and skips it; or this cleanup removes first, and
+ * the peer's check finds the directory gone and refuses rather than naming an absent one.
  *
  * `heldLock` is the caller's lock when the refusal happened inside the locked region; otherwise the
  * lock is acquired for the cleanup alone, under a short timeout — the caller is already returning a
@@ -167,6 +180,10 @@ async function removeRefusedBundles(
     for (const bundleDir of bundleDirs) {
       if (named.has(bundleDir)) continue;
       try {
+        // `bundle.json` goes first, on its own: `runPublish`'s under-lock gate reads its absence as
+        // "this directory is gone", so a removal that fails partway must never leave it behind a
+        // directory whose other files are already unlinked.
+        rmSync(join(bundleDir, "bundle.json"), { force: true });
         rmSync(bundleDir, { recursive: true, force: true });
       } catch {
         // Best effort.
@@ -174,6 +191,28 @@ async function removeRefusedBundles(
     }
   } finally {
     acquired?.release();
+  }
+}
+
+/** Removes the `public-bundles` parent a refused publication leaves behind, when nothing is in it
+ * (issue #4941). `materializePublicBundle` creates the parent before anything can refuse, so a
+ * refusal at any point leaves it behind, and the cleanup above only ever removes the bundle
+ * directories this invocation renamed into place.
+ *
+ * The removal is a plain `rmdir`, which the filesystem refuses unless the directory is empty. That
+ * is the whole safety argument, and it does not need the publication lock: a parent holding a
+ * published bundle, an adopted bundle, or a concurrent publisher's `.stage-*` directory is not
+ * empty and stays. A concurrent publisher that has made the parent but not yet its stage directory
+ * is the one window an empty parent can be removed under it; `materializePublicBundle` creates the
+ * stage recursively and tries again if the parent vanishes mid-call, so that window costs the peer
+ * a retry rather than a failure. Failure to remove is swallowed for the same reason as in
+ * `removeRefusedBundles`: the caller has a refusal to return, and an empty directory is the
+ * harmless outcome. */
+function removeEmptyPublicBundlesDir(workspaceDir: string, draftId: string): void {
+  try {
+    rmdirSync(publicBundlesDir(workspaceDir, draftId));
+  } catch {
+    // Not empty, or already gone: leave it.
   }
 }
 
@@ -194,20 +233,6 @@ export function runPublish(
       const document = readDraftDocument(clockedContext.workspaceDir, input.draftId);
       const runState = requireRunState(clockedContext.workspaceDir, input.draftId);
 
-      // An IMPORTED run (`run import`, #2979) never publishes — operator ruling, issue #3417. This
-      // is the FIRST thing this operation decides, ahead of every other branch, because it is the
-      // one refusal that is true of the run itself rather than of this invocation: it does not
-      // depend on the lifecycle state, on `includeNativeArtifacts`, on the workspace skeptic's
-      // three checks, or on whether a bundle already exists. Placing it above the
-      // `published-bundle` branch is deliberate: that branch re-verifies and re-announces an
-      // existing bundle, and a run this build refuses to publish must not be handed back a
-      // success envelope for one an older build materialized. See `../run/imported-run.ts` for why
-      // the sealed disclosure cannot be made honest inside the import feature.
-      const imported = externalRunImportMarker(clockedContext.workspaceDir, input.draftId, runState);
-      if (imported !== undefined) {
-        refuse("conflict", `runs.${input.draftId}.externalImport`, importedRunPublicationRefusal(input.draftId, imported));
-      }
-
       // A published bundle is immutable but remains readable and independently reverified. A
       // second `publish` call behaves exactly as it did before additionalAnalyses existed when
       // there are none; when there are, every additional bundle is reverified alongside the
@@ -219,7 +244,7 @@ export function runPublish(
         const bundleRelativePath = relativeBundlePath(input.draftId, runState.bundleIdentity);
         if (runState.bundleRelativePath !== bundleRelativePath) refuse("conflict", `runs.${input.draftId}`, "published draft has a non-canonical bundle target");
         const verified = await verifyPublicBundle(publicBundlePath(clockedContext.workspaceDir, input.draftId, runState.bundleIdentity));
-        if (verified.format === "benchmark-product-public-bundle/5") {
+        if (verified.format === BUNDLE_V5_FORMAT) {
           refuse("conflict", "bundle.json", "managed publication cannot adopt an evidence-native bundle identity");
         }
         if (verified.identity !== runState.bundleIdentity) {
@@ -233,7 +258,7 @@ export function runPublish(
             refuse("conflict", `runs.${input.draftId}`, `published draft has a non-canonical bundle target for "${entry.method}@${entry.version}"`);
           }
           const entryVerified = await verifyPublicBundle(publicBundlePath(clockedContext.workspaceDir, input.draftId, entry.bundleIdentity));
-          if (entryVerified.format === "benchmark-product-public-bundle/5") {
+          if (entryVerified.format === BUNDLE_V5_FORMAT) {
             refuse("conflict", "bundle.json", "managed publication cannot adopt an evidence-native bundle identity");
           }
           if (entryVerified.identity !== entry.bundleIdentity) {
@@ -320,6 +345,7 @@ export function runPublish(
           });
         }
 
+        await deps.beforeLock?.();
         publication = await acquirePublicationLock(clockedContext.workspaceDir, input.draftId);
         {
           const latestDocument = readDraftDocument(clockedContext.workspaceDir, input.draftId);
@@ -337,6 +363,23 @@ export function runPublish(
             const existing = (latestState.additionalBundles ?? []).find((candidate) => candidate.method === entry.method && candidate.version === entry.version);
             if (existing !== undefined && (existing.bundleIdentity !== entry.bundleIdentity || existing.bundleRelativePath !== entry.bundleRelativePath)) {
               refuse("conflict", "bundle.target", `RunState already names a different immutable public bundle for "${entry.method}@${entry.version}"`);
+            }
+          }
+          // Every directory the write below is about to name must still be on disk (issue #3242).
+          // Materialization, and so a peer's EEXIST adoption of a directory this invocation
+          // created, happens outside this lock, so a peer that has adopted but not yet named its
+          // bundle cannot be seen from inside it. It does not need to be: naming requires this same
+          // lock, so re-checking here is enough. Either this check runs first and
+          // `removeRefusedBundles` then finds the directory named and skips it, or the removal ran
+          // first and this refuses rather than naming a directory that is gone. `bundle.json` is
+          // written by every bundle format and `removeRefusedBundles` unlinks it before anything
+          // else, so its presence means no removal has started — strictly stronger than checking the
+          // directory, which survives a removal that fails partway. Deliberately not a
+          // re-verification: `verifyPublicBundle` already read these bytes, and re-hashing every
+          // file would lengthen the lock hold in proportion to bundle size.
+          for (const identity of [canonical.identity, ...additional.map((entry) => entry.bundleIdentity)]) {
+            if (!existsSync(join(publicBundlePath(clockedContext.workspaceDir, input.draftId, identity), "bundle.json"))) {
+              refuse("conflict", "bundle.target", "the immutable public bundle directory disappeared before publication completed");
             }
           }
           const publishedAt = latestDocument.state === "published-bundle"
@@ -382,7 +425,10 @@ export function runPublish(
           };
         }
       } catch (cause) {
-        if (!durable) await removeRefusedBundles(clockedContext.workspaceDir, input.draftId, created, publication);
+        if (!durable) {
+          await removeRefusedBundles(clockedContext.workspaceDir, input.draftId, created, publication);
+          removeEmptyPublicBundlesDir(clockedContext.workspaceDir, input.draftId);
+        }
         throw cause;
       } finally {
         publication?.release();

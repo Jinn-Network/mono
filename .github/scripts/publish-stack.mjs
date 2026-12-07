@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 
+import { existsSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   loadPlatformCatalog,
+  releaseGroupRewriteNames,
   resolveRequestedReleaseGroup,
-  stackPublishedRewriteNames,
 } from './platform-catalog.mjs';
 import {
   buildDependencyGraph,
@@ -56,7 +58,7 @@ export class EmptyPackageSetError extends Error {}
 export function buildPublishPlan({ repoRoot, mode, sha, releaseTag, releaseGroup } = {}) {
   const catalog = loadPlatformCatalog(repoRoot);
   const groupId = resolveRequestedReleaseGroup(catalog, releaseGroup);
-  const packages = discoverStackPackages(repoRoot, { releaseGroup: groupId });
+  const packages = discoverStackPackages(repoRoot, { releaseGroup: groupId, lane: mode });
   if (packages.length === 0) {
     throw new EmptyPackageSetError(`no packages found in catalog release group ${groupId}`);
   }
@@ -83,7 +85,7 @@ export function buildPublishPlan({ repoRoot, mode, sha, releaseTag, releaseGroup
     distTag,
     waves,
     releaseGroup: groupId,
-    inSetNames: stackPublishedRewriteNames(catalog, groupId),
+    inSetNames: releaseGroupRewriteNames(catalog, groupId, mode),
   };
 }
 
@@ -96,7 +98,11 @@ export function renderPlan(plan) {
   return lines.join('\n');
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+if (
+  process.argv[1] &&
+  existsSync(process.argv[1]) &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+) {
   try {
     const args = parsePublishArgs(process.argv.slice(2));
     if (!args.dryRun) {

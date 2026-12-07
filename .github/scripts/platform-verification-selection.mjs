@@ -1,6 +1,6 @@
 // Decides whether a pull request needs platform verification to run.
 //
-// `platform-verification.yml` fans into the union of stack-published domain lanes
+// `platform-verification.yml` fans into the union of canary-lane domain lanes
 // through `workflow_call`, and GitHub does not evaluate `paths:` filters for
 // `workflow_call` invocations. Every pull request therefore pays for those lanes
 // regardless of what changed.
@@ -14,8 +14,10 @@
 // The default is fail-safe. A changed path that maps to no catalogued package and
 // is not explicitly ignorable selects every lane.
 
+import { existsSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { loadCatalogPackages, loadPlatformCatalog, RUNTIME_DEPENDENCY_SECTIONS, stackPublishedReleaseGroupIds } from './platform-catalog.mjs';
+import { fileURLToPath } from 'node:url';
+import { laneReleaseGroupIds, loadCatalogPackages, loadPlatformCatalog, RUNTIME_DEPENDENCY_SECTIONS } from './platform-catalog.mjs';
 
 export const GATE_DOMAINS = new Map([
   ['benchmarking-ci', 'benchmarking'],
@@ -50,7 +52,6 @@ export const IGNORABLE_PREFIXES = [
   'architecture/generated/',
   'docs/',
   'growth/',
-  'legacy/',
   'log/',
   'spec/',
 ];
@@ -63,13 +64,13 @@ function isUnder(path, prefix) {
 function requireGateCoverage(repoRoot) {
   const catalog = loadPlatformCatalog(repoRoot);
   const declared = [...new Set(
-    stackPublishedReleaseGroupIds(catalog)
+    laneReleaseGroupIds(catalog, 'canary')
       .flatMap((groupId) => catalog.releaseGroups[groupId].requiredGateIds),
   )].sort();
   const mapped = [...GATE_DOMAINS.keys()].sort();
   if (declared.join(',') !== mapped.join(',')) {
     throw new Error(
-      `GATE_DOMAINS does not cover stack-published requiredGateIds: declared=${declared.join(',')} mapped=${mapped.join(',')}`,
+      `GATE_DOMAINS does not cover canary-lane requiredGateIds: declared=${declared.join(',')} mapped=${mapped.join(',')}`,
     );
   }
   return new Set(mapped.map((gateId) => GATE_DOMAINS.get(gateId)));
@@ -222,7 +223,13 @@ function parseArgs(argv) {
   return parsed;
 }
 
-if (process.argv[1] === new URL(import.meta.url).pathname) {
+// Paths, not URLs, and both resolved: Node realpaths the entry module but not
+// `argv[1]`, so a checkout reached through a symlink would otherwise print nothing.
+if (
+  process.argv[1] &&
+  existsSync(process.argv[1]) &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+) {
   const { repoRoot, changedFiles } = parseArgs(process.argv.slice(2));
   // stdin is the normal path: `git diff --name-only base...head | node this-script.mjs`
   const stdinFiles = process.stdin.isTTY
