@@ -236,7 +236,7 @@
     "better-sqlite3": "13.0.1",
     "fast-uri": "^3.1.2",
     "protobufjs": "^8.0.3",
-    "viem": "2.57.19"
+    "viem": "2.58.10"
   },
   "dependencies": {
     "@ethereumjs/wallet": "^10.0.0",
@@ -290,10 +290,10 @@
     "@noble/hashes": "^2.2.0",
     "@opentelemetry/api": "~1.10.0",
     "@opentelemetry/core": "^3.0.0",
-    "@opentelemetry/exporter-trace-otlp-grpc": "^0.301.0",
-    "@opentelemetry/exporter-trace-otlp-http": "^0.301.0",
+    "@opentelemetry/exporter-trace-otlp-grpc": "^0.302.0",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",
     "@opentelemetry/resources": "^3.0.0",
-    "@opentelemetry/sdk-node": "^0.301.0",
+    "@opentelemetry/sdk-node": "^0.302.0",
     "@opentelemetry/sdk-trace": "^3.0.0",
     "@safe-global/protocol-kit": "^8.0.3",
     "@safe-global/safe-deployments": "^1.37.56",
