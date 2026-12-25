@@ -417,66 +417,66 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@nomicfoundation/edr-darwin-arm64@npm:0.25.0":
-  version: 0.25.0
-  resolution: "@nomicfoundation/edr-darwin-arm64@npm:0.25.0"
+"@nomicfoundation/edr-darwin-arm64@npm:0.27.2":
+  version: 0.27.2
+  resolution: "@nomicfoundation/edr-darwin-arm64@npm:0.27.2"
   conditions: os=darwin & cpu=arm64
   languageName: node
   linkType: hard
 
-"@nomicfoundation/edr-darwin-x64@npm:0.25.0":
-  version: 0.25.0
-  resolution: "@nomicfoundation/edr-darwin-x64@npm:0.25.0"
+"@nomicfoundation/edr-darwin-x64@npm:0.27.2":
+  version: 0.27.2
+  resolution: "@nomicfoundation/edr-darwin-x64@npm:0.27.2"
   conditions: os=darwin & cpu=x64
   languageName: node
   linkType: hard
 
-"@nomicfoundation/edr-linux-arm64-gnu@npm:0.25.0":
-  version: 0.25.0
-  resolution: "@nomicfoundation/edr-linux-arm64-gnu@npm:0.25.0"
+"@nomicfoundation/edr-linux-arm64-gnu@npm:0.27.2":
+  version: 0.27.2
+  resolution: "@nomicfoundation/edr-linux-arm64-gnu@npm:0.27.2"
   conditions: os=linux & cpu=arm64 & libc=glibc
   languageName: node
   linkType: hard
 
-"@nomicfoundation/edr-linux-arm64-musl@npm:0.25.0":
-  version: 0.25.0
-  resolution: "@nomicfoundation/edr-linux-arm64-musl@npm:0.25.0"
+"@nomicfoundation/edr-linux-arm64-musl@npm:0.27.2":
+  version: 0.27.2
+  resolution: "@nomicfoundation/edr-linux-arm64-musl@npm:0.27.2"
   conditions: os=linux & cpu=arm64 & libc=musl
   languageName: node
   linkType: hard
 
-"@nomicfoundation/edr-linux-x64-gnu@npm:0.25.0":
-  version: 0.25.0
-  resolution: "@nomicfoundation/edr-linux-x64-gnu@npm:0.25.0"
+"@nomicfoundation/edr-linux-x64-gnu@npm:0.27.2":
+  version: 0.27.2
+  resolution: "@nomicfoundation/edr-linux-x64-gnu@npm:0.27.2"
   conditions: os=linux & cpu=x64 & libc=glibc
   languageName: node
   linkType: hard
 
-"@nomicfoundation/edr-linux-x64-musl@npm:0.25.0":
-  version: 0.25.0
-  resolution: "@nomicfoundation/edr-linux-x64-musl@npm:0.25.0"
+"@nomicfoundation/edr-linux-x64-musl@npm:0.27.2":
+  version: 0.27.2
+  resolution: "@nomicfoundation/edr-linux-x64-musl@npm:0.27.2"
   conditions: os=linux & cpu=x64 & libc=musl
   languageName: node
   linkType: hard
 
-"@nomicfoundation/edr-win32-x64-msvc@npm:0.25.0":
-  version: 0.25.0
-  resolution: "@nomicfoundation/edr-win32-x64-msvc@npm:0.25.0"
+"@nomicfoundation/edr-win32-x64-msvc@npm:0.27.2":
+  version: 0.27.2
+  resolution: "@nomicfoundation/edr-win32-x64-msvc@npm:0.27.2"
   conditions: os=win32 & cpu=x64
   languageName: node
   linkType: hard
 
-"@nomicfoundation/edr@npm:0.25.0":
-  version: 0.25.0
-  resolution: "@nomicfoundation/edr@npm:0.25.0"
+"@nomicfoundation/edr@npm:0.27.2":
+  version: 0.27.2
+  resolution: "@nomicfoundation/edr@npm:0.27.2"
   dependencies:
-    "@nomicfoundation/edr-darwin-arm64": "npm:0.25.0"
-    "@nomicfoundation/edr-darwin-x64": "npm:0.25.0"
-    "@nomicfoundation/edr-linux-arm64-gnu": "npm:0.25.0"
-    "@nomicfoundation/edr-linux-arm64-musl": "npm:0.25.0"
-    "@nomicfoundation/edr-linux-x64-gnu": "npm:0.25.0"
-    "@nomicfoundation/edr-linux-x64-musl": "npm:0.25.0"
-    "@nomicfoundation/edr-win32-x64-msvc": "npm:0.25.0"
+    "@nomicfoundation/edr-darwin-arm64": "npm:0.27.2"
+    "@nomicfoundation/edr-darwin-x64": "npm:0.27.2"
+    "@nomicfoundation/edr-linux-arm64-gnu": "npm:0.27.2"
+    "@nomicfoundation/edr-linux-arm64-musl": "npm:0.27.2"
+    "@nomicfoundation/edr-linux-x64-gnu": "npm:0.27.2"
+    "@nomicfoundation/edr-linux-x64-musl": "npm:0.27.2"
+    "@nomicfoundation/edr-win32-x64-msvc": "npm:0.27.2"
   dependenciesMeta:
     "@nomicfoundation/edr-darwin-arm64":
       optional: true
@@ -492,7 +492,7 @@ __metadata:
       optional: true
     "@nomicfoundation/edr-win32-x64-msvc":
       optional: true
-  checksum: 10c0/4686dee788c92cbce0362e7fd64ce229f913473b48a5a1a4e9f3d19fe8d17b5d9c3f1c4390cbae0167922035cf05c9fc93d36bfeaff6e5e259a63c4537d54ddb
+  checksum: 10c0/705749a7cbb95f3dd10cc7593ea5a3c41a3bf66f48f706575b0453324c8d6f75d521f92cf3b9e186f46a9837ff8fc1e1b7e173b79c086d627aaa8dd4554f3195
   languageName: node
   linkType: hard
 
@@ -532,20 +532,20 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@nomicfoundation/hardhat-errors@npm:^3.1.3":
-  version: 3.1.3
-  resolution: "@nomicfoundation/hardhat-errors@npm:3.1.3"
+"@nomicfoundation/hardhat-errors@npm:^3.2.0":
+  version: 3.3.0
+  resolution: "@nomicfoundation/hardhat-errors@npm:3.3.0"
   dependencies:
-    "@nomicfoundation/hardhat-utils": "npm:^5.0.0"
-  checksum: 10c0/2d570a8601c40789d89e211ad85726a9e24e5100531c2e9a16cf21e77f4f9f22dd0872b287ab6a881a0dd6ff77582d621e6a21713dfb8d568430e5458e03375c
+    "@nomicfoundation/hardhat-utils": "npm:^5.4.0"
+  checksum: 10c0/d7de76945b1d7aa5602c8cc6c031439ad05a090d5922e719a97cdff6a2407cf0f28a73c76e02be345a3f3b5a542c4728828e1a30fe072f44ca6bbfb046a19f73
   languageName: node
   linkType: hard
 
-"@nomicfoundation/hardhat-ethers-chai-matchers@npm:^3.0.13":
-  version: 3.0.13
-  resolution: "@nomicfoundation/hardhat-ethers-chai-matchers@npm:3.0.13"
+"@nomicfoundation/hardhat-ethers-chai-matchers@npm:^3.0.14":
+  version: 3.0.14
+  resolution: "@nomicfoundation/hardhat-ethers-chai-matchers@npm:3.0.14"
   dependencies:
-    "@nomicfoundation/hardhat-utils": "npm:^5.0.0"
+    "@nomicfoundation/hardhat-utils": "npm:^5.4.0"
     "@types/chai-as-promised": "npm:^8.0.1"
     chai-as-promised: "npm:^8.0.0"
     deep-eql: "npm:^5.0.1"
@@ -554,23 +554,23 @@ __metadata:
     chai: ">=5.1.2 <7"
     ethers: ^6.14.0
     hardhat: ^3.8.0
-  checksum: 10c0/996bddaaad3fac309cc78582a20a333dd9adb4902e8e0fd17f3e7955ec1711fa5e7da77dc3360f076ad404e263f9a4b53649e5a2fd4c44756f2daf671592d4e3
+  checksum: 10c0/88098017a71cb8f67bc91fbe10c07cc22281fbb13051acd6dffa65622128ac959a9990b5efcef8ff5883a8d9b97cadd3500522df9ab8d50cc0c581b9bcfd45dc
   languageName: node
   linkType: hard
 
-"@nomicfoundation/hardhat-ethers@npm:^4.2.2":
-  version: 4.2.2
-  resolution: "@nomicfoundation/hardhat-ethers@npm:4.2.2"
+"@nomicfoundation/hardhat-ethers@npm:^4.2.3":
+  version: 4.2.3
+  resolution: "@nomicfoundation/hardhat-ethers@npm:4.2.3"
   dependencies:
     "@nomicfoundation/hardhat-errors": "npm:^3.1.0"
-    "@nomicfoundation/hardhat-utils": "npm:^5.0.0"
+    "@nomicfoundation/hardhat-utils": "npm:^5.2.0"
     "@nomicfoundation/hardhat-zod-utils": "npm:^3.0.5"
     ethereum-cryptography: "npm:^3.0.0"
     ethers: "npm:^6.14.0"
     zod: "npm:^3.23.8"
   peerDependencies:
     hardhat: ^3.18.0
-  checksum: 10c0/fc9ba6d89a6ea24ce11c1783af5787fc43c0592a95377386766a4eddf256435de582937658b04d1b9bd1ed00bdcad7833d4ea0aec0b7e8696445559d580e5a83
+  checksum: 10c0/fab5422034c913ba6eb3210a2dbb9d1419d53999b2674ed677cf6d5ed37043ee1b9df81ccc0bf34a6e47d1701861d703fc5494289030f6a94ee94242d08c09ca
   languageName: node
   linkType: hard
 
@@ -590,12 +590,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@nomicfoundation/hardhat-ignition@npm:^3.1.9":
-  version: 3.1.9
-  resolution: "@nomicfoundation/hardhat-ignition@npm:3.1.9"
+"@nomicfoundation/hardhat-ignition@npm:^3.1.11":
+  version: 3.1.11
+  resolution: "@nomicfoundation/hardhat-ignition@npm:3.1.11"
   dependencies:
-    "@nomicfoundation/hardhat-errors": "npm:^3.0.16"
-    "@nomicfoundation/hardhat-utils": "npm:^5.0.0"
+    "@nomicfoundation/hardhat-errors": "npm:^3.2.0"
+    "@nomicfoundation/hardhat-utils": "npm:^5.4.0"
     "@nomicfoundation/ignition-core": "npm:^3.1.8"
     "@nomicfoundation/ignition-ui": "npm:^3.1.2"
     json5: "npm:^2.2.3"
@@ -603,39 +603,39 @@ __metadata:
   peerDependencies:
     "@nomicfoundation/hardhat-verify": ^3.0.0
     hardhat: ^3.8.0
-  checksum: 10c0/49fc358cfa56ed5d6b9b644d25f8f650e745b7e17ec77770a22ae5465203e8b71d0a1dd34fbf98e1472a9c1da030604caaf2e40228ee47d4f242007d0529677a
+  checksum: 10c0/bb202498dede470774a5438f6c67294ad15375b0f8b84b5e4653b2f96841f725de2e95b8c72ecf4e765332d3e83e9c441ee0c1d1ca68216ccd642fe4f4c62c61
   languageName: node
   linkType: hard
 
-"@nomicfoundation/hardhat-keystore@npm:^3.1.2":
-  version: 3.1.2
-  resolution: "@nomicfoundation/hardhat-keystore@npm:3.1.2"
+"@nomicfoundation/hardhat-keystore@npm:^3.1.3":
+  version: 3.1.3
+  resolution: "@nomicfoundation/hardhat-keystore@npm:3.1.3"
   dependencies:
     "@noble/ciphers": "npm:2.4.0"
     "@noble/hashes": "npm:2.4.0"
     "@nomicfoundation/hardhat-errors": "npm:^3.0.15"
-    "@nomicfoundation/hardhat-utils": "npm:^5.0.0"
+    "@nomicfoundation/hardhat-utils": "npm:^5.2.0"
     "@nomicfoundation/hardhat-zod-utils": "npm:^3.0.5"
     zod: "npm:^3.23.8"
   peerDependencies:
     hardhat: ^3.13.0
-  checksum: 10c0/9c28328838b02ab8638c3f728c44680aeef8a238729af881119bd1c843a5731a0516248232d2422f91ded140d12e2ca06978971eb1e03887e3843e2aa7f384c7
+  checksum: 10c0/11846ee1ff00cb3960375aefe97c4a98dadd0662f987b1e73b8f49a178b82f7f097a5ce7e486b47d8776535cd9b03bc0c4e88f58bc06b645dded6dc91b7f896f
   languageName: node
   linkType: hard
 
-"@nomicfoundation/hardhat-mocha@npm:^4.0.1":
-  version: 4.0.1
-  resolution: "@nomicfoundation/hardhat-mocha@npm:4.0.1"
+"@nomicfoundation/hardhat-mocha@npm:^4.0.2":
+  version: 4.0.2
+  resolution: "@nomicfoundation/hardhat-mocha@npm:4.0.2"
   dependencies:
     "@nomicfoundation/hardhat-errors": "npm:^3.1.0"
-    "@nomicfoundation/hardhat-utils": "npm:^5.0.0"
+    "@nomicfoundation/hardhat-utils": "npm:^5.2.0"
     "@nomicfoundation/hardhat-zod-utils": "npm:^3.0.5"
     tsx: "npm:^4.23.1"
     zod: "npm:^3.23.8"
   peerDependencies:
     hardhat: ^3.12.0
     mocha: ^12.0.0
-  checksum: 10c0/8106cb1cc53d8f2e896e76472e69bec77e7956006a58b40ada79ff540a382f787377cdd99127f11526e53c3bfe87bd3e44228c51f5a7dc26ea882edf1b085613
+  checksum: 10c0/1bdf2b53db17bc932246df5846a6d3584e21459bd565e52a9c68f3f658bc610de453e286ce8a5b5359ce627b4ba2de7845b2395517b63c7d1fa6a332f5d656c7
   languageName: node
   linkType: hard
 
@@ -768,6 +768,22 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@nomicfoundation/hardhat-utils@npm:^5.1.1, @nomicfoundation/hardhat-utils@npm:^5.2.0, @nomicfoundation/hardhat-utils@npm:^5.4.0":
+  version: 5.4.0
+  resolution: "@nomicfoundation/hardhat-utils@npm:5.4.0"
+  dependencies:
+    "@streamparser/json-node": "npm:^0.0.26"
+    env-paths: "npm:^4.0.0"
+    ethereum-cryptography: "npm:^3.0.0"
+    fast-equals: "npm:^6.0.0"
+    json-stream-stringify: "npm:^3.1.7"
+    micro-eth-signer: "npm:^0.19.0"
+    rfdc: "npm:^1.3.1"
+    undici: "npm:^7.29.0"
+  checksum: 10c0/29b6991dd46ff9235f1e0d45e40da7c51d8e5af99f80ddd8b972efd91d94bd5227e806c99bef615fe2a371888e6a0b329fa9babba6c2059d9eb458d27f459700
+  languageName: node
+  linkType: hard
+
 "@nomicfoundation/hardhat-vendored@npm:^3.0.4":
   version: 3.0.4
   resolution: "@nomicfoundation/hardhat-vendored@npm:3.0.4"
@@ -775,18 +791,18 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@nomicfoundation/hardhat-verify@npm:^3.1.4":
-  version: 3.1.4
-  resolution: "@nomicfoundation/hardhat-verify@npm:3.1.4"
+"@nomicfoundation/hardhat-verify@npm:^3.1.6":
+  version: 3.1.6
+  resolution: "@nomicfoundation/hardhat-verify@npm:3.1.6"
   dependencies:
-    "@nomicfoundation/hardhat-errors": "npm:^3.1.0"
-    "@nomicfoundation/hardhat-utils": "npm:^5.1.0"
+    "@nomicfoundation/hardhat-errors": "npm:^3.2.0"
+    "@nomicfoundation/hardhat-utils": "npm:^5.4.0"
     "@nomicfoundation/hardhat-zod-utils": "npm:^3.0.5"
     cbor2: "npm:^2.0.0"
     zod: "npm:^3.23.8"
   peerDependencies:
     hardhat: ^3.12.0
-  checksum: 10c0/456e8e9e9a4cabcbeb5dcacf6c24edaf0629ab3acab73cd25590ba828ea506e2921afbce0acc92743f3432fe40932759c9736d5701b9af44888d9a9349d24cb8
+  checksum: 10c0/6ae62d8024a55622406321f7ee8fe3c5c7120b0eae4fe9e2819780d4f71c9e22eb1c2e177b44f139ee626d4e4aee4f6b7d4b21cfcbbfc93d34e41c8125268599
   languageName: node
   linkType: hard
 
@@ -802,20 +818,32 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@nomicfoundation/ignition-core@npm:^3.1.11":
-  version: 3.1.11
-  resolution: "@nomicfoundation/ignition-core@npm:3.1.11"
+"@nomicfoundation/hardhat-zod-utils@npm:^3.0.9":
+  version: 3.0.9
+  resolution: "@nomicfoundation/hardhat-zod-utils@npm:3.0.9"
+  dependencies:
+    "@nomicfoundation/hardhat-errors": "npm:^3.0.13"
+    "@nomicfoundation/hardhat-utils": "npm:^5.1.1"
+  peerDependencies:
+    zod: ^3.23.8
+  checksum: 10c0/11fc9cbebd8accc9ed6b8b646a48a4354a974418fbbc80582faf68e97c900e4dc526b01a6594561c8a9554528c30ee66394f59f3bf1dc242bfb3db24c9e456b0
+  languageName: node
+  linkType: hard
+
+"@nomicfoundation/ignition-core@npm:^3.1.13":
+  version: 3.1.13
+  resolution: "@nomicfoundation/ignition-core@npm:3.1.13"
   dependencies:
     "@ethersproject/address": "npm:5.8.0"
-    "@nomicfoundation/hardhat-errors": "npm:^3.0.16"
-    "@nomicfoundation/hardhat-utils": "npm:^5.0.0"
+    "@nomicfoundation/hardhat-errors": "npm:^3.2.0"
+    "@nomicfoundation/hardhat-utils": "npm:^5.4.0"
     "@nomicfoundation/solidity-analyzer": "npm:^0.1.1"
     cbor2: "npm:^2.0.0"
     ethers: "npm:^6.14.0"
-    immer: "npm:11.1.21"
+    immer: "npm:11.2.14"
     lodash-es: "npm:4.18.1"
     ndjson: "npm:2.0.0"
-  checksum: 10c0/b3ce1174ed8e3cd7a0bd4925208cf5ea9541ecd7b7d45d0debd4f4592a156331a0dda1c500863571f8457681ac1105586a1e0490ed23ab699b2fbbdb1676df17
+  checksum: 10c0/b595a967581e848db633a1244a592aaaed944b3b0e579b853ebec963ee565f2a9a0d3d88d5a4cab48bcf3cbfc0d096f33f6480b74b53ec5cf4e41a03102f20e1
   languageName: node
   linkType: hard
 
@@ -965,10 +993,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@prb/math@npm:^4.2.3":
-  version: 4.2.3
-  resolution: "@prb/math@npm:4.2.3"
-  checksum: 10c0/a41b4daaf5fec002f21177e6895da4d37bb7b6f61e90f03a5186232fb798fe09666a103a444a9cb319f1b325728c773736f6f98cee5443954542fb6a7b100b8b
+"@prb/math@npm:^4.2.5":
+  version: 4.2.5
+  resolution: "@prb/math@npm:4.2.5"
+  checksum: 10c0/8b136f999d4ae08284b450b8657a9066da576cbd955734f6abfe5db51e532ad0bd6b73acb0d61310585490b57c98591bca84381b7bfad47b5ea8d9e0c9a9006b
   languageName: node
   linkType: hard
 
@@ -1676,9 +1704,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"ethers@npm:^6.17.0":
-  version: 6.17.0
-  resolution: "ethers@npm:6.17.0"
+"ethers@npm:^6.18.0":
+  version: 6.18.0
+  resolution: "ethers@npm:6.18.0"
   dependencies:
     "@adraffy/ens-normalize": "npm:1.11.1"
     "@noble/curves": "npm:1.2.0"
@@ -1686,8 +1714,8 @@ __metadata:
     "@types/node": "npm:22.7.5"
     aes-js: "npm:4.0.0-beta.5"
     tslib: "npm:2.7.0"
-    ws: "npm:8.21.0"
-  checksum: 10c0/0a75f3b4cedaaddb95ba31fecdfca04202735564e66512f202069dd1a11946e01c310a158e3a1299b994274e9d9fe11db10c6f7997222a28d79dfecb8f1fd162
+    ws: "npm:8.23.1"
+  checksum: 10c0/161e4cae6d22403ba472a8b8bc457c9c956a9ffecd3d6615af6bced9b449083f52ce97dcfa7bb5faff606b065670c94f7e65589d8c233f03159749f56ee83c81
   languageName: node
   linkType: hard
 
@@ -1818,15 +1846,15 @@ __metadata:
   languageName: node
   linkType: hard
 
-"hardhat@npm:3.21.2":
-  version: 3.21.2
-  resolution: "hardhat@npm:3.21.2"
+"hardhat@npm:3.25.0":
+  version: 3.25.0
+  resolution: "hardhat@npm:3.25.0"
   dependencies:
-    "@nomicfoundation/edr": "npm:0.25.0"
-    "@nomicfoundation/hardhat-errors": "npm:^3.1.3"
-    "@nomicfoundation/hardhat-utils": "npm:^5.1.0"
+    "@nomicfoundation/edr": "npm:0.27.2"
+    "@nomicfoundation/hardhat-errors": "npm:^3.2.0"
+    "@nomicfoundation/hardhat-utils": "npm:^5.4.0"
     "@nomicfoundation/hardhat-vendored": "npm:^3.0.4"
-    "@nomicfoundation/hardhat-zod-utils": "npm:^3.0.5"
+    "@nomicfoundation/hardhat-zod-utils": "npm:^3.0.9"
     "@nomicfoundation/solidity-analyzer": "npm:^0.1.1"
     "@sentry/core": "npm:^9.4.0"
     adm-zip: "npm:^0.6.0"
@@ -1842,7 +1870,8 @@ __metadata:
     zod: "npm:^3.23.8"
   bin:
     hardhat: dist/src/cli.js
-  checksum: 10c0/7869b9e2fcd2265fbdc015d52e8fd18a667f7454631ce668bac838397babc12acdb211cc6c2b79f680a1f7697d7c98c45895e6e444c96ecc051c669005660b01
+    hhu: dist/src/hhu.js
+  checksum: 10c0/897570c8c48f15af2098766a4342e1ed5e7e07a4050489c10f3a0a09bedcefcd8eb4c76fd2ec274d7cb73578d26c133c726d038c53aa3249cd33027d07a9724d
   languageName: node
   linkType: hard
 
@@ -1903,10 +1932,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"immer@npm:11.1.21":
-  version: 11.1.21
-  resolution: "immer@npm:11.1.21"
-  checksum: 10c0/0c29182c98d0cea079fc679a198a9bccc4d7d70b528d85f52707e606fbe6fc8fea0a3d583e86ff2d3eb75cd42e25aa359466e8e8edde316db436bb92a917fe84
+"immer@npm:11.2.14":
+  version: 11.2.14
+  resolution: "immer@npm:11.2.14"
+  checksum: 10c0/c9db7a7662ae3843f6b494783496b1d1888c3865c74773ce3f9f8a84a56a322b9b1539ffd99e647c9be64d0801f01c00226bc8118a31b336b43710c4e41b2751
   languageName: node
   linkType: hard
 
@@ -1968,25 +1997,25 @@ __metadata:
   dependencies:
     "@account-abstraction/contracts": "npm:^0.8.0"
     "@gnosis.pm/safe-contracts": "npm:^1.3.0"
-    "@nomicfoundation/hardhat-ethers": "npm:^4.2.2"
-    "@nomicfoundation/hardhat-ethers-chai-matchers": "npm:^3.0.13"
-    "@nomicfoundation/hardhat-ignition": "npm:^3.1.9"
+    "@nomicfoundation/hardhat-ethers": "npm:^4.2.3"
+    "@nomicfoundation/hardhat-ethers-chai-matchers": "npm:^3.0.14"
+    "@nomicfoundation/hardhat-ignition": "npm:^3.1.11"
     "@nomicfoundation/hardhat-ignition-ethers": "npm:^3.1.6"
-    "@nomicfoundation/hardhat-keystore": "npm:^3.1.2"
-    "@nomicfoundation/hardhat-mocha": "npm:^4.0.1"
+    "@nomicfoundation/hardhat-keystore": "npm:^3.1.3"
+    "@nomicfoundation/hardhat-mocha": "npm:^4.0.2"
     "@nomicfoundation/hardhat-network-helpers": "npm:^3.0.12"
     "@nomicfoundation/hardhat-toolbox-mocha-ethers": "npm:^4.0.0"
     "@nomicfoundation/hardhat-typechain": "npm:^3.1.3"
-    "@nomicfoundation/hardhat-verify": "npm:^3.1.4"
-    "@nomicfoundation/ignition-core": "npm:^3.1.11"
+    "@nomicfoundation/hardhat-verify": "npm:^3.1.6"
+    "@nomicfoundation/ignition-core": "npm:^3.1.13"
     "@openzeppelin/contracts": "npm:^5.6.1"
-    "@prb/math": "npm:^4.2.3"
+    "@prb/math": "npm:^4.2.5"
     "@types/chai": "npm:^5.2.3"
     "@types/mocha": "npm:^10.0.10"
     chai: "npm:^6"
     dotenv: "npm:^18.0.10"
-    ethers: "npm:^6.17.0"
-    hardhat: "npm:3.21.2"
+    ethers: "npm:^6.18.0"
+    hardhat: "npm:3.25.0"
     mocha: "npm:^12.0.3"
     typescript: "npm:6.0"
   languageName: unknown
@@ -2831,9 +2860,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"ws@npm:8.21.0":
-  version: 8.21.0
-  resolution: "ws@npm:8.21.0"
+"ws@npm:8.23.1":
+  version: 8.23.1
+  resolution: "ws@npm:8.23.1"
   peerDependencies:
     bufferutil: ^4.0.1
     utf-8-validate: ">=5.0.2"
@@ -2842,7 +2871,7 @@ __metadata:
       optional: true
     utf-8-validate:
       optional: true
-  checksum: 10c0/ef4a243476283fc49bc7550966c4af4aa0eef56273837211e700de3b664e08604a760cdddcb5ba43c049140e74ccfec5b0ee0bb439e08c2adf9138902fdde5f9
+  checksum: 10c0/32af99bf5f81d55a76446de997d4335e4a2597f2d70ed6e1955fad2df397f48ed076ccc26595980890b71da68e72bfa87f7a99f7a8d2e8f65f2a998ea32b8c68
   languageName: node
   linkType: hard
 
