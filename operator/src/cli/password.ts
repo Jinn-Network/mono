@@ -48,7 +48,9 @@ export function parsePasswordFdFromArgv(argv: string[]): number | undefined {
       continue;
     }
     const n = raw ? parseInt(raw, 10) : NaN;
-    if (Number.isFinite(n) && n >= 0) return n;
+    // A larger number is no descriptor, and Node's error for it quotes the value, which is the password
+    // itself when one is passed here by mistake.
+    if (Number.isFinite(n) && n >= 0 && n <= 0x7fff_ffff) return n;
   }
   if (seen) {
     throw new Error(
@@ -59,7 +61,13 @@ export function parsePasswordFdFromArgv(argv: string[]): number | undefined {
 }
 
 export function readPasswordFromFd(fd: number): string {
-  const buf = readFileSync(fd, { encoding: 'utf8' });
+  let buf: string;
+  try {
+    buf = readFileSync(fd, { encoding: 'utf8' });
+  } catch (e) {
+    // The value is left out: it is the password itself when one is passed here by mistake.
+    throw new Error(`Cannot read the --password-fd descriptor: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+  }
   return buf.replace(/\r?\n$/, '').trim();
 }
 
