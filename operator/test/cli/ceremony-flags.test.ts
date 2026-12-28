@@ -58,6 +58,7 @@ function harness(): Harness {
     calls,
     deps: {
       async readChainCustody() { return reached('readChainCustody'); },
+      async listChainCustodies() { return reached('listChainCustodies'); },
       async verifySafeOwnership() { return reached('verifySafeOwnership'); },
       async openAnchorSession() { return reached('openAnchorSession'); },
       async readAnchorStatus() { return reached('readAnchorStatus'); },

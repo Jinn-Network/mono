@@ -1,6 +1,11 @@
 # Native Identity Ceremony — production trust-artifact provisioning
 
-**Version:** 0.17 (§4.5 states how `rotate` names a key an earlier rotation left bound in another
+**Version:** 0.18 (§4.5 states what `rotate` does when different agent EOAs vouched for the keys in
+different catalogs, after issue #5425: each revocation is signed by the earning service whose agent
+EOA vouched for the bindings it names, the service the run names binds the replacement keys and sends
+every anchor, and `rotate` refuses before anything is minted or anchored when no service in the
+earning state vouched for a retiring binding, or when the service the run names cannot bind the
+replacement keys. v0.17: §4.5 states how `rotate` names a key an earlier rotation left bound in another
 catalog, after issue #5426: the plan and the completion name each such binding and the
 `--retiring-store` step that revokes it, and say when the run receipt cannot name every catalog;
 `rotate` also revokes in the config's catalog when `--catalog` names another file; and `init`, `join`
@@ -1133,8 +1138,10 @@ them.
    minted or anchored and in the plan as well: rotate writes that catalog as `trustRootsPath` and
    keeps the pin, and the daemon refuses at boot a catalog the pin does not match.
 2. Open the current stores and find each key's catalog bindings, in the catalog rotate rotates in
-   and in every other catalog the run receipt records (below). `planRevocation` shows the agent
-   EOA is their voucher in each **before any anchor is sent**; a mismatch refuses with no gas spent.
+   and in every other catalog the run receipt records (below). `planRevocation` shows, for the
+   bindings each account vouched for, that the agent EOA of an earning service is their voucher
+   **before any anchor is sent**; a mismatch refuses with no gas spent. Then open the key of every
+   service that signs, so one that does not open leaves every file as it was (v0.18, below).
 3. Record `<dir>/ceremony/rotation.json` naming the new store and the retiring store per family, and
    the catalog the rotation binds in (`catalogPath`, v0.17), then mint the new stores. Every write of the receipt goes to a temporary file in the same
    directory, flushed and renamed over it, so a write that fails or is interrupted leaves the
@@ -1216,7 +1223,7 @@ From step 5 on, the receipt is the only record of the store being retired, so ro
 receipt it cannot use as no rotation. A `rotation.json` that exists but does not parse, or lacks the
 receipt's shape, is refused (`rotation-receipt-unreadable`), naming the file, before anything is
 minted or anchored, in the plan as well. A new rotation also refuses (`another-key-bound`) while the
-catalog binds, unrevoked under the agent EOA, another key for one of its roles that no store the
+catalog binds, unrevoked under an agent EOA of the operator, another key for one of its roles that no store the
 config names holds: that is what a rotation stopped after step 5 leaves when its receipt is lost,
 and rotating from the config would revoke the keys it bound and leave the ones it was retiring. A
 binding names no role, so a role is matched by its Agent and exact scope, and the keys of the
@@ -1233,7 +1240,7 @@ family of `--role-sets`, finishes that rotation from it. The run takes the store
 the retiring store and the store `identityStores` names as the new one, so it mints no store. Before
 anything is anchored, and in the plan as well, it refuses (`retiring-store-mismatch`) unless the
 catalog shows what that rotation's rebind left: the named store is not the one the config names,
-every key of the store the config names has a binding the agent EOA has not revoked, and each key of
+every key of the store the config names has a binding its voucher has not revoked, and each key of
 the named store was bound, for the same role, earlier than that key. A rotation binds its
 replacement after the key it retires, so the keys it just bound never pass for the ones it was
 retiring. The `another-key-bound` check then runs with the named stores' keys set aside as well,
@@ -1269,15 +1276,15 @@ named, and the earlier catalog still bound them, unrevoked. So `rotate` binds th
 in one catalog, `--catalog` or the config's `trustRootsPath`, the one the config names from step 5,
 and revokes the retiring bindings in every catalog the run receipt records. In each other catalog
 at the path the receipt records, it takes every binding of a retiring key to the same Agent that
-the agent EOA has not revoked, plans their revocation at step 2 and revokes them at step 7. Each
+its voucher has not revoked, plans their revocation at step 2 and revokes them at step 7. Each
 catalog's revocation is an act of its own under §6 law 6, with a fresh anchor of its own: a
 `revocation-anchor/v1` digest commits to its targets, which are bindings of that catalog alone.
 `rotation.json` records each such anchor under `otherRevocationAnchors`, by catalog path, and a
 re-run waits on it again as it does for the other acts, or sends a fresh one under
 `--resubmit-anchor`. rotate binds no replacement in those catalogs: the Agent holds no replacement
 key there, and `join` cannot add a rotated family to a catalog (`rotated-family`). Before anything
-is minted or anchored, and in the plan as well, rotate refuses when the agent EOA cannot revoke a
-retiring binding in one of them, and refuses a run receipt that exists but cannot be read
+is minted or anchored, and in the plan as well, rotate refuses when no earning service can revoke a
+retiring binding in one of them (below), and refuses a run receipt that exists but cannot be read
 (`run-receipt-unreadable`), rather than revoke in one catalog and leave the keys bound in the rest.
 A file at a recorded path that is not a catalog is refused, saying to repair it or move it aside. A
 catalog no longer at the path the run receipt records is not read: the plan and the completion
@@ -1285,10 +1292,34 @@ name it (`catalogsNotRead`), since a copy of it that binds the retired keys keep
 revoke them there, the operator puts that catalog back at the recorded path and runs `rotate` with
 the same `--role-sets` and `--retiring-store <family>=<the retired store>` for each family, which
 revokes them in every recorded catalog that still binds them; the completion and the `--human` plan
-print that command. When different agent EOAs vouched for the keys in different catalogs, no single
-`rotate` run can revoke them in all of them yet, and rotate refuses as above. The plan lists each
+print that command. The plan lists each
 other catalog with its revocation anchor digest and counts its anchor and finality wait, and the
 completion says to copy each catalog the run rewrote to every operator that holds it.
+
+**More than one voucher (v0.18).** Only the account that vouched for a binding can revoke it (key
+authority section 8), and `init` and `join` run under the earning service `--service-index` names, or
+the first operational one, so the keys in one directory can be vouched for by one agent EOA in one
+catalog and by another in the next. Issue #5425 found that no run could then rotate them. So rotate
+groups the retiring bindings of each catalog by voucher and signs each group's revocation with the
+service in the earning state whose agent EOA that voucher is, whatever step that service is at. Each
+group is an act of its own, since a `revocation-anchor/v1` digest commits to the voucher as well as the
+targets, with an anchor of its own, and `otherRevocationAnchors` records the anchor of an act another
+service signs under the catalog's path, a space and that voucher's `did:pkh`. A re-run finds a recorded
+anchor by its digest, whichever service it is given. The service the run names sends every anchor: a
+verifier reads an anchor's sender nowhere (§3.2b), and the others then need no gas. The plan and the
+completion name each account that signs (`agentEoa`, `revocationAgentEoa`).
+
+The rebind stays with the service the run names, because a replacement binding needs one of the same
+Agent and scope under its own voucher (§3.2). Where that service's agent EOA did not vouch for the keys
+being retired in the catalog rotate rotates in, rotate refuses (`rebind-voucher-mismatch`) and names the
+`--service-index` that did, or, when different services vouched for different families there, a run for
+each. It refuses (`voucher-not-here`) when no service in the earning state vouched for a retiring
+binding in one of the catalogs, as after `jinn fleet retire` dropped that service, naming each such
+catalog, its voucher, and the way on: with the daemon stopped, add that service's entry to
+`earning_state.json` from an earlier copy, rotate, and put the file back as it was before the daemon
+starts, since the daemon would stake a retired service it finds there; or move that catalog aside,
+rotate in the rest, and run the command rotate prints once it is back, which needs the same service.
+Both refusals come before anything is minted or anchored, and in the plan as well.
 
 **The config's catalog, when `--catalog` names another (v0.17).** The run receipt may not record the
 catalog `trustRootsPath` names, for example a copy at another path, and step 5 points the config
@@ -1301,7 +1332,7 @@ only, and a later one passes over a catalog that is not at its path. Either leav
 retired bound in the catalog it did not revoke in, and the next rotation retires newer keys, so
 nothing it retires leads it to them. Issue #5426 asked for them to be named. So in every catalog it
 reads, the one it rotates in included, rotate finds each binding to the operator's Agents that the
-agent EOA vouched for and has not revoked, of a key that no store the config names holds. The plan and
+agent EOA of a service in the earning state vouched for and has not revoked, of a key that no store the config names holds. The plan and
 the completion list them (`leftBound`) by the store that holds each key, which rotate looks for among
 the stores in `<dir>/identity` that init, join and rotate mint and those `rotation.json` retires. For
 such a store they print the step, `rotate` with `--retiring-store <family>=<that store>`, which
@@ -1312,7 +1343,7 @@ stores is one command that names each family. No step is printed, and the output
 store found holds the key, or when that run would refuse: the config names no store of that family,
 or one that does not open; the catalog rotate rotates in does not bind that store's keys, or does not
 bind the configured store's keys unrevoked and later; it binds another such key that no store found
-holds, or that a second store of the same family holds; or the agent EOA cannot revoke a binding of
+holds, or that a second store of the same family holds; or no earning service can revoke a binding of
 those keys in one of the catalogs rotate reads. rotate names these keys and goes on, since refusing would hold up a rotation that may be urgent; `another-key-bound` (above) still refuses where
 such a key is bound in the catalog a new rotation rotates in, for a role it retires.
 
