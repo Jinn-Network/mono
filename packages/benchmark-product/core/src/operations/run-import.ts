@@ -37,6 +37,10 @@
  * - **`policy.evaluation.minVerdicts > 1`.** Fanning one external result into N evaluator legs
  *   would manufacture agreement between evaluators that never independently existed — the
  *   distinct-is-not-independent laundering `PRINCIPLES.md` forbids naming outright.
+ * - **An Inspect run whose assurance derives separate log verification.** That strategy needs a
+ *   verifier to re-read each cell's native log, and an import brings none: `report` would seal a
+ *   sentence saying the verdicts were verified that way, and no bundle of the run could pass the
+ *   checker.
  * - **Anything but `--from harbor` on the official Terminal-Bench 2.1 slate.** The Harbor reader
  *   holds each trial's package ref and dataset revision against what the slate seals for that
  *   task. A generic dump row names a slot and nothing else, so it could place any result on any
@@ -54,6 +58,7 @@ import { transition } from "../domain/lifecycle.js";
 import { refuse } from "../errors.js";
 import { atomicWriteFileSync } from "../fs/atomic.js";
 import type { ExternalRunRecord } from "../intake/external-run-records.js";
+import { harborCarriedEvidence } from "../intake/harbor-run-records.js";
 import { TERMINAL_BENCH_21_OFFICIAL_SLATE_EXTENSION } from "../intake/terminal-bench-2-1.js";
 import { readRunJournalEntries } from "../run/journal.js";
 import {
@@ -66,6 +71,8 @@ import {
 } from "../run/external-import.js";
 import { requireRunState, writeRunState } from "../run/state.js";
 import { isInspectRuntimeAdapterId } from "../runtime/adapter.js";
+import { inspectImportMeetsAssurance } from "../runtime/inspect/assurance.js";
+import { INSPECT_ADAPTER_ID } from "../runtime/inspect/manifest.js";
 import { draftPath } from "../workspace/layout.js";
 import { getSealedBytes } from "../workspace/sealed-store.js";
 import type { OperationContext } from "./context.js";
@@ -102,7 +109,7 @@ export interface RunImportResult {
   /** The sealed `ExternalRunImportDeclaration` — the durable home for every imported reason. */
   readonly declarationSha256: string;
   readonly importedCellCount: number;
-  /** Total bytes of the evidence files this import carried, the figure the aggregate cap bounds. */
+  /** Total bytes of the evidence files this import read, the figure the aggregate cap bounds. */
   readonly evidenceBytes: number;
   /** Per-outcome counts of what was WRITTEN, not of what the Matrix will derive: the outcome is
    * `run.collect`'s to derive from this evidence, never this operation's to assert. */
@@ -187,6 +194,18 @@ export function importRunRecords(
             + "between evaluators that never independently existed.",
         );
       }
+      if (adapterId === INSPECT_ADAPTER_ID && !inspectImportMeetsAssurance(runRecord.policy.evaluation)) {
+        const { preset, overrides } = document.spec.assurance;
+        refuse(
+          "conflict",
+          `runs.${input.draftId}.policy.evaluation`,
+          `this Run pre-registered the "${preset}" assurance`
+            + `${overrides === undefined ? "" : ` with overrides ${JSON.stringify(overrides)}`}, under which `
+            + "each Inspect verdict must be separately verified from the cell's native log. An import "
+            + "brings no log verifier, so an imported Inspect run cannot meet that assurance. Lock the "
+            + "run under the \"direct-check\" assurance to bring its results with run import.",
+        );
+      }
       const benchmarkSha256 = document.spec.taskSet.benchmarkSha256;
       const benchRecord = parseBenchmark(getSealedBytes(workspaceDir, benchmarkSha256));
       if (carriesOfficialTerminalBench21Slate(benchRecord) && input.namedReader !== "harbor") {
@@ -234,6 +253,9 @@ export function importRunRecords(
         ...(input.maxAggregateEvidenceBytes === undefined
           ? {}
           : { maxAggregateEvidenceBytes: input.maxAggregateEvidenceBytes }),
+        // Harbor writes the machine it ran on into its own record of each trial, and whatever is
+        // carried is published. The Harbor reader's evidence root is the jobs directory (#5266).
+        ...(input.namedReader === "harbor" ? { carriedEvidence: harborCarriedEvidence(input.evidenceRoot) } : {}),
       });
       // The dump's identity is one more thing that can refuse: with no `dump` supplied it is the
       // hash of the records' canonical JSON, and canonical JSON carries no fractional number. So

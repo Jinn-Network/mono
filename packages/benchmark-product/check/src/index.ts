@@ -252,6 +252,7 @@ export {
   APEX_AGENTS_SELECTION_ROLE,
   APEX_SWE_DEV_SELECTION_ROLE,
   INSPECT_EVAL_SELECTION_SCHEMA,
+  INSPECT_EVAL_IMPORTED_LOG_OUTPUT,
   TERMINAL_BENCH_2_1_LEADERBOARD_DATASET_REF,
   TERMINAL_BENCH_3_0_LEADERBOARD_DATASET_REF,
   DEEP_SWE_V11_LEADERBOARD_GIT_SHA,
@@ -333,6 +334,10 @@ export type {
   VerificationOutcome,
 } from "./outcome.js";
 export { VERIFIER_VERSION, renderVerifiedBundle, runVerifierCli } from "./cli.js";
+// The reader's own timestamp-proof wording, shared with the product's workspace `verify` so one
+// claimant meets one name for each outcome on both surfaces (issue #5241), and for each record a
+// proof covers (issue #5278).
+export { renderTimestampCoverage, timestampProofEvaluationNote, timestampSubjectName } from "./cli.js";
 export type { VerifierCliDeps, VerifierCliResult } from "./cli.js";
 export {
   LEGACY_PROMPTED_BINARY_QUALIFICATION_VERIFICATION_COMMAND,

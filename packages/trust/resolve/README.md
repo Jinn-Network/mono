@@ -16,9 +16,32 @@ expected here (they are banned everywhere else in `packages/trust/`).
 verified: `@jinn-network/trust-core` takes a resolved binding as the resolver's
 word for the ceremony legs that need I/O. It verifies `eoa` offline and runs the
 `agentId` composition leg itself. `safe`, `oidc-machine` and `github-human`
-bindings resolve only when the host passes `verifyHostedCeremony`. A record
-that does not resolve still counts when deciding which binding came first: it
-may be the true genesis.
+bindings resolve only when the host passes `verifyHostedCeremony`. The host is
+asked about a `safe` record only once its message and witness statement hold as
+`@jinn-network/trust-core`'s `matchSafeCeremony` checks them, under the ceremony
+currency text at the record's effective start when the deployment applies it. A
+record that does not resolve still counts when deciding which binding came first:
+it may be the true genesis.
+
+The `agentId` composition leg composes only with a binding of the registry
+owner's account to the same Agent that stands at the instant asked about (key
+authority sections 4 and 6): what resolves for its key there, with an account
+ceremony, judged by `@jinn-network/trust-core`'s `checkBindingStands`. So it is
+in window, signed by its key, its ceremony verified, no authorized revocation
+reaches it before that instant, and its chain holds. Judging that reads
+revocations, consents and witnesses, so the host passes its DSSE and witness legs
+as `compositionAuthority`; without them no `agentId` binding composes. A
+composition that rests on itself holds nothing up.
+
+Within one `resolveBinding` call the leg reads the registry once per agentId and
+answers each composition, and each owner binding's standing at an instant, once,
+reusing the answer wherever its cycle guard would answer alike. A resolve it makes
+for its own walk works out a revocation's target scope only where that walk counts
+the revocation, before the instant asked about, so compositions can rest on one
+another only at one instant. So the work grows polynomially with the records a
+store lists. Only a ring of compositions at one instant can ask for more than one
+answer to a question, and a call that would give one question more than 64 answers
+ends as an outage (`RESOLUTION_FAILED`).
 
 The genesis binding of an Agent IRI is the first record placed for it. At a tie
 at that instant, a record that claims founding, a `controls` binding that names
@@ -32,13 +55,21 @@ is not the genesis binding for that. Rows of one key that share an instant and a
 digest are ranked by a founding claim first and then by what they say, so for
 rows a store reads from JSON the order it lists them in never chooses between
 them. Values JSON cannot hold, which only a caller building rows in memory can
-supply, are outside that.
+supply, are outside that. The `agentId` composition leg weighs rows the same way:
+an account record a store files under the `agentId` record's digest still counts.
 
 `recordSignedByItsKey` is required, because this package has no DSSE verifier of
 its own. A record its key never signed does not resolve and cannot win a conflict
 over the key. Ceremony evidence that cannot be read is a failed ceremony. A
 stored entry that is not a key binding never resolves and gives no authority, but
 if its anchors can be read it still counts when deciding which binding came first.
+
+A stored entry's fields are read from its envelope. A key's signature is its word
+for one envelope's payload, under one payload type, and nothing else. So a binding
+entry whose fields are not its envelope's payload, or whose envelope is not sealed
+as a key binding, is not a key binding here, and a revocation entry whose fields are
+not its envelope's payload, or whose envelope is not sealed as a revocation, has no
+effect. Fields and payload are compared in their RFC 8785 form.
 
 A resolve that could not find out is not a refusal. `resolveBinding` answers `null`
 when nothing resolves, and throws when a store, an anchor read, the registry or a

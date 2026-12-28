@@ -91,8 +91,16 @@ test("usage exits 2 and states the exit contract", async () => {
   // A bundle that cannot be rendered as a freeze repository is not an invalid bundle, and the
   // usage text has to say which exit code that is.
   assert.match(result.stderr, /could not be\n {5}rendered from the bundle/);
-  assert.match(result.stderr, /Protocol identifiers are names, not addresses/);
+  assert.match(result.stderr, /Protocol identifiers the protocol spec release serves resolve to their\ndocuments; the rest are names, not addresses/);
+  assert.doesNotMatch(result.stderr, /Protocol identifiers are names/);
   assert.match(result.stderr, /platform bytes installed from npm/);
+  // The reader's words for what the caller supplies and what it checks: trust anchors, block
+  // headers and timestamp proofs, not "trust material" or a bare "anchor" (reader-facing
+  // vocabulary §4.2, v1.16: the notes name block headers apart from trust anchors, so the usage
+  // text names both).
+  assert.match(result.stderr, /Trust anchors and block headers are yours, not the bundle's: with none supplied\nfor its time source, a well-formed timestamp proof reports present rather than\nverified, and none ships with this tool\./);
+  assert.doesNotMatch(result.stderr, /[Tt]rust material/);
+  assert.doesNotMatch(result.stderr, /well-formed anchor/);
   assert.doesNotMatch(result.stderr, /jinn\.network/);
   assert.doesNotMatch(result.stderr, /not hosted/);
 });
@@ -185,7 +193,8 @@ test("human success names all six checks and states the verification limit", asy
   assert.match(output, /Format: benchmark-product-public-bundle\/4/);
   assert.match(output, /Not checked by this tool: whether the machine that produced this bundle was/);
   assert.match(output, /No files were uploaded/);
-  assert.match(output, /Protocol identifiers are names, not addresses/);
+  assert.match(output, /Protocol identifiers the protocol spec release serves resolve to their\ndocuments; the rest are names, not addresses/);
+  assert.doesNotMatch(output, /Protocol identifiers are names/);
   assert.match(output, /platform bytes installed from npm/);
   assert.doesNotMatch(output, /jinn\.network/);
   assert.doesNotMatch(output, /not hosted/);
@@ -304,7 +313,7 @@ test("the default human surface discloses every carried anchor and every subject
           trustMaterial: "supplied",
         },
         // Material was supplied for this profile and still did not carry the anchor to `verified`
-        // — a root that does not chain, say. Disclosing "no trust material supplied" here would
+        // — a root that does not chain, say. Disclosing "no trust anchors supplied" here would
         // state the opposite of what this reader did.
         {
           recordSha256: "4".repeat(64),
@@ -326,23 +335,26 @@ test("the default human surface discloses every carried anchor and every subject
   assert.match(output, /^Recomputed: 7 of 7 checks passed/m);
   assert.match(output, /integrity-anchors\s+passed/);
   // Each carried anchor: subject, time basis, status, and its byte-embedded time or height.
-  assert.match(output, /lock anchor · authority-time · present · 2026-01-01T12:00:00Z/);
-  assert.match(output, /time basis not evaluated: no trust material supplied/);
-  // Supplied-but-unverifying is disclosed as itself, never as "no trust material supplied".
-  assert.match(output, /lock anchor · authority-time · present · 2026-02-02T12:00:00Z/);
-  assert.match(output, /time basis not evaluated: the trust material you supplied does not verify this anchor/);
-  assert.match(output, /matrix anchor · chain-time · verified · block 880017/);
-  assert.match(output, /time basis evaluated against trust material you supplied — 2026-08-17T12:00:00Z/);
+  assert.match(output, /lock timestamp proof · authority-time · present · 2026-01-01T12:00:00Z/);
+  assert.match(output, /time source not evaluated: no trust anchors supplied/);
+  // A `present` proof's coverage WAS checked (the tool recomputes the lock or matrix bytes it covers);
+  // only its time source went unevaluated. Saying the coverage was not evaluated misstates the check.
+  assert.doesNotMatch(output, /covers was not evaluated|what the timestamp covers/);
+  // Supplied-but-unverifying is disclosed as itself, never as "no trust anchors supplied".
+  assert.match(output, /lock timestamp proof · authority-time · present · 2026-02-02T12:00:00Z/);
+  assert.match(output, /time source not evaluated: the trust anchors you supplied do not verify this timestamp proof/);
+  assert.match(output, /the runs timestamp proof · chain-time · verified · block 880017/);
+  assert.match(output, /time source evaluated against block headers you supplied — 2026-08-17T12:00:00Z/);
   // An authority-time proof whose evaluated instant is the genTime already on the head line does
   // not repeat it.
   assert.doesNotMatch(output, /supplied — 2026-01-01T12:00:00Z/);
   assert.match(output, new RegExp(`record ${"1".repeat(64)}`));
-  assert.match(output, /Anchor subjects\n {2}lock: anchored\n {2}matrix: anchored/);
-  assert.match(output, /An anchor dates the bytes it covers and says nothing/);
+  assert.match(output, /Timestamp coverage\n {2}lock: timestamped\n {2}the runs: timestamped/);
+  assert.match(output, /A timestamp proof \(anchor\) dates the bytes it covers and says nothing/);
   assert.match(output, /not\s+that results were produced after it/);
 });
 
-test("the default human surface names an absent and a declared-but-absent subject explicitly", async () => {
+test("the default human surface names a missing and a promised-but-missing timestamp explicitly", async () => {
   const { renderVerifiedBundle } = await import("../dist/index.js");
   const output = renderVerifiedBundle({
     format: "benchmark-product-public-bundle/6",
@@ -362,10 +374,10 @@ test("the default human surface names an absent and a declared-but-absent subjec
       invalid: [],
     },
   });
-  assert.match(output, /no anchor records carried/);
-  assert.match(output, /lock: declared-but-absent — this run declared rfc3161-tsa\/v1 and the bundle carries no matching anchor/);
+  assert.match(output, /no timestamp proofs carried/);
+  assert.match(output, /lock: promised but missing — this run promised rfc3161-tsa\/v1 and the bundle carries no matching timestamp proof/);
   assert.doesNotMatch(output, /jinn\.network/);
-  assert.match(output, /matrix: absent — no anchor was carried and none was declared/);
+  assert.match(output, /the runs: none — no timestamp proof was carried and none was promised/);
 });
 
 test("a pending anchor prints its own status and reason, never a completed one's", async () => {
@@ -389,7 +401,7 @@ test("a pending anchor prints its own status and reason, never a completed one's
       invalid: [],
     },
   });
-  assert.match(output, /lock anchor · chain-time · pending\n/);
+  assert.match(output, /lock timestamp proof · chain-time · pending\n/);
   assert.match(output, /the proof carries only calendar promises/);
   assert.doesNotMatch(output, /block \d/);
 });
@@ -431,6 +443,169 @@ test("accepted anchor reasons alias raw identifiers for humans while JSON keeps 
   assert.equal(JSON.parse(machine.stdout).anchors.anchors[0].reason, reason);
 });
 
+// Spec section 4.2, v1.15 (issue #5278): the human lines name the record `matrix.json` as the runs,
+// the section 5 name, while --json and the sealed claim keep the raw subject `matrix`.
+test("the timestamp blocks name the matrix subject the runs while --json keeps matrix", async () => {
+  const { runVerifierCli } = await import("../dist/index.js");
+  /** @type {import("../dist/index.js").PublicBundleVerificationResult} */
+  const report = {
+    format: "benchmark-product-public-bundle/6",
+    identity: "a".repeat(64),
+    checks: V6_CHECKS,
+    ...V6_IDENTITIES,
+    anchors: {
+      anchors: [{
+        recordSha256: "3".repeat(64),
+        status: "pending",
+        provider: "https://spec.jinn.network/trust/anchor-profiles/opentimestamps/v1",
+        subject: "matrix",
+        timeBasis: "chain-time",
+        trustMaterial: "none",
+      }],
+      subjects: [
+        { subject: "lock", outcome: "absent" },
+        {
+          subject: "matrix",
+          outcome: "declared-but-absent",
+          declaredProfiles: ["https://spec.jinn.network/trust/anchor-profiles/opentimestamps/v1"],
+        },
+      ],
+      invalid: [],
+    },
+  };
+
+  const human = await runVerifierCli(["bundle"], { verify: async () => verified(report) });
+  assert.equal(human.exitCode, 0);
+  assert.match(human.stdout, /^ {2}the runs timestamp proof · chain-time · pending$/m);
+  assert.match(human.stdout, /^ {2}the runs: promised but missing — this run promised opentimestamps\/v1 /m);
+  assert.doesNotMatch(human.stdout, /^ {2}matrix\b/m);
+  assert.doesNotMatch(human.stdout, /\bmatrix (?:timestamp|:)/i);
+
+  const machine = await runVerifierCli(["bundle", "--json"], { verify: async () => verified(report) });
+  assert.equal(machine.exitCode, 0);
+  const anchors = JSON.parse(machine.stdout).anchors;
+  assert.equal(anchors.anchors[0].subject, "matrix");
+  assert.deepEqual(anchors.subjects.map((/** @type {{ subject: string }} */ entry) => entry.subject), ["lock", "matrix"]);
+});
+
+// Spec section 4.2, v1.16 (issue #5253): whether this reader supplied material is decided per
+// profile, so each proof's note names the material its own time source needs: trust anchors
+// (`--tsa-root`) for an authority-time proof, block headers (`--ots-headers`) for a chain-time one.
+// The proofs are real and so is the evaluation: `verify` runs `evaluateIntegrityAnchors` over the
+// material the flags built, as `verifyPublicBundleSnapshot` does, so no case states a
+// `trustMaterial` the evaluator would not report.
+test("each timestamp proof's note names the material its own time source needs (issue #5253)", async () => {
+  const { evaluateIntegrityAnchors, runVerifierCli } = await import("../dist/index.js");
+  const { MATRIX_RECORD_KIND, RUN_RECORD_KIND } = await import("@jinn-network/benchmarking-records");
+  const {
+    buildOpenTimestampsAnchorEvidenceRecord,
+    buildRfc3161AnchorEvidenceRecord,
+    createFixtureAuthority,
+    createOpenTimestampsKitFixtures,
+  } = await import("@jinn-network/trust-testing");
+  const runSha256 = "1".repeat(64);
+  const matrixSha256 = "2".repeat(64);
+  const authority = createFixtureAuthority("issue-5253");
+  const ots = createOpenTimestampsKitFixtures(Buffer.from(matrixSha256, "hex"));
+  /** @param {{ readonly bytes: Uint8Array, readonly recordDigest: string }} built */
+  const carried = (built) => ({ recordSha256: built.recordDigest.slice("sha256:".length), bytes: built.bytes });
+  const lock = carried(buildRfc3161AnchorEvidenceRecord({
+    subjectKind: RUN_RECORD_KIND,
+    subjectSha256: runSha256,
+    proofBytes: authority.mintTimeStampToken({ subjectSha256: runSha256, genTime: "20260501120000Z" }).tokenDer,
+  }));
+  /** @param {Uint8Array} proofBytes */
+  const runs = (proofBytes) => carried(buildOpenTimestampsAnchorEvidenceRecord({
+    subjectKind: MATRIX_RECORD_KIND,
+    subjectSha256: matrixSha256,
+    proofBytes,
+  }));
+  const headers = ots.blockHeaders.map(({ height, header }) => `${height}:${Buffer.from(header).toString("hex")}\n`).join("");
+  const files = new Map([
+    ["root.der", authority.certificateDer],
+    ["headers.txt", new TextEncoder().encode(headers)],
+  ]);
+  /**
+   * @param {readonly string[]} flags
+   * @param {readonly { recordSha256: string, bytes: Uint8Array }[]} records
+   */
+  const check = (flags, records) => runVerifierCli(["bundle", ...flags], {
+    readFile: (path) => readFixture(files, path),
+    verify: async (_dir, options) => verified({
+      format: "benchmark-product-public-bundle/6",
+      identity: "a".repeat(64),
+      checks: V6_CHECKS,
+      ...V6_IDENTITIES,
+      anchors: evaluateIntegrityAnchors({
+        records,
+        runSha256,
+        matrixSha256,
+        closeAt: "2026-06-01T00:00:00Z",
+        ...(options?.anchorTrust === undefined ? {} : { trust: options.anchorTrust }),
+      }),
+    }),
+  });
+  /**
+   * The note printed under the one proof whose head line starts with `head`.
+   * @param {string} stdout
+   * @param {string} head
+   */
+  const noteUnder = (stdout, head) => {
+    const lines = stdout.split("\n");
+    const at = lines.findIndex((line) => line.startsWith(`  ${head} · `));
+    assert.ok(at >= 0, `no proof line for ${head} in:\n${stdout}`);
+    return lines[at + 1];
+  };
+  const lockHead = "lock timestamp proof · authority-time";
+  const runsHead = "the runs timestamp proof · chain-time";
+
+  // No material at all: the chain-time proof points at block headers, the authority-time one at
+  // trust anchors.
+  const bare = await check([], [lock, runs(ots.completeProof)]);
+  assert.equal(bare.exitCode, 0, bare.stderr);
+  assert.equal(noteUnder(bare.stdout, runsHead), "    time source not evaluated: no block headers supplied");
+  assert.equal(noteUnder(bare.stdout, lockHead), "    time source not evaluated: no trust anchors supplied");
+
+  // Only a root: it verifies the authority-time proof and was never material for the chain-time
+  // one, so that proof is not told that no trust anchors were supplied.
+  const rootOnly = await check(["--tsa-root", "root.der"], [lock, runs(ots.completeProof)]);
+  assert.equal(rootOnly.exitCode, 0, rootOnly.stderr);
+  assert.match(rootOnly.stdout, /^ {2}the runs timestamp proof · chain-time · present · block 880017$/m);
+  assert.equal(noteUnder(rootOnly.stdout, runsHead), "    time source not evaluated: no block headers supplied");
+  assert.match(rootOnly.stdout, /^ {2}lock timestamp proof · authority-time · verified · 2026-05-01T12:00:00Z$/m);
+  assert.equal(noteUnder(rootOnly.stdout, lockHead), "    time source evaluated against trust anchors you supplied");
+  assert.doesNotMatch(rootOnly.stdout, /no trust anchors supplied/);
+
+  // Only block headers: the mirror case.
+  const headersOnly = await check(["--ots-headers", "headers.txt"], [lock, runs(ots.completeProof)]);
+  assert.equal(headersOnly.exitCode, 0, headersOnly.stderr);
+  assert.match(headersOnly.stdout, /^ {2}the runs timestamp proof · chain-time · verified · block 880017$/m);
+  assert.equal(
+    noteUnder(headersOnly.stdout, runsHead),
+    "    time source evaluated against block headers you supplied — 2026-08-17T12:00:00Z",
+  );
+  assert.equal(noteUnder(headersOnly.stdout, lockHead), "    time source not evaluated: no trust anchors supplied");
+
+  // Block headers that do not include the attested block: supplied, and still not `verified`.
+  const otherBlock = await check(["--ots-headers", "headers.txt"], [runs(ots.unknownHeightCompleteProof)]);
+  assert.equal(otherBlock.exitCode, 0, otherBlock.stderr);
+  assert.equal(
+    noteUnder(otherBlock.stdout, runsHead),
+    "    time source not evaluated: the block headers you supplied do not verify this timestamp proof",
+  );
+
+  // `--json` carries the evaluator's raw entry and none of this prose.
+  const machine = await check(["--json", "--tsa-root", "root.der"], [lock, runs(ots.completeProof)]);
+  assert.equal(machine.exitCode, 0, machine.stderr);
+  const entries = JSON.parse(machine.stdout).anchors.anchors;
+  assert.deepEqual(
+    entries.map((/** @type {{ subject: string, status: string, trustMaterial: string }} */ entry) =>
+      [entry.subject, entry.status, entry.trustMaterial]).sort(),
+    [["lock", "verified", "supplied"], ["matrix", "present", "none"]],
+  );
+  assert.doesNotMatch(machine.stdout, /time source|block headers|trust anchors/);
+});
+
 test("an unanchored bundle's human surface is unchanged — no anchor section at all", async () => {
   const { renderVerifiedBundle } = await import("../dist/index.js");
   const output = renderVerifiedBundle({
@@ -439,9 +614,9 @@ test("an unanchored bundle's human surface is unchanged — no anchor section at
     checks: ["manifest"],
     ...V6_IDENTITIES,
   });
-  assert.doesNotMatch(output, /Anchors/);
-  assert.doesNotMatch(output, /Anchor subjects/);
-  assert.doesNotMatch(output, /An anchor dates the bytes/);
+  assert.doesNotMatch(output, /Timestamps/);
+  assert.doesNotMatch(output, /Timestamp coverage/);
+  assert.doesNotMatch(output, /dates the bytes it covers/);
 });
 
 test("usage documents the trust-material flags and that none ships", async () => {
@@ -589,7 +764,7 @@ test("the anchored qualification closure counts its seven checks, not the unanch
   assert.match(output, /^Recomputed: 7 of 7 checks passed/m);
   assert.match(output, /^Format: benchmark-product-public-bundle\/7$/m);
   assert.match(output, /integrity-anchors\s+passed/);
-  assert.match(output, /lock anchor · authority-time · present · 2026-01-01T12:00:00Z/);
+  assert.match(output, /lock timestamp proof · authority-time · present · 2026-01-01T12:00:00Z/);
 });
 
 /** @type {readonly import("../dist/index.js").PublicBundleSigner[]} */
@@ -731,7 +906,7 @@ test("a publisher-named evaluator cannot forge a stderr line or print its name",
   assert.doesNotMatch(human.stderr, CONTROL_CHARACTER_EXCEPT_LF);
   assert.equal(human.stderr.split("\n").length, 2, "one refusal is one line");
   assert.ok(!human.stderr.split("\n").some((line) => line.startsWith("colophon-check: bundle verified")));
-  assert.match(human.stderr, /^colophon-check: evaluator <identifier: see --json> keyId is not derived from its SPKI\n$/u);
+  assert.match(human.stderr, /^colophon-check: judge <identifier: see --json> keyId is not derived from its SPKI\n$/u);
   assert.doesNotMatch(human.stderr, /urn:|evil/u);
 
   const json = await runVerifierCli(["bundle", "--json"], { verify });
@@ -766,7 +941,7 @@ test("a publisher name that embeds its template's suffix prints none of itself",
     verify: async () => { throw Object.assign(new Error(message), { code: "record-integrity" }); },
   });
   assert.equal(result.exitCode, 1);
-  assert.equal(result.stderr, "colophon-check: evaluator <identifier: see --json> keyId is not derived from its SPKI\n");
+  assert.equal(result.stderr, "colophon-check: judge <identifier: see --json> keyId is not derived from its SPKI\n");
   assert.doesNotMatch(result.stderr, /bundle verified/u);
 });
 
@@ -782,6 +957,41 @@ test("aliasing a hostile publisher name stays linear in its length", async () =>
     [
       `trust.evaluators.${"reviewer ".repeat(110_000)}is not an Ed25519 public key`,
       "trust.evaluators.<identifier: see --json> is not an Ed25519 public key",
+    ],
+    // A publisher-chosen claim field path that repeats its own rule's tail (#5251): the reader's
+    // wording rules are anchored, so this costs one scan and prints unchanged.
+    [
+      `claim package ${"x is not the exact projection of verified facts ".repeat(25_000)}y`,
+      `claim package ${"x is not the exact projection of verified facts ".repeat(25_000)}y`,
+    ],
+    // Two #5299 rules once read a publisher-sized middle with `[\s\S]+` twice, which took seconds on
+    // these inputs. Each now reads a single token there, so neither costs more than one scan.
+    [`a ${" bundle must carry ".repeat(50_000)}`, `a ${" bundle must carry ".repeat(50_000)}`],
+    [
+      `a ${" bundle's qualification document must keep its frozen ".repeat(16_000)}`,
+      `a ${" bundle's qualification document must keep its frozen ".repeat(16_000)}`,
+    ],
+    // The #5373 rules: a lazy label before a fixed tail, a run of field paths, and lists joined with
+    // `; ` whose items repeat a rule's own item, or never complete it. Each costs one scan.
+    [
+      `report-recompute: MethodInputError: binary-record-malformed: sha256:${"5".repeat(64)}: ${"x".repeat(1_000_000)}`,
+      `report-recompute: MethodInputError: binary-record-malformed: sha256:${"5".repeat(64)}: ${"x".repeat(1_000_000)}`,
+    ],
+    [
+      `report-recompute: MethodInputError: a: b: ${"c must carry one lowercase sha256 digesx ".repeat(25_000)}`,
+      `report-recompute: MethodInputError: a: b: ${"c must carry one lowercase sha256 digesx ".repeat(25_000)}`,
+    ],
+    [
+      `binary admission replay failed: ${"a.b: ".repeat(200_000)}`,
+      `binary admission replay failed: ${"a.b: ".repeat(200_000)}`,
+    ],
+    [
+      `sealed Report: invalid binary qualification: ${"qualification.arms must contain two or more arm; ".repeat(18_000)}`,
+      `report.json: invalid binary qualification: ${"qualification.arms must contain two or more arm; ".repeat(18_000)}`,
+    ],
+    [
+      `binary admission replay failed: admissionManifest: ${"x: digest references must be sorted and unique; ".repeat(20_000)}y`,
+      `binary admission replay failed: admissionManifest: ${"x: fingerprint references must be sorted and unique; ".repeat(20_000)}y`,
     ],
   ]) {
     const started = performance.now();
@@ -1089,12 +1299,784 @@ test("a kind-mismatch refusal remains a readable contrast after aliasing", async
 
   const human = await runVerifierCli(["bundle"], deps);
   assert.equal(human.exitCode, 1);
-  assert.match(human.stderr, /but its digest resolves to this bundle's sealed Run/);
+  assert.match(human.stderr, /but the fingerprint it covers is this bundle's sealed run\.json/);
   assert.equal(human.stderr.match(/<identifier: see --json>/gu)?.length, 1);
   assert.doesNotMatch(human.stderr, INTERNAL_NAMESPACE);
 
   const json = await runVerifierCli(["bundle", "--json"], deps);
   assert.match(JSON.parse(json.stdout).message, /https:\/\/spec\.jinn\.network\/records\/benchmark-matrix\/v1/);
+});
+
+// Issue #5251, the reader-facing vocabulary spec's Refusal lines row (section 4.2): the human line
+// names each concept by its section 5 name, and --json keeps the refusing module's message byte for
+// byte, because the conformance kit's `expectedMessagePattern` and library callers read it.
+test("a refusal's human line uses the reader's names while --json keeps the module's message", async () => {
+  const { runVerifierCli } = await import("../dist/index.js");
+  const hex = "3".repeat(64);
+  const admission = "binary admission replay failed: resolutions.0.reviews.0: ";
+  for (const [message, human] of [
+    [
+      "Matrix v2 failed deterministic assembly-3.0 replay",
+      "the runs do not follow from a deterministic assembly-3.0 replay of the evidence",
+    ],
+    [
+      `carried anchor is invalid: the anchored digest ${hex} is neither this bundle's sealed Run nor its sealed Matrix`,
+      `carried timestamp proof is invalid: the fingerprint it covers, ${hex}, is neither this bundle's sealed run.json nor its sealed matrix.json`,
+    ],
+    [
+      "carried anchor is invalid: subject.kind is lock, but its digest resolves to this bundle's sealed Matrix",
+      "carried timestamp proof is invalid: subject.kind is lock, but the fingerprint it covers is this bundle's sealed matrix.json",
+    ],
+    [
+      "carried anchor is invalid: an authority-time lock anchor carries no comparable genTime",
+      "carried timestamp proof is invalid: an authority-time lock timestamp proof carries no comparable genTime",
+    ],
+    [
+      "carried anchor is invalid: no proof verifier implements the anchor profile example-profile",
+      "carried timestamp proof is invalid: no proof verifier implements the profile example-profile",
+    ],
+    [
+      "carried anchor is invalid: the proof does not verify",
+      "carried timestamp proof is invalid: the proof does not verify",
+    ],
+    ["anchor record digest mismatch", "timestamp proof fingerprint mismatch"],
+    ["evidence record digest mismatch", "evidence file fingerprint mismatch"],
+    ['digest mismatch for "share.txt"', 'fingerprint mismatch for "share.txt"'],
+    [
+      `matrix-rederivation: re-derived digest sha256:${hex} !== received sha256:${"4".repeat(64)}`,
+      `matrix-rederivation: re-derived fingerprint sha256:${hex} !== received sha256:${"4".repeat(64)}`,
+    ],
+    [
+      "verdict catalog does not match Matrix verdict closure",
+      "verdicts.json does not list exactly the verdicts the runs reference",
+    ],
+    [`verdict ${hex} evaluator mismatch`, `verdict ${hex} judge mismatch`],
+    [
+      "evaluator trust set must exactly equal Matrix-referenced evaluators",
+      "the trusted judges must be exactly the judges the runs reference",
+    ],
+    [
+      "evaluator one keyId is not derived from its SPKI",
+      "judge <identifier: see --json> keyId is not derived from its SPKI",
+    ],
+    [
+      `${admission}reviewer signature or evaluator/key binding is invalid`,
+      `${admission}reviewer signature or judge/key binding is invalid`,
+    ],
+    [
+      "binary admission replay failed: replacementLedger.entries.0.reviews.1: reviewer signature or evaluator/key binding is invalid",
+      "binary admission replay failed: replacementLedger.entries.0.reviews.1: reviewer signature or judge/key binding is invalid",
+    ],
+    [
+      `${admission}review verdict must be one Result Evaluation envelope with one signature`,
+      `${admission}review verdict must be one DSSE-signed Result Evaluation with one signature`,
+    ],
+    [
+      "report-envelope: invalid DSSE envelope: TrustCoreError: DSSE envelope payload is not strict standard or URL-safe base64.",
+      "report-envelope: the signed result is not valid DSSE: payload is not strict standard or URL-safe base64.",
+    ],
+    [
+      "Report author/keyId/didKey are not derived from the bundled Report SPKI",
+      "the result's author/keyId/didKey are not derived from its bundled signing SPKI",
+    ],
+    [
+      "report-recompute: recomputed results do not match the sealed Report results",
+      "report-recompute: the recomputed result does not match the sealed result",
+    ],
+    [
+      "claim package headline.baseline.passRate is not the exact projection of verified facts",
+      "the claim's field headline.baseline.passRate does not agree with the records here",
+    ],
+    // A field path prints as written, even where its name is a contract spelling.
+    [
+      "claim package anchors is not the exact projection of verified facts",
+      "the claim's field anchors does not agree with the records here",
+    ],
+  ]) {
+    const verify = async () => { throw Object.assign(new Error(message), { code: "record-integrity" }); };
+    const result = await runVerifierCli(["bundle"], { verify });
+    assert.equal(result.exitCode, 1, message);
+    assert.equal(result.stderr, `colophon-check: ${human}\n`, message);
+
+    const json = await runVerifierCli(["bundle", "--json"], { verify });
+    assert.equal(json.exitCode, 1, message);
+    assert.equal(json.stderr, "", message);
+    assert.equal(JSON.parse(json.stdout).message, message);
+  }
+});
+
+// Every rule is anchored at the message's start, the two admission-reviewer rules after an optional
+// review path, so a rule's own words after other text, as publisher-chosen text can carry them,
+// print unchanged. Each body is one rule's wording; removing any one rule's `^` changes its line.
+test("refusal wording is rewritten only where a rule matches from the message's start", async () => {
+  const { runVerifierCli } = await import("../dist/index.js");
+  const hex = "3".repeat(64);
+  const lead = "carried timestamp proof is invalid: ";
+  for (const body of [
+    "Matrix v2 failed deterministic assembly-3.0 replay",
+    "carried anchor is invalid: the proof does not verify",
+    `${lead}the anchored digest ${hex} is neither this bundle's sealed Run nor its sealed Matrix`,
+    `${lead}subject.kind is lock, but its digest resolves to this bundle's sealed Run`,
+    `${lead}subject.kind is lock, but its digest resolves to this bundle's sealed Matrix`,
+    `${lead}an authority-time lock anchor carries no comparable genTime`,
+    `${lead}no proof verifier implements the anchor profile example-profile`,
+    "anchor record digest mismatch",
+    "evidence record digest mismatch",
+    'digest mismatch for "share.txt"',
+    `matrix-rederivation: re-derived digest sha256:${hex} !== received sha256:${hex}`,
+    "verdict catalog does not match Matrix verdict closure",
+    `verdict ${hex} evaluator mismatch`,
+    "evaluator trust set must exactly equal Matrix-referenced evaluators",
+    "evaluator <identifier: see --json> keyId is not derived from its SPKI",
+    "report-envelope: invalid DSSE envelope: TrustCoreError: DSSE envelope payload is not strict standard or URL-safe base64.",
+    "Report author/keyId/didKey are not derived from the bundled Report SPKI",
+    "report-recompute: recomputed results do not match the sealed Report results",
+    "claim package anchors is not the exact projection of verified facts",
+    "reviewer signature or evaluator/key binding is invalid",
+    "review verdict must be one Result Evaluation envelope with one signature",
+  ]) {
+    const message = `unknown member: ${body}`;
+    const result = await runVerifierCli(["bundle"], {
+      verify: async () => { throw Object.assign(new Error(message), { code: "record-integrity" }); },
+    });
+    assert.equal(result.stderr, `colophon-check: ${message}\n`, message);
+  }
+});
+
+// Issue #5299: the refusal templates the characterization suite never reaches, ruled against the
+// same section 5 glossary. Each row is one module's message and the human line a reader gets; --json
+// keeps the message byte for byte. `src/reader-vocabulary-conformance.test.ts` reads every template
+// from the source and fails on one that still carries a hidden or renamed word without a reason.
+const READER_WORDING_5299 = (() => {
+  const hex = "5".repeat(64);
+  const replay = "binary admission replay failed: ";
+  return [
+    // Labels: the page builder names the record it read, the claim builder the claim.
+    ["sealed Report: invalid binary qualification: arms is empty", "report.json: invalid binary qualification: arms is empty"],
+    ["stored claim package: expected a {lower, upper, alpha} interval", "claim-package.json: expected a {lower, upper, alpha} interval"],
+    ['claim package: binary-instrument version "2" is not supported', 'the claim: binary-instrument version "2" is not supported'],
+    ['sealed Report: method "example" has no bundle-asset projection', `report.json: method "example" has no presentation on the bundle's pages`],
+    [
+      "stored claim package: expected exactly one subject (this product's single-Matrix Report shape)",
+      "claim-package.json: expected results over exactly one matrix.json (this product's shape)",
+    ],
+    [
+      "claim package: expected exactly one Report subject (this product's single-Matrix Report shape)",
+      "the claim: expected results over exactly one matrix.json (this product's shape)",
+    ],
+    ["sealed Report: arm baseline lacks exact wilson@1 facts", "report.json: configuration baseline lacks exact wilson@1 facts"],
+    [
+      "claim package: Report results do not carry paired-delta@1's comparison shape",
+      "the claim: the result does not carry paired-delta@1's comparison shape",
+    ],
+    ['claim package: method "example" has no claim-package projection', 'the claim: no claim can be derived for method "example"'],
+    [
+      "claim package: only the anchored binary-qualification closure carries a disclosure section — this projection has no qualification, and no other closure version expresses one",
+      "the claim: only the anchored binary-qualification closure carries a section on what was pinned — this claim has no qualification, and no other closure version expresses one",
+    ],
+    // The admission replay: its lead and field paths print as written.
+    [`${replay}resolutions.0.reviews.1.packet: record digest is not canonical sha256`, `${replay}resolutions.0.reviews.1.packet: record fingerprint is not in canonical form`],
+    ["admissionManifestSha256: record digest is not canonical sha256", "admissionManifestSha256: record fingerprint is not in canonical form"],
+    [
+      "screeningSampleCommitment: screeningTable.sampleCommitmentSha256: record digest is not canonical sha256",
+      "screeningSampleCommitment: screeningTable.sampleCommitmentSha256: record fingerprint is not in canonical form",
+    ],
+    [`${replay}resolutions.2.operatorAssertion: authority evidence is not an exact compact DSSE envelope`, `${replay}resolutions.2.operatorAssertion: authority evidence is not exact compact DSSE`],
+    [`${replay}replacementLedger.entries.0.reviews.1: review verdict is not an exact compact DSSE envelope`, `${replay}replacementLedger.entries.0.reviews.1: review verdict is not exact compact DSSE`],
+    [`${replay}screeningTable.rows: v2 table must cover all 664 pool item digests in sorted order`, `${replay}screeningTable.rows: v2 table must cover all 664 pool item fingerprints in sorted order`],
+    ["resolutions.3: reviewers must have distinct evaluator identities and keys", "resolutions.3: reviewers must have distinct judge identities and keys"],
+    [`${replay}replacementLedger.entries.1: roster does not bind the exact reviewer evaluator/key pairs`, `${replay}replacementLedger.entries.1: roster does not bind the exact reviewer judge/key pairs`],
+    [
+      `${replay}replacementLedger.entries.1: two-human ledger entry is missing its required review evidence digests`,
+      `${replay}replacementLedger.entries.1: two-human ledger entry is missing its required review evidence fingerprints`,
+    ],
+    // Timestamp proofs, as the claim's anchors are projected.
+    [
+      "anchor record is not the exact sealed encoding of a conforming AnchorEvidence: unexpected field",
+      "the timestamp proof is not the exact sealed encoding of a conforming AnchorEvidence: unexpected field",
+    ],
+    [
+      `anchor covers ${hex}, which is neither this bundle's sealed Run nor its sealed Matrix`,
+      `the timestamp proof covers ${hex}, which is neither this bundle's sealed run.json nor its sealed matrix.json`,
+    ],
+    ["anchor names subject kind lock, but the record its digest resolves to is matrix", "the timestamp proof's subject.kind is lock, but the record it covers is matrix"],
+    ["no proof verifier implements the anchor profile example-profile", "no proof verifier implements the profile example-profile"],
+    // Fingerprints.
+    ["Task has an invalid digest", "Task has an invalid fingerprint"],
+    ["solve output has an invalid digest", "solve output has an invalid fingerprint"],
+    ["binary Task has no EvaluationSpec digest", "binary Task has no EvaluationSpec fingerprint"],
+    [`${hex}/baseline/1 Task has no EvaluationSpec digest`, `${hex}/baseline/1 Task has no EvaluationSpec fingerprint`],
+    [`${hex}/arm A/1 final solve Submission digest disagrees`, `${hex}/arm A/1 final solve Submission fingerprint disagrees`],
+    // Runs.
+    [`comparison cell ${hex}/baseline/1 is absent from the verified assembly`, `comparison run ${hex}/baseline/1 is absent from the verified assembly`],
+    [`comparison cell ${hex}/baseline/1 names an unknown Task`, `comparison run ${hex}/baseline/1 names an unknown Task`],
+    ["assembly does not cover every expected cell", "assembly does not cover every expected run"],
+    [`solve Submission ${hex} names an unknown cell`, `solve Submission ${hex} names an unknown run`],
+    [`evaluation Submission ${hex} names an unknown cell`, `evaluation Submission ${hex} names an unknown run`],
+    [`solve Delivery ${hex} names an unknown cell`, `solve Delivery ${hex} names an unknown run`],
+    [`solve Submission ${hex} dispatch is outside its cell lineage`, `solve Submission ${hex} dispatch is outside its run lineage`],
+    [`solve Delivery ${hex} is outside its exact cell lineage`, `solve Delivery ${hex} is outside its exact run lineage`],
+    [`solve Delivery ${hex} does not bind its cell Task/attempt`, `solve Delivery ${hex} does not bind its run's Task/attempt`],
+    [`evaluation Submission ${hex} is outside its cell/evaluator domain`, `evaluation Submission ${hex} is outside its run/judge domain`],
+    ["evaluation graph names an unknown cell", "evaluation graph names an unknown run"],
+    ["terminal evaluation is outside its exact cell/index lineage", "terminal evaluation is outside its exact run/index lineage"],
+    [
+      "evaluation graph contains a successful lineage not consumed by an exact cell verdict",
+      "evaluation graph contains a successful lineage not consumed by an exact run verdict",
+    ],
+    [`verdict ${hex} cell references do not match Matrix`, `verdict ${hex} run references do not match matrix.json`],
+    ["external-import.json names a cellKey more than once", "external-import.json names a run more than once"],
+    ["external-import.json rows are not exactly the sealed Matrix cell keys", "external-import.json rows are not exactly the runs in the sealed matrix.json"],
+    ["separate Inspect assurance contains an embedded Matrix vote", "separate Inspect assurance contains an embedded vote on the runs"],
+    // Configurations.
+    ["qualification does not exactly cover the Run arm set", "qualification does not exactly cover the sealed Run's configurations"],
+    ["Run arm candidate instrument pin differs", "Run configuration candidate judge pin differs"],
+    ["Run arm candidate has no exact judge-instrument pin", "Run configuration candidate has no exact judge pin"],
+    ["binary runtime selection arms differ from qualification and Run pins", "binary runtime selection configurations differ from qualification and Run pins"],
+    ["snapshot-serving probe model is not the model of any bound arm", "snapshot-serving probe model is not the model of any bound configuration"],
+    ["Inspect Delivery has no exact selected arm configuration", "Inspect Delivery has no exact selected configuration"],
+    ["credential-free Inspect arm carries provider evidence", "credential-free Inspect configuration carries provider evidence"],
+    ["Inspect provider evidence differs from the sealed arm/runtime selection", "Inspect provider evidence differs from the sealed configuration/runtime selection"],
+    ["the screening instrument is reused as a run judge arm", "the screening instrument is reused as a run judge configuration"],
+    // Judges.
+    [`instrument sha256:${hex} is missing`, `judge sha256:${hex} is missing`],
+    [`instrument sha256:${hex} is invalid: unexpected field`, `judge sha256:${hex} is invalid: unexpected field`],
+    ["instrument is not exact canonical profile bytes", "the judge record is not exact canonical profile bytes"],
+    ["same-execution Inspect score carries false separate-evaluator lineage", "same-execution Inspect score carries false separate-judge lineage"],
+    ["pre-evaluation terminal cannot claim an evaluator identity", "pre-evaluation terminal cannot claim a judge identity"],
+    ["partial evaluation lineage must name its evaluator and exact Task", "partial evaluation lineage must name its judge and exact Task"],
+    // The result and its limitations.
+    [
+      "a Report carrying example-extension is publishable only on benchmark-product-public-bundle/8",
+      "a result carrying example-extension is publishable only on benchmark-product-public-bundle/8",
+    ],
+    [
+      "bundle format benchmark-product-public-bundle/7 declares a qualifying closure, but its sealed Report declares method example",
+      "bundle format benchmark-product-public-bundle/7 declares a qualifying closure, but its sealed report.json declares method example",
+    ],
+    ["a benchmark-product-public-bundle/8 bundle must carry example-extension on its Report", "a benchmark-product-public-bundle/8 bundle must carry example-extension on its report.json"],
+    [
+      'a benchmark-product-public-bundle/10 "disclosure-specification" bundle must carry example-extension on its Report',
+      'a benchmark-product-public-bundle/10 "disclosure-specification" bundle must carry example-extension on its report.json',
+    ],
+    [
+      "the bundle does not carry the disclosure-specification record its Report names",
+      "the bundle does not carry the disclosure-specification record its report.json names",
+    ],
+    ["verified Report payload does not match report.json", "the verified result's payload does not match report.json"],
+    ["verified Report identity is absent", "the verified result's identity is absent"],
+    ["report trust keyId must equal didKey", "the result's signing keyId must equal its didKey"],
+    [
+      "Report limitations carry the publication-source sentence, but the bundle does not declare owner-controlled-publication",
+      "the result's limitations carry the publication-source sentence, but the bundle does not declare owner-controlled-publication",
+    ],
+    [
+      "Report limitations are not the exact disclosure derived from the sealed Run and rehearsal history",
+      "the result's limitations are not exactly the ones derived from the sealed Run and rehearsal history",
+    ],
+    ["claim rehearsal and verified Report disclosure disagree", "the claim's rehearsal and the verified result's limitations disagree"],
+    [
+      "a bundle declaring owner-controlled-publication must seal the publication-source sentence in its Report limitations, right after the venue sentences",
+      "a bundle declaring owner-controlled-publication must seal the publication-source sentence in its result's limitations, right after the sentences on where it ran",
+    ],
+    [
+      "a bundle declaring terminal-bench-2-1-comparability must seal the comparability sentence once in its Report limitations, right after the venue and binary-instrument lines",
+      "a bundle declaring terminal-bench-2-1-comparability must seal the comparability sentence once in its result's limitations, right after the lines on where it ran and the binary-instrument lines",
+    ],
+    [
+      'the sealed Run declares task selection "operator-chosen", but this bundle does not declare the "task-selection" capability that states it on the report face; a bundle cannot pass while hiding who chose its tasks',
+      `the sealed Run declares task selection "operator-chosen", but this bundle does not declare the "task-selection" capability that states it on the bundle's pages; a bundle cannot pass while hiding who chose its tasks`,
+    ],
+    // Records named by a hidden noun.
+    ["the bundle's evidence catalog does not match the pinned v4 grammar", "the bundle's evidence.json does not match the pinned v4 grammar"],
+    ["the bundle's evidence catalog assigns no freeze-artifact role", "the bundle's evidence.json assigns no freeze-artifact role"],
+    ["evidence catalog contains missing or unreachable records", "evidence.json lists missing or unreachable records"],
+    [`EvaluationSpec ${hex} is not in the catalog`, `EvaluationSpec ${hex} is not among the EvaluationSpecs read for the runs' Tasks`],
+    ["static bundle is not the exact platform metadata projection", "static-bundle.json is not exactly the platform metadata derived from matrix.json and report.json"],
+    ["qualification admission projection differs from portable replay", "qualification.json's admission fields differ from the portable replay"],
+    [
+      "a benchmark-product-public-bundle/7 bundle's qualification document must keep its frozen benchmark-product.claim-package/2 projection literal",
+      "a benchmark-product-public-bundle/7 bundle's qualification.json must keep claimSchema at its frozen benchmark-product.claim-package/2 value",
+    ],
+    ["index.html is not the exact projection of verified public facts", "index.html is not exactly the file rebuilt from the verified public facts"],
+    ["claim externalImport section is not the exact projection of the authenticated marker", "the claim's externalImport section does not agree with the authenticated marker"],
+    ["Inspect summary measurement count differs from the sealed projections", "Inspect summary measurement count differs from the sealed scoring.projections"],
+    ["Inspect summary measurement differs from its sealed projection", "Inspect summary measurement differs from its sealed scoring.projections entry"],
+    ["Inspect summary differs from its sealed scorer projections", "Inspect summary differs from its sealed scoring.projections"],
+    ["verdict envelope payload is not valid JSON", "the signed verdict's payload is not valid JSON"],
+    ["verdict envelope carries duplicate measurement names", "the signed verdict carries duplicate measurement names"],
+    [
+      'this bundle declares the "task-selection" capability, but its sealed Run carries no task-selection/v1 declaration for it to state',
+      'this bundle declares the "task-selection" capability, but its sealed Run carries no task-selection/v1 for it to state',
+    ],
+  ];
+})();
+
+test("the refusals the characterization suite never reaches use the reader's names, and --json keeps the module's message", async () => {
+  const { runVerifierCli } = await import("../dist/index.js");
+  for (const [message, human] of READER_WORDING_5299) {
+    const verify = async () => { throw Object.assign(new Error(message), { code: "record-integrity" }); };
+    const result = await runVerifierCli(["bundle"], { verify });
+    assert.equal(result.exitCode, 1, message);
+    assert.equal(result.stderr, `colophon-check: ${human}\n`, message);
+
+    const json = await runVerifierCli(["bundle", "--json"], { verify });
+    assert.equal(json.stderr, "", message);
+    assert.equal(JSON.parse(json.stdout).message, message);
+  }
+});
+
+// The same rules, after text a publisher could choose: each prints unchanged, so no rule rewords text
+// that does not start where its module's words start.
+test("the #5299 refusal wording is rewritten only where a rule matches from the message's start", async () => {
+  const { runVerifierCli } = await import("../dist/index.js");
+  for (const [body] of READER_WORDING_5299) {
+    const message = `unknown member: ${body}`;
+    const result = await runVerifierCli(["bundle"], {
+      verify: async () => { throw Object.assign(new Error(message), { code: "record-integrity" }); },
+    });
+    assert.equal(result.stderr, `colophon-check: ${message}\n`, message);
+  }
+});
+
+// Issue #5373: text the platform packages write, and the check package's own schema issue messages,
+// where the refusal inventory reaches a line with them. Each row is the message as the reader's CLI
+// receives it (bare, behind the wrapper that carries it, or as the detail the result's recomputation
+// reports) and the human line a reader gets; --json keeps the message byte for byte. Every rule the
+// #5373 block of READER_WORDING adds rewrites at least one row. The last rows join several issues
+// with `; `: a rule rewords its item wherever it stands in the list, as often as it appears.
+const READER_WORDING_5373 = (() => {
+  const hex = "5".repeat(64);
+  return [
+    ["A DSSE envelope requires at least one signature.", "the DSSE-signed record requires at least one signature."],
+    ["DSSE envelope bytes are not the exact producer encoding.", "the DSSE-signed record's bytes are not the exact producer encoding."],
+    [
+      "report-envelope: invalid DSSE envelope: TrustCoreError: A DSSE envelope requires at least one signature.",
+      "report-envelope: the signed result is not valid DSSE: it carries no signature.",
+    ],
+    // The same refusals, carried through a method-input wrapper that also prints its record.
+    [
+      `report-recompute: MethodInputError: anchored-announcement-malformed: sha256:${hex}: TrustCoreError: DSSE envelope payloadType must be a string.`,
+      `report-recompute: MethodInputError: anchored-announcement-malformed: sha256:${hex}: TrustCoreError: the DSSE-signed record's payloadType must be a string.`,
+    ],
+    [
+      `report-recompute: MethodInputError: anchored-announcement-malformed: sha256:${hex}: TrustCoreError: DSSE envelope requires at least one signature.`,
+      `report-recompute: MethodInputError: anchored-announcement-malformed: sha256:${hex}: TrustCoreError: the DSSE-signed record requires at least one signature.`,
+    ],
+    [
+      `report-recompute: MethodInputError: anchored-announcement-malformed: sha256:${hex}: Error: entry previous must be null or an exact lowercase sha256 digest`,
+      `report-recompute: MethodInputError: anchored-announcement-malformed: sha256:${hex}: Error: entry previous must be null or an exact fingerprint in lowercase hex`,
+    ],
+    [
+      `report-recompute: MethodInputError: anchored-announcement-malformed: sha256:${hex}: Error: signed entry does not announce the requested Benchmark digest`,
+      `report-recompute: MethodInputError: anchored-announcement-malformed: sha256:${hex}: Error: signed entry does not announce the requested Benchmark fingerprint`,
+    ],
+    [
+      "anchor record is not the exact sealed encoding of a conforming AnchorEvidence: Anchor-evidence bytes are not the exact sealed encoding.",
+      "the timestamp proof is not the exact sealed encoding of a conforming AnchorEvidence: its bytes are not the exact sealed encoding.",
+    ],
+    [
+      "carried anchor is invalid: ESSCertIDv2.hashAlgorithm names digest algorithm 1.3.14.3.2.26, which is not admitted.",
+      "carried timestamp proof is invalid: ESSCertIDv2.hashAlgorithm names hash algorithm 1.3.14.3.2.26, which is not admitted.",
+    ],
+    [
+      "carried anchor is invalid: RSASSA-PSS carries no parameters, so its digest defaults to SHA-1 (§6.1 rule 5).",
+      "carried timestamp proof is invalid: RSASSA-PSS carries no parameters, so its hash defaults to SHA-1 (§6.1 rule 5).",
+    ],
+    [
+      "carried anchor is invalid: The file digest operation is 0x02; this profile admits SHA-256 (0x08) only.",
+      "carried timestamp proof is invalid: The file hash operation is 0x02; this profile admits SHA-256 (0x08) only.",
+    ],
+    [
+      "carried anchor is invalid: The messageDigest attribute is not the digest of eContent (§6.1 rule 4).",
+      "carried timestamp proof is invalid: The messageDigest attribute is not the hash of eContent (§6.1 rule 4).",
+    ],
+    [
+      "carried anchor is invalid: TSTInfo.tsa is not among the signer certificate's subject names (§6.1 rule 10).",
+      "carried timestamp proof is invalid: TSTInfo.tsa is not among the names the signer certificate is issued to (§6.1 rule 10).",
+    ],
+    [
+      `carried anchor is invalid: The proof is detached from ${hex}, not from the subject ${hex}.`,
+      `carried timestamp proof is invalid: The proof is detached from ${hex}, not from the covered record's fingerprint ${hex}.`,
+    ],
+    [
+      "carried anchor is invalid: The subject digest is not 64 hex characters.",
+      "carried timestamp proof is invalid: The covered record's fingerprint is not 64 hex characters.",
+    ],
+    [
+      "carried anchor is invalid: messageImprint.hashAlgorithm is 1.3.14.3.2.26; the caller's subject digest is a SHA-256 and cannot be compared to it (§6.1 rule 12).",
+      "carried timestamp proof is invalid: messageImprint.hashAlgorithm is 1.3.14.3.2.26; the covered record's fingerprint is a SHA-256 hash and cannot be compared to it (§6.1 rule 12).",
+    ],
+    [
+      "carried anchor is invalid: messageImprint.hashedMessage is not the subject digest (§6.1 rule 12).",
+      "carried timestamp proof is invalid: messageImprint.hashedMessage is not the covered record's fingerprint (§6.1 rule 12).",
+    ],
+    [
+      `malformed cellKey task digest (must be 64 lowercase hex digits): ${hex}/x/1`,
+      `malformed cellKey task fingerprint (must be 64 lowercase hex digits): ${hex}/x/1`,
+    ],
+    [
+      `malformed cellKey replicate (must be 1-based minimal decimal): ${hex}/x/1`,
+      `malformed cellKey repeat (must be 1-based minimal decimal): ${hex}/x/1`,
+    ],
+    ["expected cell set exceeds MAX_MATERIALIZED_CELLS (1000000): 1500000", "the expected set of runs exceeds the cap of 1000000 runs: 1500000"],
+    [
+      "expected cell cardinality exceeds Number.MAX_SAFE_INTEGER: 9007199254740993",
+      "the expected number of runs exceeds Number.MAX_SAFE_INTEGER: 9007199254740993",
+    ],
+    [
+      "Benchmark item's task descriptor lacks a sha256 digest (schema invariant violated)",
+      "Benchmark item's task descriptor lacks a fingerprint (schema invariant violated)",
+    ],
+    [
+      `artifacts/${hex}.bin digest does not match its exact descriptor`,
+      `artifacts/${hex}.bin fingerprint does not match its exact descriptor`,
+    ],
+    ["claim-package/3 evidence closure differs from records/", "the claim's evidence closure differs from records/"],
+    [
+      "claim-package/3 is inconsistent with the exact evidence-native chain",
+      "the claim is inconsistent with the exact evidence-native chain",
+    ],
+    ["report.json differs from the signed Report v3 payload", "report.json differs from the signed v3 result's payload"],
+    ["Report v3 signature is invalid or unbound", "the v3 result's signature is invalid or unbound"],
+    ["Report v3 envelope has the wrong payload type", "the signed v3 result has the wrong payload type"],
+    ["Report v2 must subject the exact Matrix v2 bytes", "the v2 result must name the exact v2 matrix.json bytes as its input"],
+    [
+      "matrix-rederivation: exact matrix bytes are required for verifyMatrix",
+      "matrix-rederivation: the exact bytes of matrix.json are required for verifyMatrix",
+    ],
+    [
+      "matrix-rederivation: re-derived matrix bytes diverge at offset 0",
+      "matrix-rederivation: the runs re-derived from the evidence diverge from matrix.json at offset 0",
+    ],
+    [
+      "evaluator-independence: evaluator Agent IRI is not distinct from solver",
+      "evaluator-independence: judge Agent IRI is not distinct from solver",
+    ],
+    [
+      "evaluator-independence: solver or evaluator unresolved (fail-closed)",
+      "evaluator-independence: solver or judge unresolved (fail-closed)",
+    ],
+    [
+      "verdict-spec-match: verdict lacks a digest-shaped evaluationSpecification and task has no pinned digest",
+      "verdict-spec-match: verdict lacks a fingerprint-shaped evaluationSpecification and task has no pinned fingerprint",
+    ],
+    [
+      "report-authenticity: Report envelope has no signer keyid to bind to author",
+      "report-authenticity: the signed result has no signer keyid to bind to author",
+    ],
+    [
+      "report-envelope: Report payload bytes are not the exact canonical encoding",
+      "report-envelope: the result's payload bytes are not the exact canonical encoding",
+    ],
+    [
+      "report-envelope: invalid Report payload: IJsonNumberError: number is not an exact I-JSON integer: x",
+      "report-envelope: invalid result payload: IJsonNumberError: number is not an exact I-JSON integer: x",
+    ],
+    [
+      "report-recompute: exact subject bytes/order do not match the sealed Report subjects",
+      "report-recompute: the exact matrix.json bytes, in order, do not match the runs the sealed result names",
+    ],
+    [
+      "disclosures-faithfulness: recomputed per-subject disclosures do not match the exact subject bytes/order",
+      "disclosures-faithfulness: what was pinned, recomputed from the exact matrix.json bytes in order, does not match the sealed result",
+    ],
+    [
+      `disclosures-faithfulness: Error: subject ${hex} is not a valid Matrix: IJsonNumberError: number is not an exact I-JSON integer: x`,
+      `disclosures-faithfulness: Error: matrix.json ${hex} is not valid: IJsonNumberError: number is not an exact I-JSON integer: x`,
+    ],
+    [
+      `disclosures-faithfulness: Error: subject ${hex} is not the exact canonical Matrix encoding`,
+      `disclosures-faithfulness: Error: matrix.json ${hex} is not in exact canonical encoding`,
+    ],
+    [
+      `benchmark-comparability: subjects resolve to distinct Benchmark digests: ${hex}`,
+      `benchmark-comparability: the result's runs resolve to distinct Benchmark fingerprints: ${hex}`,
+    ],
+    [
+      "benchmark-comparability: version-robust result does not disclose exact paired Task digests",
+      "benchmark-comparability: version-robust result does not disclose exact paired Task fingerprints",
+    ],
+    [
+      "benchmark-comparability: version-robust cross-Benchmark result has no exact shared Task-digest pairing",
+      "benchmark-comparability: version-robust cross-Benchmark result has no exact shared Task-fingerprint pairing",
+    ],
+    [
+      "benchmark-comparability: version-robust cross-Benchmark results must disclose one identical Task-digest pairing per subject",
+      "benchmark-comparability: version-robust cross-Benchmark results must disclose one identical Task-fingerprint pairing for each set of runs",
+    ],
+    [
+      "benchmark-comparability: version-robust pairing includes a Task digest not shared by every subject",
+      "benchmark-comparability: version-robust pairing includes a Task fingerprint not shared by every set of runs",
+    ],
+    [
+      `report-recompute: Error: method subjectSha256 is not an exact lowercase sha256: ${hex}`,
+      `report-recompute: Error: method subjectSha256 is not an exact fingerprint in lowercase hex: ${hex}`,
+    ],
+    [
+      `report-recompute: Error: method subjectSha256 ${hex} does not match canonical Matrix digest ${hex}`,
+      `report-recompute: Error: method subjectSha256 ${hex} does not match the canonical matrix.json fingerprint ${hex}`,
+    ],
+    [
+      `report-recompute: Error: method subject identity is duplicated: ${hex}`,
+      `report-recompute: Error: the method is given the same matrix.json twice: ${hex}`,
+    ],
+    [
+      "report-recompute: Error: clean-subset@1: delegate did not preserve the restricted subject identity",
+      "report-recompute: Error: clean-subset@1: delegate did not preserve the identity of the restricted runs",
+    ],
+    [
+      "report-recompute: Error: entry previous must be null or an exact lowercase sha256 digest",
+      "report-recompute: Error: entry previous must be null or an exact fingerprint in lowercase hex",
+    ],
+    [
+      "report-recompute: Error: signed entry does not announce the requested Benchmark digest",
+      "report-recompute: Error: signed entry does not announce the requested Benchmark fingerprint",
+    ],
+    ["report-recompute: Error: instrument arm ids must be unique", "report-recompute: Error: the judges' configuration ids must be unique"],
+    ["report-recompute: Error: invalid instrument digest for x", "report-recompute: Error: invalid judge fingerprint for configuration x"],
+    [
+      "report-recompute: Error: invalid paired-majority-delta@1 parameters: parameters \"baseline\" and \"candidate\" must name distinct arms",
+      "report-recompute: Error: invalid paired-majority-delta@1 parameters: parameters \"baseline\" and \"candidate\" must name distinct configurations",
+    ],
+    [
+      "sealed Report: invalid binary qualification: qualification cell keys must be unique across item groups",
+      "report.json: invalid binary qualification: qualification runs must be unique across item groups",
+    ],
+    [
+      "sealed Report: invalid binary qualification: qualification task x must carry exactly one group for every arm",
+      "report.json: invalid binary qualification: qualification task x must carry exactly one group for every configuration",
+    ],
+    [
+      "sealed Report: invalid binary qualification: qualification.arms must bind distinct instruments per arm",
+      "report.json: invalid binary qualification: qualification.arms must bind a distinct judge for each configuration",
+    ],
+    [
+      "sealed Report: invalid binary qualification: qualification.arms must contain two or more arms",
+      "report.json: invalid binary qualification: qualification.arms must contain two or more configurations",
+    ],
+    [
+      "sealed Report: invalid binary qualification: qualification.conflicted contains an unknown cell key",
+      "report.json: invalid binary qualification: qualification.conflicted contains an unknown run",
+    ],
+    [
+      `report-recompute: MethodInputError: anchored-announcement-unavailable: sha256:${hex}: resolver returned no exact signed Discovery Entry envelope bytes`,
+      `report-recompute: MethodInputError: anchored-announcement-unavailable: sha256:${hex}: resolver returned no exact DSSE-signed Discovery Entry bytes`,
+    ],
+    [
+      `report-recompute: MethodInputError: anchored-announcement-unverified: sha256:${hex}: verification proof does not bind the exact source, entry chain, head anchor, and derived time`,
+      `report-recompute: MethodInputError: anchored-announcement-unverified: sha256:${hex}: verification proof does not bind the exact source, entry chain, timestamp proof of the head, and derived time`,
+    ],
+    [
+      `report-recompute: MethodInputError: binary-binding-mismatch: ${hex}: Result Evaluation does not bind the exact Matrix Task`,
+      `report-recompute: MethodInputError: binary-binding-mismatch: ${hex}: Result Evaluation does not bind the exact Task its run names`,
+    ],
+    [
+      `report-recompute: MethodInputError: binary-binding-mismatch: ${hex}: parser-invalid output does not match the sealed instrument policy`,
+      `report-recompute: MethodInputError: binary-binding-mismatch: ${hex}: the decision on an answer that could not be read does not match the sealed judge record's policy`,
+    ],
+    [
+      `report-recompute: MethodInputError: binary-binding-mismatch: ${hex}: signed instrument drifts from the Run arm pin`,
+      `report-recompute: MethodInputError: binary-binding-mismatch: ${hex}: the signed judge drifts from the Run configuration's judge pin`,
+    ],
+    [
+      `report-recompute: MethodInputError: binary-binding-mismatch: ${hex}: sole Result Evaluation is reused across Matrix cells x and ${hex}/x/1`,
+      `report-recompute: MethodInputError: binary-binding-mismatch: ${hex}: sole Result Evaluation is reused across runs x and ${hex}/x/1`,
+    ],
+    [
+      `report-recompute: MethodInputError: binary-binding-mismatch: sha256:${hex}: EvaluationSpec drifts from the frozen binary evaluator contract`,
+      `report-recompute: MethodInputError: binary-binding-mismatch: sha256:${hex}: EvaluationSpec drifts from the frozen binary judge contract`,
+    ],
+    [
+      `report-recompute: MethodInputError: binary-binding-mismatch: sha256:${hex}: EvaluationSpec grader digest is not the frozen binary evaluator semantics`,
+      `report-recompute: MethodInputError: binary-binding-mismatch: sha256:${hex}: EvaluationSpec grader fingerprint is not the frozen binary judge semantics`,
+    ],
+    [
+      `report-recompute: MethodInputError: binary-binding-mismatch: sha256:${hex}: Run arms do not exactly cover Matrix arms`,
+      `report-recompute: MethodInputError: binary-binding-mismatch: sha256:${hex}: the sealed Run's configurations do not exactly cover matrix.json's configurations`,
+    ],
+    [
+      `report-recompute: MethodInputError: binary-binding-mismatch: sha256:${hex}: Task must remain arm-neutral and cannot pin an instrument`,
+      `report-recompute: MethodInputError: binary-binding-mismatch: sha256:${hex}: Task must remain configuration-neutral and cannot pin a judge`,
+    ],
+    [
+      `report-recompute: MethodInputError: binary-binding-mismatch: sha256:${hex}: binary-instrument@1 requires distinct instruments across arms`,
+      `report-recompute: MethodInputError: binary-binding-mismatch: sha256:${hex}: binary-instrument@1 requires a distinct judge for each configuration`,
+    ],
+    [
+      `report-recompute: MethodInputError: binary-binding-mismatch: sha256:${hex}: binary-instrument@1 requires two or more matching, distinct Run and Matrix arms`,
+      `report-recompute: MethodInputError: binary-binding-mismatch: sha256:${hex}: binary-instrument@1 requires two or more distinct configurations, matching between the sealed Run and matrix.json`,
+    ],
+    [
+      `report-recompute: MethodInputError: binary-binding-mismatch: sha256:${hex}: judge observation drifts from its exact Matrix cell or semantic request`,
+      `report-recompute: MethodInputError: binary-binding-mismatch: sha256:${hex}: judge observation drifts from its exact run or semantic request`,
+    ],
+    [
+      `report-recompute: MethodInputError: binary-binding-mismatch: sha256:${hex}: judge observation limitations are not the frozen per-profile disclosure`,
+      `report-recompute: MethodInputError: binary-binding-mismatch: sha256:${hex}: judge observation limitations are not the frozen per-profile limitations`,
+    ],
+    [
+      `report-recompute: MethodInputError: binary-record-malformed: sha256:${hex}: judge observation cannot resolve its instrument's declared model`,
+      `report-recompute: MethodInputError: binary-record-malformed: sha256:${hex}: judge observation cannot resolve its judge record's declared model`,
+    ],
+    [
+      "report-recompute: MethodInputError: binary-binding-mismatch: x: instrument generation drifts from the frozen x call policy",
+      "report-recompute: MethodInputError: binary-binding-mismatch: x: the judge record's generation drifts from the frozen x call policy",
+    ],
+    [
+      "report-recompute: MethodInputError: binary-binding-mismatch: x: instrument identity does not match the Run arm",
+      "report-recompute: MethodInputError: binary-binding-mismatch: x: the judge record's identity does not match its Run configuration",
+    ],
+    [
+      "report-recompute: MethodInputError: binary-binding-mismatch: x: instrument prompt digest does not match its message templates",
+      "report-recompute: MethodInputError: binary-binding-mismatch: x: the judge record's prompt fingerprint does not match its message templates",
+    ],
+    [
+      "report-recompute: MethodInputError: binary-binding-mismatch: x: instrument must use the jinn-openai adapter and a declared judge model",
+      "report-recompute: MethodInputError: binary-binding-mismatch: x: the judge record must use the jinn-openai adapter and a declared judge model",
+    ],
+    [
+      "report-recompute: MethodInputError: binary-binding-mismatch: x: instrument invalidOutputDecision does not match its registered parser pair",
+      "report-recompute: MethodInputError: binary-binding-mismatch: x: the judge record's invalidOutputDecision does not match its registered parser pair",
+    ],
+    [
+      "report-recompute: MethodInputError: binary-record-digest-mismatch: x: arm x instrument bytes hash to x",
+      "report-recompute: MethodInputError: binary-record-digest-mismatch: x: configuration x's judge record bytes hash to x",
+    ],
+    [
+      `report-recompute: MethodInputError: binary-record-malformed: sha256:${hex}: Run arm x instrument pin must be sha256:<64 lowercase hex>`,
+      `report-recompute: MethodInputError: binary-record-malformed: sha256:${hex}: Run configuration x's judge pin must be sha256:<64 lowercase hex>`,
+    ],
+    [
+      `report-recompute: MethodInputError: binary-record-malformed: sha256:${hex}: analysis-context.json digest has an unsupported field set`,
+      `report-recompute: MethodInputError: binary-record-malformed: sha256:${hex}: analysis-context.json's fingerprint field has an unsupported field set`,
+    ],
+    [
+      `report-recompute: MethodInputError: verdict-record-malformed: ${hex}: invalid DSSE envelope: x`,
+      `report-recompute: MethodInputError: verdict-record-malformed: ${hex}: not valid DSSE: x`,
+    ],
+    [
+      `report-recompute: MethodInputError: binary-record-malformed: ${hex}: Task subject digest must carry one lowercase sha256 digest`,
+      `report-recompute: MethodInputError: binary-record-malformed: ${hex}: Task subject digest must carry one fingerprint in lowercase hex`,
+    ],
+    [
+      `report-recompute: MethodInputError: verdict-record-malformed: ${hex}: every subject must carry one exact lowercase sha256 digest`,
+      `report-recompute: MethodInputError: verdict-record-malformed: ${hex}: every subject must carry one exact fingerprint in lowercase hex`,
+    ],
+    [
+      "report-recompute: MethodInputError: binary-record-malformed: x: reviewVerdictSha256s must be a strictly sorted unique pair of sha256 digests",
+      "report-recompute: MethodInputError: binary-record-malformed: x: reviewVerdictSha256s must be a strictly sorted unique pair of fingerprints",
+    ],
+    [
+      "report-recompute: BinaryInstrumentReductionError: context-drift: contexts must name every and only Matrix Task exactly once",
+      "report-recompute: BinaryInstrumentReductionError: context-drift: contexts must name every and only Task in matrix.json exactly once",
+    ],
+    [
+      `report-recompute: BinaryInstrumentReductionError: duplicate-coordinate: Matrix repeats ${hex}/x/x`,
+      `report-recompute: BinaryInstrumentReductionError: duplicate-coordinate: matrix.json repeats ${hex}/x/x`,
+    ],
+    [
+      "report-recompute: BinaryInstrumentReductionError: incomplete-coordinate-set: Matrix is not the exact task x arm x 1..x cell set",
+      "report-recompute: BinaryInstrumentReductionError: incomplete-coordinate-set: matrix.json is not the exact task x configuration x 1..x set of runs",
+    ],
+    [
+      `report-recompute: BinaryInstrumentReductionError: instrument-drift: ${hex}/x/1 does not carry arm x's expected instrument`,
+      `report-recompute: BinaryInstrumentReductionError: instrument-drift: ${hex}/x/1 does not carry configuration x's expected judge`,
+    ],
+    [
+      "report-recompute: BinaryInstrumentReductionError: instrument-drift: duplicate instrument for arm x",
+      "report-recompute: BinaryInstrumentReductionError: instrument-drift: duplicate judge for configuration x",
+    ],
+    [
+      "report-recompute: BinaryInstrumentReductionError: instrument-drift: instruments must name every and only Matrix arm exactly once",
+      "report-recompute: BinaryInstrumentReductionError: instrument-drift: judges must name every and only configuration in matrix.json exactly once",
+    ],
+    [
+      "report-recompute: BinaryInstrumentReductionError: invalid-subject: Matrix must contain at least one cell",
+      "report-recompute: BinaryInstrumentReductionError: invalid-subject: matrix.json must contain at least one run",
+    ],
+    [
+      `report-recompute: BinaryInstrumentReductionError: unknown-cell-input: cell ${hex}/x/1 without a sole valid verdict carries a parsed evaluation`,
+      `report-recompute: BinaryInstrumentReductionError: unknown-cell-input: run ${hex}/x/1 without a sole valid verdict carries a parsed evaluation`,
+    ],
+    [
+      `report-recompute: BinaryInstrumentReductionError: unknown-cell-input: non-judged cell ${hex}/x/1 carries a parsed evaluation`,
+      `report-recompute: BinaryInstrumentReductionError: unknown-cell-input: non-judged run ${hex}/x/1 carries a parsed evaluation`,
+    ],
+    [
+      `report-recompute: BinaryInstrumentReductionError: unknown-cell-input: parsed input names non-Matrix cell ${hex}/x/1`,
+      `report-recompute: BinaryInstrumentReductionError: unknown-cell-input: parsed input names ${hex}/x/1, a run matrix.json does not carry`,
+    ],
+    [
+      `report-recompute: BinaryInstrumentReductionError: verdict-digest-mismatch: ${hex}/x/1 parsed ${hex}, Matrix names x`,
+      `report-recompute: BinaryInstrumentReductionError: verdict-digest-mismatch: ${hex}/x/1 parsed ${hex}, matrix.json names x`,
+    ],
+    [
+      "binary admission replay failed: admissionManifest: (root): digest references must be sorted and unique",
+      "binary admission replay failed: admissionManifest: (root): fingerprint references must be sorted and unique",
+    ],
+    [
+      `report-recompute: MethodInputError: verdict-record-malformed: ${hex}: invalid DSSE envelope: TrustCoreError: DSSE envelope payload must be a string.`,
+      `report-recompute: MethodInputError: verdict-record-malformed: ${hex}: not valid DSSE: payload must be a string.`,
+    ],
+    [
+      "sealed Report: invalid binary qualification: qualification.arms must contain two or more arms; qualification task t1 must carry exactly one group for every arm; qualification task t2 must carry exactly one group for every arm",
+      "report.json: invalid binary qualification: qualification.arms must contain two or more configurations; qualification task t1 must carry exactly one group for every configuration; qualification task t2 must carry exactly one group for every configuration",
+    ],
+    [
+      "binary admission replay failed: admissionManifest: reviewVerdictSha256s: digest references must be sorted and unique; (root): Invalid input; visibilityReceiptSha256s: digest references must be sorted and unique",
+      "binary admission replay failed: admissionManifest: reviewVerdictSha256s: fingerprint references must be sorted and unique; (root): Invalid input; visibilityReceiptSha256s: fingerprint references must be sorted and unique",
+    ],
+    [
+      "report-recompute: invalid method parameters: parameter \"k\" must be an odd positive safe integer; parameters \"baseline\" and \"candidate\" must name distinct arms",
+      "report-recompute: invalid method parameters: parameter \"k\" must be an odd positive safe integer; parameters \"baseline\" and \"candidate\" must name distinct configurations",
+    ],
+  ];
+})();
+
+test("the platform and schema refusals the inventory reaches use the reader's names, and --json keeps the message", async () => {
+  const { runVerifierCli } = await import("../dist/index.js");
+  for (const [message, human] of READER_WORDING_5373) {
+    const verify = async () => { throw Object.assign(new Error(message), { code: "record-integrity" }); };
+    const result = await runVerifierCli(["bundle"], { verify });
+    assert.equal(result.exitCode, 1, message);
+    assert.equal(result.stderr, `colophon-check: ${human}\n`, message);
+
+    const json = await runVerifierCli(["bundle", "--json"], { verify });
+    assert.equal(json.stderr, "", message);
+    assert.equal(JSON.parse(json.stdout).message, message);
+  }
+});
+
+// The same rules, after text a publisher could choose: each prints unchanged. A list item is
+// reworded only inside a list the message starts with.
+test("the #5373 refusal wording is rewritten only where a rule matches from the message's start", async () => {
+  const { runVerifierCli } = await import("../dist/index.js");
+  for (const [body] of READER_WORDING_5373) {
+    for (const message of [`unknown member: ${body}`, `; ${body}`]) {
+      const result = await runVerifierCli(["bundle"], {
+        verify: async () => { throw Object.assign(new Error(message), { code: "record-integrity" }); },
+      });
+      assert.equal(result.stderr, `colophon-check: ${message}\n`, message);
+    }
+  }
+});
+
+// A freeze-repository or domain-binding refusal reaches a reader inside a note, and is worded as a
+// bundle refusal is: from its own start, with the note's lead in front.
+test("a note's refusal is worded from its own start, and --json keeps it", async () => {
+  const { runVerifierCli } = await import("../dist/index.js");
+  const message = "the bundle's evidence catalog assigns no freeze-artifact role";
+  const deps = {
+    verify: async () => verified({ format: "benchmark-product-public-bundle/2", identity: "a".repeat(64), checks: ["manifest"], ...V6_IDENTITIES }),
+    freezeRepo: () => Promise.reject(Object.assign(new Error(message), { code: "not-found" })),
+  };
+  const human = await runVerifierCli(["bundle", "--freeze-repo", "repo"], deps);
+  assert.equal(human.exitCode, 2);
+  assert.equal(human.stderr, "colophon-check: freeze repository not checked: the bundle's evidence.json assigns no freeze-artifact role\n");
+
+  const json = await runVerifierCli(["bundle", "--json", "--freeze-repo", "repo"], deps);
+  assert.equal(JSON.parse(json.stdout).freezeRepo.message, message);
 });
 
 test("freeze-repo failures keep identifiers in --json and alias them for a human", async () => {
@@ -1156,6 +2138,31 @@ test("non-Jinn URLs survive the human refusal surface", async () => {
   assert.equal(human.exitCode, 2);
   assert.match(human.stderr, /https:\/\/alice\.btc\.calendar\.opentimestamps\.org\//);
   assert.doesNotMatch(human.stderr, /<identifier: see --json>/);
+});
+
+test("one human refusal prints the served spec identifier whole and aliases the unserved one (issue #4894)", async () => {
+  const { runVerifierCli } = await import("../dist/index.js");
+  // The two differ only in their version: the spec release serves binary-judgment 2.0 and not 1.0,
+  // so only the exact served-path rule tells them apart, and one refusal carries both.
+  const served = "https://spec.jinn.network/task-profiles/binary-judgment/2.0";
+  const unserved = "https://spec.jinn.network/task-profiles/binary-judgment/1.0";
+  const message = `admission: the task profile is ${unserved}, but this bundle's format requires ${served}`;
+  const deps = {
+    verify: () => Promise.reject(Object.assign(new Error(message), { code: "record-integrity" })),
+  };
+
+  const human = await runVerifierCli(["bundle"], deps);
+  assert.equal(human.exitCode, 1);
+  assert.equal(
+    human.stderr,
+    "colophon-check: admission: the task profile is <identifier: see --json>, "
+      + `but this bundle's format requires ${served}\n`,
+  );
+  assert.equal(human.stderr.includes(unserved), false);
+
+  const json = await runVerifierCli(["bundle", "--json"], deps);
+  assert.equal(json.exitCode, 1);
+  assert.equal(JSON.parse(json.stdout).message, message);
 });
 
 // ---------------------------------------------------------------------------
@@ -1553,7 +2560,7 @@ test("the caveat enumerates the anchored closure's seventh check (issue #3691)",
   });
   assert.match(output, /^Recomputed: 7 of 7 checks passed$/m);
   const caveat = caveatOf(output);
-  assert.match(caveat, /anchor well-formedness/);
+  assert.match(caveat, /timestamp proof well-formedness/);
   // The check the pre-#3691 hand-list dropped.
   assert.match(caveat, /signing trust/);
   assert.doesNotMatch(caveat, /undefined/);
@@ -1570,8 +2577,12 @@ test("the caveat enumerates the disclosed closure's eighth check (issue #3691)",
   });
   assert.match(output, /^Recomputed: 8 of 8 checks passed$/m);
   const caveat = caveatOf(output);
-  assert.match(caveat, /the disclosure specification/);
-  assert.match(caveat, /anchor well-formedness/);
+  // Issue #5251: the caveat names each subject by its section 5 name.
+  assert.match(caveat, /what was pinned/);
+  assert.doesNotMatch(caveat, /disclosure specification/);
+  assert.match(caveat, /the result/);
+  assert.doesNotMatch(caveat, /the report/);
+  assert.match(caveat, /timestamp proof well-formedness/);
   assert.doesNotMatch(caveat, /undefined/);
 });
 
@@ -1691,6 +2702,26 @@ const V8_SHAPE = {
   },
 };
 
+/**
+ * One `/10` result declaring every capability the registry carries, so every check a capability
+ * can add renders here. Derived, never listed: a capability registered later is declared, and its
+ * check rendered, with no edit to this file (issue #5333).
+ *
+ * @returns {Promise<import("../dist/index.js").PublicBundleVerificationResult>}
+ */
+async function v10EveryCapability() {
+  const { CAPABILITY_REGISTRY, expectedChecks } = await import("../dist/index.js");
+  // The wire vector is code-unit sorted; `expectedChecks` refuses any other order.
+  const capabilities = [...new Set(CAPABILITY_REGISTRY.map(({ token }) => token))].sort();
+  return {
+    format: "benchmark-product-public-bundle/10",
+    identity: "a".repeat(64),
+    capabilities,
+    checks: expectedChecks(capabilities),
+    ...V6_IDENTITIES,
+  };
+}
+
 /** The rendered check rows: every line that begins with one of the checks the shape declares. */
 function checkRows(output, checks) {
   return checks.map((check) => {
@@ -1702,9 +2733,10 @@ function checkRows(output, checks) {
 
 test("every printed check name carries its plain-language gloss (issue #3861)", async () => {
   const { renderVerifiedBundle } = await import("../dist/index.js");
-  // Two shapes cover all ten check names in the union: the disclosed `/8` closure carries `trust`,
+  // Three shapes cover every check name in the union: the disclosed `/8` closure carries `trust`,
   // `integrity-anchors`, and `disclosure-specification`; the evidence-native `/5` carries
-  // `artifact-integrity` and `signature-validity`.
+  // `artifact-integrity` and `signature-validity`; the `/10` result declaring every registered
+  // capability carries every check a capability adds, `external-import` among them.
   const glosses = {
     "manifest": "every listed file is here, unaltered",
     "evidence-closure": "every run's evidence is carried here",
@@ -1714,14 +2746,16 @@ test("every printed check name carries its plain-language gloss (issue #3861)", 
     "claim-consistency": "the claim agrees with the records here",
     "integrity-anchors": "the timestamp proofs are well formed",
     "disclosure-specification": "what was pinned is recorded and matches",
+    "external-import": "the import marker matches the claim",
     "artifact-integrity": "each artifact matches its fingerprint",
     "signature-validity": "each signature matches its key",
   };
   const seen = new Set();
-  for (const shape of [V8_SHAPE, V5_METADATA_FIRST]) {
+  for (const shape of [V8_SHAPE, V5_METADATA_FIRST, await v10EveryCapability()]) {
     const output = renderVerifiedBundle(shape);
     for (const { check, row } of checkRows(output, shape.checks)) {
       seen.add(check);
+      assert.ok(Object.hasOwn(glosses, check), `no pinned gloss for ${check}`);
       // Name verbatim, then a state, then the gloss — the gloss never replaces the sealed name.
       assert.match(
         row,
@@ -1730,11 +2764,15 @@ test("every printed check name carries its plain-language gloss (issue #3861)", 
       );
     }
   }
-  // The two shapes together must cover every check any supported closure can emit, so this test
-  // cannot drift narrower than the product. The exhaustiveness of the gloss map itself is a type
-  // obligation -- it is keyed by the check union, the same discipline `CHECK_SUBJECTS` uses.
-  const { PUBLIC_BUNDLE_VERIFICATION_CHECKS, PUBLIC_BUNDLE_V6_CHECKS, PUBLIC_BUNDLE_V7_CHECKS, PUBLIC_BUNDLE_V8_CHECKS } =
-    await import("../dist/index.js");
+  // The three shapes together must cover every check any supported closure can emit, so this test
+  // cannot drift narrower than the product. The composed generation's checks are read from the
+  // capability registry, so a capability that adds a check widens this set with no edit here. The
+  // exhaustiveness of the gloss map itself is a type obligation -- it is keyed by the check union,
+  // the same discipline `CHECK_SUBJECTS` uses.
+  const {
+    CAPABILITY_REGISTRY, expectedChecks,
+    PUBLIC_BUNDLE_VERIFICATION_CHECKS, PUBLIC_BUNDLE_V6_CHECKS, PUBLIC_BUNDLE_V7_CHECKS, PUBLIC_BUNDLE_V8_CHECKS,
+  } = await import("../dist/index.js");
   const { EVIDENCE_NATIVE_BUNDLE_V5_CHECKS } = await import("@jinn-network/benchmarking-evidence");
   const everyCheck = new Set([
     ...PUBLIC_BUNDLE_VERIFICATION_CHECKS,
@@ -1742,8 +2780,9 @@ test("every printed check name carries its plain-language gloss (issue #3861)", 
     ...PUBLIC_BUNDLE_V7_CHECKS,
     ...PUBLIC_BUNDLE_V8_CHECKS,
     ...EVIDENCE_NATIVE_BUNDLE_V5_CHECKS,
+    ...expectedChecks([...new Set(CAPABILITY_REGISTRY.map(({ token }) => token))].sort()),
   ]);
-  assert.deepEqual([...seen].sort(), [...everyCheck].sort(), "both shapes must cover every check a closure can emit");
+  assert.deepEqual([...seen].sort(), [...everyCheck].sort(), "the shapes must cover every check a closure can emit");
   assert.deepEqual(Object.keys(glosses).sort(), [...everyCheck].sort(), "every emittable check needs a gloss");
 });
 
@@ -1788,7 +2827,7 @@ test("no paragraph of the default human render carries a retired verdict word (i
   // of the same coverage. `renderAnchor` prints `entry.status` verbatim and `verified` is a
   // legitimate status there, so a `verified`-status entry added to this shared fixture would fail
   // this test on a correct render. A `present` entry does not, which is why one is carried above
-  // (issue #4269): it renders `renderAnchor`, `evaluationNote`, and `renderSubject` over both an
+  // (issue #4269): it renders `renderAnchor`, `timestampProofEvaluationNote`, and `renderSubject` over both an
   // anchored and an absent subject, none of which match the word list.
   for (const shape of [V8_SHAPE, V5_METADATA_FIRST]) {
     assert.doesNotMatch(renderVerifiedBundle(shape), /verified|certified|validated|audited/i, shape.format);
