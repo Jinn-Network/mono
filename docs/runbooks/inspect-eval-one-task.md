@@ -44,7 +44,7 @@ command -v python3   # keep this realpath for selection.json
 
 Use the same byte-pinned Inspect the Inspect-task runtime already freezes
 (`SUPPORTED_INSPECT_VERSION` / wheel SHA in
-`packages/benchmark-product/core/src/runtime/inspect/manifest.ts`). Do not
+`packages/benchmark-product/check/src/profile/inspect-manifest.ts`). Do not
 bump the pin for this qualify.
 
 ## 2. Build Colophon core
