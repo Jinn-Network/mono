@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import {
   FIXTURE_MANIFEST_NAME,
   buildFixtureManifest,
+  loadFixtureGuardedCatalogPackages,
   readFixtureManifest,
   rewriteFixtureManifest,
   writeFixtureManifest,
@@ -147,9 +148,19 @@ test('readFixtureManifest returns null for a package with no fixtures directory'
   }
 });
 
-test('every fixture-bearing platform package has a current manifest on disk', () => {
+test('the guarded set is the stack-published packages plus the checker (#5465)', () => {
+  assert.deepEqual(
+    loadFixtureGuardedCatalogPackages(repoRoot).map(({ directory }) => directory),
+    [
+      ...loadStackPublishedCatalogPackages(repoRoot).map(({ directory }) => directory),
+      'packages/benchmark-product/check',
+    ],
+  );
+});
+
+test('every fixture-bearing guarded package has a current manifest on disk', () => {
   const drift = [];
-  for (const pkg of loadStackPublishedCatalogPackages(repoRoot)) {
+  for (const pkg of loadFixtureGuardedCatalogPackages(repoRoot)) {
     const packageRoot = join(repoRoot, pkg.directory);
     const built = buildFixtureManifest(packageRoot);
     if (built === null) continue;
