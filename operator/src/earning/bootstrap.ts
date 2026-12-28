@@ -38,6 +38,7 @@ import {
   initPredictedSafe,
 } from './safe-adapter.js';
 import { bindAgentWalletToSafe } from './agent-wallet-binding.js';
+import { findStakeRevertReason, type StakeCall } from './stake-revert.js';
 import { FleetStateStore } from './store.js';
 import {
   generateMnemonic,
@@ -1610,9 +1611,9 @@ export class FleetBootstrapper {
     const agentAddress = svc.agent_address as Address;
 
     const configHashBytes = cidToBytes32(this.config.serviceHash) as Hex;
-    const stakeData = encodeFunctionData({
-      abi: STOLAS_DISTRIBUTOR_ABI,
-      functionName: 'stake',
+    const stakeCall: StakeCall = {
+      distributor: addr(this.config.distributorAddress!),
+      master: masterAccount.address,
       args: [
         this.config.stakingContract as Address,
         0n,
@@ -1620,7 +1621,15 @@ export class FleetBootstrapper {
         configHashBytes,
         agentAddress,
       ],
-    }) as Hex;
+      gas: 2_500_000n,
+    };
+
+    // Ask before sending: the distributor's access list, its OLAS balance and
+    // the OLAS registry behind it all change without notice.
+    const refusal = await findStakeRevertReason(this.publicClient, stakeCall);
+    if (refusal !== null) {
+      throw new Error(`stOLAS stake() would revert for service ${index}: ${refusal}`);
+    }
 
     console.error(`[fleet-bootstrap] Service ${index}: calling distributor.stake() from master`);
     const txHash = await viemSendTransactionWithRetry(
@@ -1628,15 +1637,23 @@ export class FleetBootstrapper {
       this.publicClient,
       {
         account: masterAccount as Account,
-        to: addr(this.config.distributorAddress!),
-        data: stakeData,
-        gas: 2_500_000n,
+        to: stakeCall.distributor,
+        data: encodeFunctionData({
+          abi: STOLAS_DISTRIBUTOR_ABI,
+          functionName: 'stake',
+          args: stakeCall.args,
+        }),
+        gas: stakeCall.gas,
       },
     );
 
     const receipt = await waitForTransactionReceiptWithRetry(this.publicClient, txHash);
     if (receipt.status !== 'success') {
-      throw new Error(`stOLAS stake() tx failed for service ${index}: ${txHash}`);
+      const reason = await findStakeRevertReason(this.publicClient, stakeCall, receipt.blockNumber);
+      throw new Error(
+        `stOLAS stake() tx failed for service ${index}: ${txHash} ` +
+        `(reason: ${reason ?? `unavailable, used ${receipt.gasUsed} of ${stakeCall.gas} gas`})`,
+      );
     }
 
     console.error(`[fleet-bootstrap] Service ${index}: stake() confirmed (tx: ${txHash})`);

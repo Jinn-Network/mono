@@ -208,11 +208,12 @@ const BASE_CONFIG: ChainConfig = {
   // DE-WHITELISTED by OLAS governance at Base block 48626242 (2026-07-14):
   // ServiceRegistryL2.mapMultisigs(this) is false, so fresh Base onboarding
   // that deploys with this implementation reverts UnauthorizedMultisig.
-  // The whitelisted GnosisSafeMultisig (0x22bE…6B83) and
-  // SafeMultisigWithRecoveryModule (0x8c53…7453) create a new Safe rather than
-  // reusing the pre-deployed operator Safe, so neither is a same-address
-  // replacement for this flow. Existing reStake/redeploy paths use the
-  // whitelisted RecoveryModule (0x359d…E74c). Base Sepolia is unaffected.
+  // The whitelisted SafeMultisigWithRecoveryModule (0x8c53…7453) creates a new
+  // Safe rather than reusing the pre-deployed operator Safe, so it is not a
+  // same-address replacement for this flow. GnosisSafeMultisig (0x22bE…6B83)
+  // was de-whitelisted too, at block 58973592 (2026-11-18). Existing
+  // reStake/redeploy paths use the whitelisted RecoveryModule (0x359d…E74c).
+  // Base Sepolia is unaffected.
   gnosisSafeSameAddressMultisig: '0xFbBEc0C8b13B38a9aC0499694A69a10204c5E2aB',
 
   // Tokens
@@ -792,6 +793,19 @@ export const STOLAS_DISTRIBUTOR_ABI = [
     stateMutability: 'nonpayable',
     type: 'function',
   },
+  // Reverts seen from stake(), raised by the distributor itself or by the OLAS
+  // service registry and staking contract it calls.
+  { inputs: [{ name: 'account', type: 'address' }], name: 'UnauthorizedAccount', type: 'error' },
+  {
+    inputs: [
+      { name: 'provided', type: 'uint256' },
+      { name: 'max', type: 'uint256' },
+    ],
+    name: 'Overflow',
+    type: 'error',
+  },
+  { inputs: [{ name: 'multisig', type: 'address' }], name: 'UnauthorizedMultisig', type: 'error' },
+  { inputs: [], name: 'NoRewardsAvailable', type: 'error' },
 ] as const;
 
 export const STOLAS_STAKING_SLOTS_ABI = [

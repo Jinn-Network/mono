@@ -96,6 +96,15 @@ describe('formatBootstrapOperatorMessage', () => {
     expect(r.hint).not.toContain('setCuratingAgents');
   });
 
+  it('keeps a stake() refusal whole and gives no reStake advice (#5475)', () => {
+    const message =
+      'stOLAS stake() would revert for service 1: UnauthorizedAccount(0x70997970C51812dc3A010C7d01b50e0d17dc79C8): ' +
+      `the stOLAS distributor does not allow master wallet ${'x'.repeat(200)}`;
+    const r = formatBootstrapOperatorMessage(new Error(message));
+    expect(r.summary).toBe(message);
+    expect(r.hint).toBeUndefined();
+  });
+
   it('includes Error cause text', () => {
     const inner = new Error('GS013 inner');
     const outer = new Error('wrapper') as Error & { cause?: unknown };
