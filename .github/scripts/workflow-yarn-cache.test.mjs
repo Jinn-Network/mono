@@ -1025,7 +1025,7 @@ export function rootYarnCwdSteps(directory = workflowsDir) {
       for (const step of stepsForJob(job.lines)) {
         const run = (propertyValue(step, 'run') ?? '').replace(/^\s*#.*$/gmu, '');
         const startsIn = propertyValue(step, 'working-directory') ?? jobWorkingDirectory ?? '.';
-        if (!/(?:^|[\s;&|("])yarn --cwd\b/mu.test(run)) continue;
+        if (!/(?:^|[\s;&|("`])yarn\b[^\n;&|]*[ \t]--cwd\b/mu.test(run)) continue;
         if (!['.', './', '${{ github.workspace }}'].includes(startsIn)) continue;
         violations.push(`${workflowName} job ${job.name}: yarn --cwd runs from the repository root, outside any Yarn pin`);
       }
@@ -1052,6 +1052,24 @@ test('guard rejects yarn --cwd from the repository root, in a run line or a comm
   (fixtureWorkflows) => {
     assert.deepEqual(rootYarnCwdSteps(fixtureWorkflows), [violation]);
   });
+});
+
+test('guard rejects other spellings of yarn --cwd from the repository root', () => {
+  for (const command of [
+    'yarn install --cwd operator',
+    'yarn --silent --cwd operator net-liveness',
+    'yarn run --cwd operator net-liveness',
+    'yarn  --cwd operator net-liveness',
+    'OUTPUT=`yarn --cwd operator net-liveness`',
+    '"yarn" --cwd operator net-liveness',
+  ]) {
+    withWorkflowMutation('net-liveness.yml', (source) => source.replace(
+      '        working-directory: operator\n        run: yarn install --immutable\n',
+      `        run: |\n          ${command}\n`,
+    ), (fixtureWorkflows) => {
+      assert.equal(rootYarnCwdSteps(fixtureWorkflows).length, 1, command);
+    });
+  }
 });
 
 test('setup-node caches every later Yarn install with existing lockfiles', () => {

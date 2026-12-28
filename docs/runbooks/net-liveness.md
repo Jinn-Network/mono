@@ -118,8 +118,14 @@ cadence:
 
 ```
 cron schedule: */15 * * * *
+build command:  cd operator && yarn install --immutable && yarn build:sdk && yarn build:stack && yarn build:plugin && yarn build:core
 start command:  cd operator && yarn net-liveness
 ```
+
+The build command is required, and the same commands come first when running
+the probe by hand from a fresh checkout. The probe loads the daemon config,
+which imports workspace packages by their built output. Without it the probe
+stops at `ERR_MODULE_NOT_FOUND`.
 
 Set `JINN_NET_LIVENESS_WEBHOOK_URL`, `JINN_NET_LIVENESS_THRESHOLD_MINUTES`,
 `BASE_SEPOLIA_RPC_URL`, and `JINN_DISCOVERY_URL` as service variables.
