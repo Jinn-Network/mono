@@ -11,7 +11,8 @@ import type { ScrubPipeline } from './pipeline.js';
 
 /**
  * Seller-side scrub applied at emit time, before a trajectory is signed and
- * published. Runs every span's attributes (and each event's attributes) through
+ * published. Rejects first when a configured detector cannot run, whatever the
+ * spans hold. Runs every span's attributes (and each event's attributes) through
  * the pipeline, rebuilds the prev-span hash chain over the scrubbed spans, and
  * produces the redaction manifest (one entry per span listing the keys touched;
  * `event.<key>` for event-attribute redactions). Populates additive provenance
@@ -22,6 +23,7 @@ export async function scrubSpansForEmit(
   pipeline: ScrubPipeline,
   taskCid: string,
 ): Promise<{ spans: Span[]; redactionManifest: RedactionManifest }> {
+  await pipeline.assertReady();
   const out: Span[] = [];
   const manifestSpans: RedactionManifest['spans'] = [];
   let total = 0;
