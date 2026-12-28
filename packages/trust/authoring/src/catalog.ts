@@ -302,17 +302,25 @@ export function assertNoRetiredKeyBound(
 }
 
 /**
- * The retired-key check on the records a catalog write will hold. The catalog stores each entry's
- * sealed envelope, and a verifier reads the key and Agent from it, so the check reads them there,
- * not from the entry's own `agent` and `keyId` fields: it refuses, naming the revocation, an envelope
- * that binds a retired key whatever those fields say. It then refuses an entry whose fields are not
- * its envelope's, because the policy's accepted Agents are built from the entry's `agent`, and a
- * policy that accepts another Agent than the one the envelope binds is not the policy for it.
+ * The check every writer (`authorCatalog`, `appendOperator`, `rebindRoles`) runs on the entries it is
+ * handed, before it writes. The catalog stores each entry's digest and sealed envelope, and a verifier
+ * reads the key, Agent and anchors from the envelope, so the check reads them there, not from the
+ * entry's own fields. It refuses, naming the revocation, an envelope that binds a retired key whatever
+ * those fields say. It then refuses an entry whose fields are not its envelope's: the catalog opener
+ * refuses a `digest` that is not the envelope's, and the policy's accepted Agents are built from the
+ * entry's `agent`. Last, every anchor the envelope references must be one of `anchors`, those the write
+ * accepts: the opener refuses an undeclared one, and a binding takes effect from the earliest it
+ * references, so an older anchor beside a rebind's own would date the replacement back.
+ *
+ * Run it on the entries as handed over, before `dedupeByDigest`, which trusts each entry's `digest`
+ * and would drop an entry that repeats another's over a different envelope. Returns each entry with
+ * the record its envelope holds.
  */
 function assertBindingsWritable(
   carried: Pick<CarriedRevocations, "retired">,
   entries: readonly SealedBindingEntry[],
-): void {
+  anchors: readonly AnchorDeclaration[],
+): readonly { readonly entry: SealedBindingEntry; readonly binding: KeyBinding }[] {
   const sealed = entries.map((entry) => {
     const report = validateKeyBinding(entry.envelopeBytes);
     if (!report.conforms || report.value === undefined) {
@@ -322,6 +330,10 @@ function assertBindingsWritable(
   });
   assertNoRetiredKeyBound(carried, sealed.map(({ binding }) => ({ agent: binding.agent, keyId: binding.key.didKey })));
   for (const { entry, binding } of sealed) {
+    const digest = recordDigest(entry.envelopeBytes);
+    if (digest !== entry.digest) {
+      throw new TrustAuthoringError(`binding ${entry.digest} is not the record digest of its sealed envelope, ${digest}`);
+    }
     if (binding.agent !== entry.agent || binding.key.didKey !== entry.keyId) {
       throw new TrustAuthoringError(
         `binding ${entry.digest} names key ${entry.keyId} for ${entry.agent}, but its sealed envelope binds key `
@@ -329,7 +341,20 @@ function assertBindingsWritable(
           + "and Agent",
       );
     }
+    if (!binding.anchors.some((reference) => reference.digest === entry.anchorDigest)) {
+      throw new TrustAuthoringError(
+        `binding ${entry.digest} names anchor ${entry.anchorDigest}, which its sealed envelope does not reference`,
+      );
+    }
+    const undeclared = binding.anchors.find((reference) => !anchors.some((anchor) => anchor.digest === reference.digest));
+    if (undeclared !== undefined) {
+      throw new TrustAuthoringError(
+        `binding ${entry.digest} references undeclared anchor ${undeclared.digest}; this write accepts only `
+          + anchors.map((anchor) => anchor.digest).join(", "),
+      );
+    }
   }
+  return sealed;
 }
 
 /**
@@ -340,7 +365,8 @@ function assertBindingsWritable(
  * every revocation that one held (`revocationsToCarry`). It refuses, writing nothing, when one cannot
  * be carried intact, when `anchors` declares an anchor a carried record relies on differently (that
  * would move the record's time), and when a binding's sealed envelope binds a key a carried
- * revocation retired, or names another key or Agent than the entry does (`assertBindingsWritable`).
+ * revocation retired, references an anchor `anchors` does not declare, or is not the record the entry's
+ * own fields describe (`assertBindingsWritable`).
  */
 export async function authorCatalog(input: {
   readonly path: string;
@@ -363,16 +389,11 @@ export async function authorCatalog(input: {
   if (input.anchors.length === 0) throw new TrustAuthoringError("a trust catalog requires at least one anchor");
   assertLawThreePurposes(input.purposes);
   assertPurposesCoverBindings(input.purposes, bindings);
-  for (const binding of bindings) {
-    if (!input.anchors.some(({ digest }) => digest === binding.anchorDigest)) {
-      throw new TrustAuthoringError(`binding ${binding.digest} references undeclared anchor ${binding.anchorDigest}`);
-    }
-  }
 
   const carried: CarriedRevocations = input.previousCatalogPath === undefined
     ? { revocations: [], bindings: [], anchors: [], retired: [] }
     : await revocationsToCarry(input.previousCatalogPath);
-  assertBindingsWritable(carried, bindings);
+  assertBindingsWritable(carried, input.bindings, input.anchors);
   const anchors = [...input.anchors];
   for (const declaration of carried.anchors) {
     const declared = anchors.find(({ digest }) => digest === declaration.digest);
@@ -639,7 +660,8 @@ async function sealSuccessor(input: {
  * hard refusal by design).
  *
  * Refuses, writing nothing, a binding whose sealed envelope binds a key a revocation in the catalog
- * retired, to any Agent, or names another key or Agent than the entry does (`assertBindingsWritable`).
+ * retired, to any Agent, references an anchor that neither the catalog nor `newAnchor` declares, or is
+ * not the record the entry's own fields describe (`assertBindingsWritable`).
  */
 export async function appendOperator(input: {
   readonly catalogPath: string;
@@ -660,7 +682,10 @@ export async function appendOperator(input: {
   // the same predecessor would otherwise seal a successor whose write silently overwrites ours.
   return withCatalogLock(input.catalogPath, async () => {
     const loaded = await loadCatalog(input.catalogPath);
-    assertBindingsWritable({ retired: retiredIn(loaded.file) }, newBindings);
+    const anchors = loaded.file.anchors.some(({ digest }) => digest === input.newAnchor.digest)
+      ? loaded.file.anchors
+      : [...loaded.file.anchors, input.newAnchor];
+    assertBindingsWritable({ retired: retiredIn(loaded.file) }, input.newBindings, anchors);
 
     const existingDigests = new Set(
       loaded.file.bindings.map((entry) => String((entry as { digest?: unknown }).digest)),
@@ -689,15 +714,6 @@ export async function appendOperator(input: {
       refreshBy: input.refreshBy,
       ...(input.signerSet === undefined ? {} : { signerSet: input.signerSet }),
     });
-
-    const anchors = loaded.file.anchors.some(({ digest }) => digest === input.newAnchor.digest)
-      ? loaded.file.anchors
-      : [...loaded.file.anchors, input.newAnchor];
-    for (const binding of newBindings) {
-      if (!anchors.some(({ digest }) => digest === binding.anchorDigest)) {
-        throw new TrustAuthoringError(`binding ${binding.digest} references undeclared anchor ${binding.anchorDigest}`);
-      }
-    }
 
     const rewritten: CatalogFile = {
       ...loaded.file,
@@ -1042,11 +1058,12 @@ function sameScope(left: readonly string[], right: readonly string[]): boolean {
  * retired, as an admission Agent is, has no other: revoked first, the replacement has no chain.
  *
  * Refuses an anchor the catalog already declares (a rebind's anchor is newly submitted, law 1), a
- * key a revocation in the catalog retired, to any Agent (`assertNoRetiredKeyBound`), a key the Agent
- * already holds (rotating to the same key is no rotation), a role the Agent does not hold under the
- * replacement's voucher (a binding under another voucher needs consent, which this flow does not
- * author), and an Agent with no binding under that voucher left unrevoked. Seals no policy
- * successor: the trust policy names Agent IRIs, and a rebind keeps them.
+ * replacement whose sealed envelope binds a key a revocation in the catalog retired, to any Agent,
+ * references any anchor but the rebind's, or is not the record the entry's own fields describe
+ * (`assertBindingsWritable`), a key the Agent already holds (rotating to the same key is no rotation),
+ * a role the Agent does not hold under the replacement's voucher (a binding under another voucher needs
+ * consent, which this flow does not author), and an Agent with no binding under that voucher left
+ * unrevoked. Seals no policy successor: the trust policy names Agent IRIs, and a rebind keeps them.
  */
 export async function rebindRoles(input: {
   readonly catalogPath: string;
@@ -1062,14 +1079,6 @@ export async function rebindRoles(input: {
 }> {
   const replacements = dedupeByDigest(input.replacements);
   if (replacements.length === 0) throw new TrustAuthoringError("a rebind requires at least one replacement binding");
-  for (const replacement of replacements) {
-    if (replacement.anchorDigest !== input.anchor.digest) {
-      throw new TrustAuthoringError(
-        `replacement binding ${replacement.digest} references anchor ${replacement.anchorDigest}, `
-          + `not the rebind's ${input.anchor.digest}`,
-      );
-    }
-  }
   return withCatalogLock(input.catalogPath, async () => {
     const loaded = await loadCatalog(input.catalogPath);
     if (loaded.file.anchors.some(({ digest }) => digest === input.anchor.digest)) {
@@ -1088,15 +1097,8 @@ export async function rebindRoles(input: {
       if (target === undefined) continue;
       revoked.add(JSON.stringify([target.binding.agent, accountVoucherDid(target.binding), target.binding.key.didKey]));
     }
-    const retired = { retired: retiredIn(loaded.file) };
-    for (const replacement of replacements) {
-      const report = validateKeyBinding(replacement.envelopeBytes);
-      if (!report.conforms || report.value === undefined) {
-        throw new TrustAuthoringError(`replacement binding ${replacement.digest} is not a conforming sealed KeyBinding`);
-      }
-      const binding = report.value;
-      // Checked on the record the catalog will hold, not on the entry's own agent and keyId fields.
-      assertNoRetiredKeyBound(retired, [{ agent: binding.agent, keyId: binding.key.didKey }]);
+    const sealed = assertBindingsWritable({ retired: retiredIn(loaded.file) }, input.replacements, [input.anchor]);
+    for (const { entry: replacement, binding } of sealed) {
       const voucherDid = accountVoucherDid(binding);
       if (existing.some((entry) => entry.binding.agent === binding.agent && entry.binding.key.didKey === binding.key.didKey)) {
         throw new TrustAuthoringError(
