@@ -80,7 +80,7 @@ describe('stOLAS stake() revert reporting', () => {
     state = {
       ...createDefaultFleetState('base'),
       master_address: master,
-      services: [{ ...createDefaultServiceState(1), agent_address: deriveAgentAddress(mnemonic, 1) }],
+      services: [createDefaultServiceState(1, deriveAgentAddress(mnemonic, 1))],
     };
     // The "agent already registered" read before stake() has its own tests.
     vi.spyOn((bootstrapper as any).publicClient, 'readContract')
