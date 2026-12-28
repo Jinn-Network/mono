@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join, resolve } from 'node:path';
 import { test } from 'node:test';
 
 import * as fixtureImmutability from './fixture-immutability.mjs';
 import { assertMinorBump, compareFixtureManifests } from './fixture-immutability.mjs';
+import { FIXTURE_MANIFEST_NAME, readFixtureManifest } from './fixture-manifest.mjs';
+import { loadLanePublishableCatalogPackages, loadStackPublishedCatalogPackages } from './platform-catalog.mjs';
 
 const repoRoot = resolve(import.meta.dirname, '../..');
 
@@ -153,4 +157,107 @@ test('an identical version that somehow adds a fixture is still refused (no free
     () => assertMinorBump('0.1.0', '0.1.0', { label: 'packages/trust/core', added: ['a.json'] }),
     /packages\/trust\/core: 1 fixture added since 0\.1\.0 \(a\.json\); a fixture addition is at least a minor bump, but 0\.1\.0 keeps minor 1/,
   );
+});
+
+// --- The command the required stack-fixture-gate runs, end to end ---
+
+const immutabilityScript = join(repoRoot, '.github/scripts/fixture-immutability.mjs');
+const checkerDirectory = 'packages/benchmark-product/check';
+const checkerName = '@colophon-claims/check';
+
+// Runs `--base` over this checkout against a base commit that holds only the given
+// manifest. The commit lives in a throwaway repository, so nothing is written to this one:
+// the command reads the base from its working directory and the candidate from `--root`.
+function runAgainstBase(packageDirectory, manifest) {
+  const cwd = mkdtempSync(join(tmpdir(), 'jinn-fixture-base-'));
+  const git = (args, input) => {
+    const result = spawnSync('git', args, { cwd, encoding: 'utf8', input });
+    assert.equal(result.status, 0, `git ${args[0]}: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  try {
+    git(['init', '--quiet']);
+    const blob = git(['hash-object', '-w', '--stdin'], JSON.stringify(manifest));
+    const path = `${packageDirectory}/fixtures/${FIXTURE_MANIFEST_NAME}`;
+    git(['update-index', '--add', '--cacheinfo', `100644,${blob},${path}`]);
+    const base = git([
+      '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+      'commit-tree', git(['write-tree']), '-m', 'base',
+    ]);
+    return spawnSync(process.execPath, [immutabilityScript, '--root', repoRoot, '--base', base], {
+      cwd,
+      encoding: 'utf8',
+    });
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+test('editing an existing checker fixture fails the gate (#5465)', () => {
+  const current = readFixtureManifest(join(repoRoot, checkerDirectory));
+  const [first, ...rest] = current.entries;
+  const result = runAgainstBase(checkerDirectory, { ...current, entries: [{ ...first, sha256: '0'.repeat(64) }, ...rest] });
+  assert.equal(result.status, 1, result.stdout);
+  assert.ok(result.stderr.includes(`${checkerDirectory}: ${first.id} changed from`), result.stderr);
+});
+
+test('removing an existing checker fixture fails the gate (#5465)', () => {
+  const current = readFixtureManifest(join(repoRoot, checkerDirectory));
+  const removed = { id: 'published-then-removed.json', sha256: '0'.repeat(64) };
+  const result = runAgainstBase(checkerDirectory, { ...current, entries: [...current.entries, removed] });
+  assert.equal(result.status, 1, result.stdout);
+  assert.ok(result.stderr.includes(`${checkerDirectory}: ${removed.id} was removed`), result.stderr);
+});
+
+test('adding a checker fixture passes the gate and is reported (#5465)', () => {
+  const current = readFixtureManifest(join(repoRoot, checkerDirectory));
+  const [added, ...rest] = current.entries;
+  const result = runAgainstBase(checkerDirectory, { ...current, entries: rest });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /holds across 1 packages/u);
+  assert.ok(result.stdout.includes(`${checkerDirectory}: +${added.id}`), result.stdout);
+});
+
+test('deleting a whole fixtures directory is a removal, not a package with nothing to compare', () => {
+  const bare = loadStackPublishedCatalogPackages(repoRoot)
+    .find(({ directory }) => !existsSync(join(repoRoot, directory, 'fixtures')));
+  assert.ok(bare, 'needs a guarded package without fixtures');
+  const result = runAgainstBase(bare.directory, baseline);
+  assert.equal(result.status, 1, result.stdout);
+  assert.ok(result.stderr.includes(`${bare.directory}: golden/a.json was removed`), result.stderr);
+});
+
+// The checker is guarded without being stack-published. It ships on its own version, so the
+// stack's publish lanes, and the registry baseline the stable lane runs, must not pick it up.
+test('guarding the checker does not add it to an npm publish lane (#5465)', () => {
+  const stackPublished = loadStackPublishedCatalogPackages(repoRoot);
+  for (const packages of [
+    stackPublished,
+    loadLanePublishableCatalogPackages(repoRoot, 'canary'),
+    loadLanePublishableCatalogPackages(repoRoot, 'stable'),
+  ]) {
+    assert.ok(packages.length > 0);
+    assert.ok(!packages.some(({ name }) => name === checkerName));
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), 'jinn-fixture-npm-'));
+  try {
+    const log = join(dir, 'packed.txt');
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'npm'), '#!/bin/sh\nprintf "%s\\n" "$2" >> "$PACKED_LOG"\nexit 1\n');
+    chmodSync(join(bin, 'npm'), 0o755);
+    const result = spawnSync(process.execPath, [
+      immutabilityScript, '--root', repoRoot, '--registry-baseline', '--version', '9.9.9',
+    ], { encoding: 'utf8', env: { ...process.env, PACKED_LOG: log, PATH: `${bin}${delimiter}${process.env.PATH}` } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(
+      readFileSync(log, 'utf8').trim().split('\n'),
+      stackPublished
+        .filter(({ directory }) => readFixtureManifest(join(repoRoot, directory)) !== null)
+        .map(({ name }) => `${name}@latest`),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
