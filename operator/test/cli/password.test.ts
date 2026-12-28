@@ -1,8 +1,9 @@
 import { closeSync, mkdtempSync, mkdirSync, openSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inspect } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { parsePasswordFdFromArgv, resolveCliPassword } from '../../src/cli/password.js';
+import { parsePasswordFdFromArgv, readPasswordFromFd, resolveCliPassword } from '../../src/cli/password.js';
 
 describe('resolveCliPassword', () => {
   let fakeHome: string;
@@ -82,6 +83,18 @@ describe('resolveCliPassword', () => {
     expect(message).not.toMatch(/on-the-descriptor|secret/u);
   });
 
+  it.each([
+    { argv: ['--password-fd', '20250101999'] },
+    { argv: ['--password-fd', '8675309123abc'] },
+    { argv: ['--password-fd=20250101999'] },
+  ])('does not repeat a password passed as the descriptor by mistake: $argv', ({ argv }) => {
+    const r = resolveCliPassword(argv, { HOME: fakeHome, JINN_PASSWORD: 'secret' }, {});
+    expect(r.ok).toBe(false);
+    const message = r.ok ? '' : r.message;
+    expect(message).toContain('--password-fd');
+    expect(message).not.toMatch(/20250101999|8675309123|secret/u);
+  });
+
   function writePrimaryAndLegacy(primary: string | undefined, legacy: string | undefined): {
     earningDir: string;
     primaryPath: string;
@@ -143,6 +156,29 @@ describe('resolveCliPassword', () => {
  * a different secret than the operator supplied.
  */
 describe('parsePasswordFdFromArgv (#4375)', () => {
+  // #5453: Node's error for a number above the largest descriptor quotes it, in its message and stack.
+  it('refuses a number too large for a descriptor, without the value in the message, cause or stack', () => {
+    const thrownBy = (value: string): unknown => {
+      try {
+        const fd = parsePasswordFdFromArgv(['--password-fd', value]);
+        readPasswordFromFd(fd!);
+      } catch (e) {
+        return e;
+      }
+      return undefined;
+    };
+    for (const value of ['2147483648', '20250101999', '8675309123abc']) {
+      const error = thrownBy(value) as Error;
+      expect(error).toBeInstanceOf(Error);
+      const digits = String(parseInt(value, 10));
+      expect(error.message).toContain('--password-fd');
+      expect(error.message).not.toContain(digits);
+      expect(inspect(error.cause)).not.toContain(digits);
+      expect(error.stack).not.toContain(digits);
+    }
+    expect(parsePasswordFdFromArgv(['--password-fd', '2147483647'])).toBe(2147483647);
+  });
+
   it('reads the equals form', () => {
     expect(parsePasswordFdFromArgv(['--password-fd=3'])).toBe(3);
   });
