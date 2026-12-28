@@ -40,7 +40,7 @@ export class MlPiiUnavailableError extends Error {
 }
 
 /**
- * A detector that hard-throws on every `detect()` call. Used when ML PII is
+ * A detector that hard-throws on every call. Used when ML PII is
  * enabled but the model failed to load: the failure is narrowed to **publish
  * altitude** — the throw propagates through the ML scrub stage and aborts the
  * one publish in flight (capture publish aborts; task-trajectory ref drops to
@@ -51,6 +51,9 @@ export class MlPiiUnavailableError extends Error {
 function failClosedDetector(cause: string): PiiDetector {
   return {
     detect() {
+      return Promise.reject(new MlPiiUnavailableError(cause));
+    },
+    assertReady() {
       return Promise.reject(new MlPiiUnavailableError(cause));
     },
   };

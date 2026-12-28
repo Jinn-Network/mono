@@ -481,6 +481,8 @@ function buildPromptedClosure(options: {
   readonly ritsuDecisionAfterSeal?: boolean;
   readonly driftPoolIdentityCommitment?: boolean;
   readonly driftSampleCommitment?: boolean;
+  /** Bytes stored as the sample commitment record in place of the well-formed one. */
+  readonly sampleCommitmentBytes?: Uint8Array;
   readonly nondeterministicReplacement?: boolean;
 } = {}): PromptedFixture {
   const store = new Store();
@@ -591,7 +593,9 @@ function buildPromptedClosure(options: {
     procedureSha256: procedure.digest,
     coordinatorPromptSha256: promptSha256,
     poolSha256: pool.digest,
-    sampleCommitmentSha256: commitment.digest,
+    sampleCommitmentSha256: options.sampleCommitmentBytes === undefined
+      ? commitment.digest
+      : store.put(options.sampleCommitmentBytes),
     samplingScriptSha256: scriptSha256,
     transcriptSha256,
     operator: "Ritsu",
@@ -733,6 +737,20 @@ describe("verifyBinaryJudgmentAdmissionClosure: prompted screening v2", () => {
       { admissionManifestSha256: fixture.manifestSha256, expectedDraftId: DRAFT_ID },
       fixture.store.ports(),
     )).toThrow(expected);
+  });
+
+  // #5456: the reader prints this message, so it carries no schema issue list.
+  test.each([
+    ["the internal form, with a sample size its schema does not admit", { protocol: SCREENING_SAMPLE_COMMITMENT_PROTOCOL, sampleSize: 71 }],
+    ["neither form", { note: "not a commitment" }],
+  ])("a sample commitment its schema refuses (%s) is refused in one worded line", (_name, record) => {
+    const fixture = buildPromptedClosure({ sampleCommitmentBytes: canonicalJsonBytes(record) });
+    const error = refusal(() => verifyBinaryJudgmentAdmissionClosure(
+      { admissionManifestSha256: fixture.manifestSha256, expectedDraftId: DRAFT_ID },
+      fixture.store.ports(),
+    ));
+    expect(error.path).toBe("screeningSampleCommitment");
+    expect(error.message).toBe("screeningSampleCommitment: screening sample commitment matches neither of its two accepted record forms");
   });
 });
 

@@ -1571,6 +1571,10 @@ const READER_WORDING_5299 = (() => {
       "the result's limitations carry the publication-source sentence, but the bundle does not declare owner-controlled-publication",
     ],
     [
+      "Report limitations carry an official-suite sentence, but the bundle declares no suite-comparability",
+      "the result's limitations carry an official-suite sentence, but the bundle declares no suite-comparability",
+    ],
+    [
       "Report limitations are not the exact disclosure derived from the sealed Run and rehearsal history",
       "the result's limitations are not exactly the ones derived from the sealed Run and rehearsal history",
     ],

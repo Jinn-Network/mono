@@ -120,7 +120,7 @@ export interface RefusalInventory {
    * than returning them, and the walk does not follow it, so the conformance test records each one
    * with the guard that keeps it from throwing on a reader's input (#5404).
    */
-  readonly schemaParses: readonly SchemaParse[];
+  readonly schemaParses: readonly ReachedSchemaParse[];
 }
 
 /** One `.parse()` of a schema in reached code, called or handed on as a value. */
@@ -133,6 +133,18 @@ export interface SchemaParse {
   readonly within: string;
   /** The call as written, or the method alone when it is handed on as a value, whitespace collapsed. */
   readonly call: string;
+}
+
+/** A schema parse in the inventory, with the two facts a guard can rest on that the walk can read (#5423). */
+export interface ReachedSchemaParse extends SchemaParse {
+  /** Whether every throw of it lands in a `catch` that does not bind the error (`catch { … }`). */
+  readonly caught: boolean;
+  /**
+   * Each reached call site that leads to it, through any number of functions up to
+   * `verifyPublicBundleSnapshot`, as `module · function · callee`, sorted. Two calls alike are
+   * listed twice.
+   */
+  readonly callers: readonly string[];
 }
 
 interface ParameterPart {
@@ -1309,6 +1321,35 @@ export function refusalTemplateInventory(): RefusalInventory {
     }
   }
 
+  // ── What a schema parse's recorded guard rests on ────────────────────────────────────────────
+  /** Whether every error thrown at a node lands, there or around every reached call that leads to it,
+   * in a `catch` that does not bind the error, so the clause can neither rethrow nor print it. */
+  const caughtWithFixedWords = (node: ts.Node, seen = new Set<ts.Node>()): boolean => {
+    const handler = handlerOf(node);
+    if (handler === undefined) return false;
+    if (ts.isCatchClause(handler)) return handler.variableDeclaration === undefined;
+    if (seen.has(handler)) return true;
+    seen.add(handler);
+    const from = callers.get(handler) ?? [];
+    return from.length > 0 && from.every((caller) => caughtWithFixedWords(caller, seen));
+  };
+  /** `ReachedSchemaParse.callers`. The walk up stops at `verifyPublicBundleSnapshot`: who calls the
+   * whole verification changes no guard inside it. */
+  const callersLeadingTo = (node: ts.Node): string[] => {
+    const found = new Set<ts.Identifier>();
+    const visit = (at: ts.Node): void => {
+      const unit = enclosingUnit(at);
+      if (unit === undefined || (ts.isFunctionDeclaration(unit) && unit.name?.text === "verifyPublicBundleSnapshot")) return;
+      for (const caller of callers.get(unit) ?? []) {
+        if (found.has(caller)) continue;
+        found.add(caller);
+        visit(caller);
+      }
+    };
+    visit(node);
+    return [...found].map((caller) => `${modulePath(caller)} · ${withinOf(caller)} · ${caller.text}`).sort();
+  };
+
   const entries = [...origins.values()].map((origin) => ({
     module: origin.module,
     line: origin.line,
@@ -1325,8 +1366,9 @@ export function refusalTemplateInventory(): RefusalInventory {
     caught: entries.filter((entry) => entry.messages.length === 0).sort(byPlace),
     modules,
     unreadImports: [...unread].sort(),
-    schemaParses: findSchemaParses(checker, reachable, modulePath).sort((left, right) =>
-      (left.module === right.module ? left.line - right.line : left.module < right.module ? -1 : 1)),
+    schemaParses: findSchemaParses(checker, reachable, modulePath)
+      .map(({ node, ...parse }) => ({ ...parse, caught: caughtWithFixedWords(node), callers: callersLeadingTo(node) }))
+      .sort((left, right) => (left.module === right.module ? left.line - right.line : left.module < right.module ? -1 : 1)),
   };
 }
 
@@ -1363,13 +1405,13 @@ export function findSchemaParses(
   checker: ts.TypeChecker,
   units: Iterable<ts.Node>,
   moduleOf: (node: ts.Node) => string,
-): SchemaParse[] {
+): (SchemaParse & { readonly node: ts.Node })[] {
   const isSchema = (receiver: ts.Expression): boolean => {
     const type = checker.getNonNullableType(checker.getTypeAtLocation(receiver));
     if ((type.flags & ts.TypeFlags.Any) !== 0) return true;
     return (type.isUnion() ? type.types : [type]).some((member) => member.getProperty("safeParse") !== undefined);
   };
-  const found: SchemaParse[] = [];
+  const found: (SchemaParse & { readonly node: ts.Node })[] = [];
   const seen = new Set<ts.Node>();
   for (const unit of units) {
     const visit = (node: ts.Node): void => {
@@ -1378,6 +1420,7 @@ export function findSchemaParses(
         seen.add(node);
         const site = ts.isCallExpression(node.parent) && node.parent.expression === node ? node.parent : node;
         found.push({
+          node: site,
           module: moduleOf(site),
           line: site.getSourceFile().getLineAndCharacterOfPosition(site.getStart()).line + 1,
           within: withinOf(site),

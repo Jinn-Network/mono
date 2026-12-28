@@ -26,6 +26,8 @@ export interface PiiEntity {
  */
 export interface PiiDetector {
   detect(text: string): Promise<PiiEntity[]>;
+  /** Rejects when the detector is known to be unable to run. */
+  assertReady?(): Promise<void>;
 }
 
 const VERSION = '0.3.0';
@@ -92,6 +94,9 @@ export function mlPiiDetector(policy: KeyPolicy, detector: PiiDetector): Detecto
   const meta = { name: 'ml-pii', version: VERSION };
   return {
     ...meta,
+    async assertReady() {
+      await detector.assertReady?.();
+    },
     async detect(attributes: Attributes): Promise<Finding[]> {
       const findings: Finding[] = [];
       for (const [key, value] of Object.entries(attributes)) {

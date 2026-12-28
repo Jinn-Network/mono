@@ -265,6 +265,13 @@ jobs:
           yarn build
       - name: Verify packed types
         run: node --test .github/scripts/operator-packed-types.test.mjs
+      # Installs the packed operator globally with neither ONNXRUNTIME_NODE_INSTALL
+      # variable, as an operator does (#5402); the script drops the two this
+      # workflow sets. That install downloads from NuGet, so it stays out of the
+      # merge queue, where an outage there would eject every queued change (#5392).
+      - name: Verify a stock global install
+        if: github.event_name != 'merge_group'
+        run: node --test .github/scripts/operator-stock-install.test.mjs
 
   check:
     name: Typecheck & Test

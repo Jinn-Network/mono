@@ -130,6 +130,15 @@ export class ScrubPipeline {
     });
   }
 
+  /**
+   * Rejects when a configured detector cannot run. {@link run} alone does not
+   * show that for attributes the detector never reads: the ML PII detector is
+   * only called for non-structural string values.
+   */
+  async assertReady(): Promise<void> {
+    for (const detector of this.detectors ?? []) await detector.assertReady?.();
+  }
+
   async run(attributes: Attributes): Promise<ScrubResult> {
     if (this.stages) {
       return this.runLegacyStages(attributes);
