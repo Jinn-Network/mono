@@ -68,6 +68,9 @@ runOrSkip('withEoaBroadcastLock — concurrent same-EOA submits (Anvil fork)', (
             throw new Error(`tx ${i} reverted: ${hash}`);
           }
           const tx = await publicClient.getTransaction({ hash });
+          if (tx.nonce === undefined) {
+            throw new Error(`tx ${i} has no nonce: ${hash}`);
+          }
           return { hash, nonce: tx.nonce };
         }),
       ),
