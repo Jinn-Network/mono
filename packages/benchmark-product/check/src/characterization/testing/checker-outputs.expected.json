@@ -633,6 +633,104 @@
       "stderr": "colophon-check: matrix-rederivation: re-derived fingerprint sha256:7db9baa3f7740e35815840933e9176e178fe5a600e0a4b57fa7969780c146c80 !== received sha256:16bfe298a7deef8688e266841f083883743505918857df3cc7af7c6cddb2f4ca\n"
     }
   },
+  "published/v10-cli-0.1.1": {
+    "library": {
+      "returned": {
+        "format": "benchmark-product-public-bundle/10",
+        "capabilities": [
+          "external-import",
+          "owner-controlled-publication"
+        ],
+        "identity": "921be123deed63bcb1983e4345e40a5e623d2ea1cf605fccf1784da3b7f80552",
+        "checks": [
+          "manifest",
+          "evidence-closure",
+          "trust",
+          "matrix-rederivation",
+          "report-verification",
+          "claim-consistency",
+          "external-import"
+        ],
+        "signers": [
+          {
+            "role": "publisher",
+            "identity": "did:key:z6MkuPnEWzdXBWauNdQKvLWWkzwSNvjZpDwVjZv8ZK3vKcB7",
+            "keyId": "did:key:z6MkuPnEWzdXBWauNdQKvLWWkzwSNvjZpDwVjZv8ZK3vKcB7",
+            "custody": "same-operator",
+            "keyFingerprint": "sha256:16c0d84be50d869713709ef716c5bdfe48d4cd1aa45861019ade699329c8fa28"
+          },
+          {
+            "role": "automated-grader",
+            "identity": "urn:jinn:colophon:external-import-transcriber/v1",
+            "keyId": "benchmark-product-verdict-7917b750e19756d8",
+            "custody": "same-operator"
+          }
+        ],
+        "benchmarkSha256": "11ab21069c9c675ea772fb4a682b48c3306083413c406b5fee5c968d4c4b5e85",
+        "runSha256": "b77f3ed8974e66db3a623b7c7bf7812004476b199c5e09e94d46ae95bf14956e",
+        "matrixSha256": "90f0eba09d9e83cc594df625f557cbcc8aeb31d5863a9a0a6aa872bcfd8f7c62",
+        "reportSha256": "2990c3315ea11fa67c7f19712a0d46af6c6e950d97a848668e5f0c3c46b38a53",
+        "reportEnvelopeSha256": "422354b0c4896eea38dd91cff56f15dc523d0b562e5aa0752e1dd1da1e2f5a58"
+      }
+    },
+    "json": {
+      "exitCode": 0,
+      "stdout": {
+        "ok": true,
+        "verifierVersion": "<verifier-version>",
+        "supportedFormats": [
+          "benchmark-product-public-bundle/2",
+          "benchmark-product-public-bundle/4",
+          "benchmark-product-public-bundle/5",
+          "benchmark-product-public-bundle/6",
+          "benchmark-product-public-bundle/7",
+          "benchmark-product-public-bundle/8",
+          "benchmark-product-public-bundle/10"
+        ],
+        "format": "benchmark-product-public-bundle/10",
+        "capabilities": [
+          "external-import",
+          "owner-controlled-publication"
+        ],
+        "identity": "921be123deed63bcb1983e4345e40a5e623d2ea1cf605fccf1784da3b7f80552",
+        "checks": [
+          "manifest",
+          "evidence-closure",
+          "trust",
+          "matrix-rederivation",
+          "report-verification",
+          "claim-consistency",
+          "external-import"
+        ],
+        "signers": [
+          {
+            "role": "publisher",
+            "identity": "did:key:z6MkuPnEWzdXBWauNdQKvLWWkzwSNvjZpDwVjZv8ZK3vKcB7",
+            "keyId": "did:key:z6MkuPnEWzdXBWauNdQKvLWWkzwSNvjZpDwVjZv8ZK3vKcB7",
+            "custody": "same-operator",
+            "keyFingerprint": "sha256:16c0d84be50d869713709ef716c5bdfe48d4cd1aa45861019ade699329c8fa28"
+          },
+          {
+            "role": "automated-grader",
+            "identity": "urn:jinn:colophon:external-import-transcriber/v1",
+            "keyId": "benchmark-product-verdict-7917b750e19756d8",
+            "custody": "same-operator"
+          }
+        ],
+        "benchmarkSha256": "11ab21069c9c675ea772fb4a682b48c3306083413c406b5fee5c968d4c4b5e85",
+        "runSha256": "b77f3ed8974e66db3a623b7c7bf7812004476b199c5e09e94d46ae95bf14956e",
+        "matrixSha256": "90f0eba09d9e83cc594df625f557cbcc8aeb31d5863a9a0a6aa872bcfd8f7c62",
+        "reportSha256": "2990c3315ea11fa67c7f19712a0d46af6c6e950d97a848668e5f0c3c46b38a53",
+        "reportEnvelopeSha256": "422354b0c4896eea38dd91cff56f15dc523d0b562e5aa0752e1dd1da1e2f5a58"
+      },
+      "stderr": ""
+    },
+    "human": {
+      "exitCode": 0,
+      "stdout": "Recomputed: 7 of 7 checks passed\nBundle: sha256:921be123deed63bcb1983e4345e40a5e623d2ea1cf605fccf1784da3b7f80552\nFormat: benchmark-product-public-bundle/10\nRun: b77f3ed8974e66db3a623b7c7bf7812004476b199c5e09e94d46ae95bf14956e\n\nNot checked by this tool: whether the machine that produced this bundle was\nhonest, and whether the compared identities are independent parties. What is\nrecomputed is the bundle's integrity, evidence closure, signing trust,\ncalculations, the result, claim consistency, and the external-import marker\n— against the bytes the bundle carries, nothing else.\n\nmanifest                  passed       every listed file is here, unaltered\nevidence-closure          passed       every run's evidence is carried here\ntrust                     passed       the signing keys match the identities\nmatrix-rederivation       passed       the run tally follows from the evidence\nreport-verification       passed       the result follows from the runs\nclaim-consistency         passed       the claim agrees with the records here\nexternal-import           passed       the import marker matches the claim\n\nSigned by\n  publisher · 1 key\n    key sha256:16c0d84be50d869713709ef716c5bdfe48d4cd1aa45861019ade699329c8fa28 — no domain bound\n  automated grader — same operator · 1 key\n\nNo files were uploaded.\nProtocol identifiers the protocol spec release serves resolve to their\ndocuments; the rest are names, not addresses. This verifier fetches nothing\nfrom them. Checks run against the exact platform bytes installed from npm.\n",
+      "stderr": ""
+    }
+  },
   "trust/report-key-is-not-spki": {
     "library": {
       "threw": {
