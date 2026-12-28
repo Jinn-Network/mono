@@ -3203,4 +3203,292 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
     }
     unchanged();
   });
+
+  /**
+   * Keys an earlier rotation left bound in a catalog it did not revoke in (#5426). The next rotation
+   * retires newer keys, so nothing it retires leads it to them.
+   */
+  describe('and a catalog still binds a key an earlier rotation retired (#5426)', () => {
+    interface LeftBound {
+      readonly storePath: string | null;
+      readonly step: string | null;
+      readonly bindings: readonly { readonly catalogPath: string; readonly keyId: string; readonly roles: readonly string[] }[];
+    }
+    const leftBoundOf = (result: Record<string, unknown>) => result.leftBound as LeftBound[];
+    const stepArgv = (step: string) => step.split(' ').slice(2);
+    const rotationPathOf = (h: Harness) => join(h.dir, 'ceremony', 'rotation.json');
+    const requesterArgv = (h: Harness, extra: readonly string[] = []) => ['rotate', '--dir', h.dir, '--role-sets', 'requester', ...extra];
+    const revokedIn = (path: string, keys: readonly string[]) => bindingsOf(path, keys).map(({ revoked }) => revoked);
+    const all = (value: boolean) => SOLVER_ROLES.map(() => value);
+
+    /**
+     * What a rotation before #5421 left: the solver keys retired in the catalog the config names, still
+     * bound in the first catalog, and a rotation.json without what later rotations record.
+     */
+    async function leftByAnEarlierRotation() {
+      const { h, second } = await joinedElsewhere();
+      const retiredStore = config(h).identityStores.solver!;
+      const retiredKeys = await solverKeysIn(retiredStore);
+      const before = readFileSync(h.catalogPath);
+      expect((await run(h, rotateArgv(h, ['--execute']))).kind).toBe('ceremony_rotate_complete');
+      writeFileSync(h.catalogPath, before);
+      const { schemaVersion, roleSets, stores, retiring, completedAt } = rotationReceipt(h);
+      writeFileSync(rotationPathOf(h), JSON.stringify({ schemaVersion, roleSets, stores, retiring, completedAt }));
+      expect(revokedIn(second.path, retiredKeys)).toEqual(all(true));
+      expect(revokedIn(h.catalogPath, retiredKeys)).toEqual(all(false));
+      return { h, second, retiredStore, retiredKeys };
+    }
+
+    /** `named` lists each retired key, in the first catalog alone, and its step revokes them there. */
+    async function expectNamedAndRevocable(h: Harness, named: LeftBound[], retiredStore: string, retiredKeys: readonly string[]) {
+      expect(named).toHaveLength(1);
+      expect(named[0]!.storePath).toBe(retiredStore);
+      expect(named[0]!.bindings.map(({ catalogPath }) => catalogPath)).toEqual(all(true).map(() => h.catalogPath));
+      expect(named[0]!.bindings.map(({ keyId }) => keyId).sort()).toEqual([...retiredKeys]);
+      expect(named[0]!.bindings.flatMap(({ roles }) => roles).sort()).toEqual([...SOLVER_ROLES].sort());
+      expect(named[0]!.step).toBe(`jinn ceremony ${rotateArgv(h, ['--retiring-store', `solver=${retiredStore}`, '--execute']).join(' ')}`);
+
+      const finished = await run(h, stepArgv(named[0]!.step!));
+
+      expect(finished).toMatchObject({
+        kind: 'ceremony_rotate_complete', rebindAnchor: null, revocationAnchor: null,
+        otherCatalogs: [{ catalogPath: h.catalogPath }], leftBound: [],
+      });
+      expect(revokedIn(h.catalogPath, retiredKeys)).toEqual(all(true));
+    }
+
+    it('names, in the plan of any family, each key a rotation before #5421 left bound, and the step that revokes it', async () => {
+      const { h, retiredStore, retiredKeys } = await leftByAnEarlierRotation();
+
+      const plan = await run(h, requesterArgv(h));
+      const text = await runHuman(h, requesterArgv(h, ['--human']));
+
+      expect(plan.kind).toBe('ceremony_rotate_plan');
+      const [named] = leftBoundOf(plan);
+      expect(text).toContain(`${h.catalogPath} still binds, unrevoked`);
+      for (const key of retiredKeys) expect(text).toContain(key);
+      expect(text).toContain(named!.step!);
+      await expectNamedAndRevocable(h, leftBoundOf(plan), retiredStore, retiredKeys);
+    });
+
+    it('names, in the completion of the next rotation, the keys of one that could not read a catalog, once that catalog is back', async () => {
+      const { h } = await joinedElsewhere();
+      const retiredStore = config(h).identityStores.solver!;
+      const retiredKeys = await solverKeysIn(retiredStore);
+      const moved = join(h.home, 'moved-trust.json');
+      renameSync(h.catalogPath, moved);
+      expect((await run(h, rotateArgv(h, ['--execute']))).kind).toBe('ceremony_rotate_complete');
+      // Put back, without running the command that rotation printed.
+      renameSync(moved, h.catalogPath);
+      vi.useFakeTimers({ now: Date.now() + 5_000, toFake: ['Date'] });
+      try {
+        const next = await run(h, rotateArgv(h, ['--execute']));
+
+        expect(next).toMatchObject({ kind: 'ceremony_rotate_complete', otherCatalogs: [], catalogsNotRead: [] });
+        const [named] = leftBoundOf(next);
+        expect((next.nextSteps as string[]).some((entry) => entry.includes(named!.step!))).toBe(true);
+        await expectNamedAndRevocable(h, leftBoundOf(next), retiredStore, retiredKeys);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('names them, in the plan and the completion, when it resumes an older receipt that names no retiring store', async () => {
+      const { h, retiredStore, retiredKeys } = await leftByAnEarlierRotation();
+      const { completedAt: _completedAt, retiring: _retiring, ...older } = rotationReceipt(h);
+      writeFileSync(rotationPathOf(h), JSON.stringify(older));
+
+      const plan = await run(h, rotateArgv(h));
+      expect(plan).toMatchObject({ resuming: true, retiring: [] });
+      expect(leftBoundOf(plan)).toHaveLength(1);
+      const result = await run(h, rotateArgv(h, ['--execute']));
+
+      expect(result).toMatchObject({ kind: 'ceremony_rotate_complete', resumed: true, retired: [] });
+      expect(leftBoundOf(result)).toEqual(leftBoundOf(plan));
+      await expectNamedAndRevocable(h, leftBoundOf(result), retiredStore, retiredKeys);
+    });
+
+    it('names no step for a key whose store it cannot find, and none that rotate would refuse', async () => {
+      const { h, second, retiredStore, retiredKeys } = await leftByAnEarlierRotation();
+      const aside = join(h.home, 'aside.enc.json');
+      renameSync(retiredStore, aside);
+
+      const lost = await run(h, requesterArgv(h));
+      expect(leftBoundOf(lost)).toMatchObject([{ storePath: null, step: null }]);
+      expect(leftBoundOf(lost)[0]!.bindings.map(({ keyId }) => keyId).sort()).toEqual(retiredKeys);
+      expect(await runHuman(h, requesterArgv(h, ['--human']))).toContain('No store rotate looked in holds');
+      renameSync(aside, retiredStore);
+
+      // The config now names a third catalog, which binds none of the solver keys, so a rotate that
+      // retires the solver store refuses there.
+      const thirdDir = join(h.home, '.jinn-operator-c');
+      mkdirSync(thirdDir);
+      const init = await run(h, [
+        'init', '--dir', thirdDir, '--role-sets', 'requester', '--authority-store', h.authorityStore, '--execute',
+      ]);
+      const third = join(thirdDir, 'trust.json');
+      const joined = await run(h, [
+        'join', '--dir', h.dir, '--role-sets', 'requester', '--catalog', third, '--genesis', String(init.policyGenesisDigest),
+        '--authority-store', h.authorityStore, '--execute',
+      ]);
+      expect(joined.kind).toBe('ceremony_join_complete');
+      const plan = await run(h, requesterArgv(h));
+      expect(leftBoundOf(plan)).toMatchObject([{ storePath: retiredStore, step: null }]);
+      expect(await runHuman(h, requesterArgv(h, ['--human']))).toContain(`${third} does not bind that store's keys`);
+      expect(revokedIn(second.path, retiredKeys)).toEqual(all(true));
+    });
+
+    it('does not take the keys of a configured store it cannot open for ones a rotation left', async () => {
+      const h = await provisioned();
+      writeFileSync(config(h).identityStores.requester!, 'not a store');
+      // A family that shares no role's Agent and scope with the requester family, so rotate needs none
+      // of its keys to rotate.
+      const argv = ['rotate', '--dir', h.dir, '--role-sets', 'admission'];
+
+      const plan = await run(h, argv);
+
+      expect(plan.kind).toBe('ceremony_rotate_plan');
+      expect(leftBoundOf(plan)).toMatchObject([{ storePath: null, step: null }]);
+      expect(await runHuman(h, [...argv, '--human']))
+        .toContain(`${config(h).identityStores.requester!}, the requester store the config names, could not be opened and may hold`);
+    });
+
+    it('names nothing after a rotation that revoked everywhere, nor for the keys of the other families', async () => {
+      const { h } = await joinedElsewhere();
+      expect(await run(h, rotateArgv(h))).toMatchObject({ leftBound: [], catalogsUnknown: [] });
+      expect(await run(h, rotateArgv(h, ['--execute']))).toMatchObject({ leftBound: [], catalogsUnknown: [] });
+      expect(await run(h, requesterArgv(h))).toMatchObject({ leftBound: [], catalogsUnknown: [] });
+    });
+  });
+
+  describe('and the config names a catalog the run receipt does not record (#5426)', () => {
+    /** The config's catalog is a copy at another path, and `--catalog` names the one the receipt records. */
+    async function configNamesACopy() {
+      const h = await provisioned();
+      const copy = join(h.home, 'copied-trust.json');
+      copyFileSync(h.catalogPath, copy);
+      writeFileSync(h.configPath, JSON.stringify({ ...config(h), trustRootsPath: copy }));
+      return { h, copy, retiredKeys: await solverKeysIn(config(h).identityStores.solver!) };
+    }
+
+    it('revokes there too when --catalog names another file, also when stopped after the config moved away from it', async () => {
+      const { h, copy, retiredKeys } = await configNamesACopy();
+      const argv = rotateArgv(h, ['--catalog', h.catalogPath, '--execute']);
+      expect(await run(h, rotateArgv(h, ['--catalog', h.catalogPath]))).toMatchObject({ otherCatalogs: [{ catalogPath: copy }] });
+
+      await expect(run(killedInWait(h, 3), argv)).rejects.toThrow('killed during a finality wait');
+      expect((config(h) as { trustRootsPath?: string }).trustRootsPath).toBe(h.catalogPath);
+      const result = await run(h, argv);
+
+      expect(result).toMatchObject({ kind: 'ceremony_rotate_complete', resumed: true, otherCatalogs: [{ catalogPath: copy }] });
+      for (const path of [h.catalogPath, copy]) {
+        expect(bindingsOf(path, retiredKeys).map(({ revoked }) => revoked), path).toEqual(SOLVER_ROLES.map(() => true));
+      }
+    });
+
+    it('names it when it is not at its path, and the step it prints revokes there once it is back', async () => {
+      const { h, copy, retiredKeys } = await configNamesACopy();
+      const moved = join(h.home, 'moved-copy.json');
+      renameSync(copy, moved);
+
+      const result = await run(h, rotateArgv(h, ['--catalog', h.catalogPath, '--execute']));
+
+      expect(result).toMatchObject({ kind: 'ceremony_rotate_complete', catalogsNotRead: [copy] });
+      const step = (result.nextSteps as string[]).map((entry) => /run (jinn ceremony rotate .* --execute)/u.exec(entry)?.[1])
+        .find((entry) => entry !== undefined)!;
+      renameSync(moved, copy);
+      expect(await run(h, step.split(' ').slice(2))).toMatchObject({
+        kind: 'ceremony_rotate_complete', otherCatalogs: [{ catalogPath: copy }],
+      });
+      expect(bindingsOf(copy, retiredKeys).map(({ revoked }) => revoked)).toEqual(SOLVER_ROLES.map(() => true));
+    });
+  });
+
+  it('says, in the plan and the completion, that it cannot tell of other catalogs when the run receipt is missing or records an anchor with no catalog (#5426)', async () => {
+    const h = await provisioned();
+    const written = readFileSync(runReceiptPathOf(h), 'utf-8');
+    const lost = `sha256:${'ab'.repeat(32)}`;
+    const cases: [() => void, string][] = [
+      [() => rmSync(runReceiptPathOf(h)), `${runReceiptPathOf(h)} does not exist`],
+      [
+        () => writeFileSync(runReceiptPathOf(h), JSON.stringify({ ...JSON.parse(written), earlierAnchors: [{ anchorDigest: lost }] })),
+        `${runReceiptPathOf(h)} records anchor ${lost} with no catalog path`,
+      ],
+    ];
+    for (const [arrange, expected] of cases) {
+      arrange();
+      // eslint-disable-next-line no-await-in-loop -- one receipt after the other.
+      const plan = await run(h, rotateArgv(h));
+      expect(plan.catalogsUnknown).toEqual([expect.stringContaining(expected)]);
+      expect(String((plan.catalogsUnknown as string[])[0])).toContain('cannot tell whether');
+      // eslint-disable-next-line no-await-in-loop -- one receipt after the other.
+      expect(await runHuman(h, rotateArgv(h, ['--human']))).toContain(expected);
+    }
+
+    const result = await run(h, rotateArgv(h, ['--execute']));
+    expect(result.kind).toBe('ceremony_rotate_complete');
+    expect((result.nextSteps as string[]).some((entry) => entry.includes(`${lost} with no catalog path`))).toBe(true);
+  });
+
+  it('refuses a relative --catalog, and names a relative catalog path an older run receipt records as relative (#5426)', async () => {
+    const h = await provisioned();
+    const common = ['--dir', h.dir, '--role-sets', 'requester,solver', '--authority-store', h.authorityStore];
+    for (const argv of [
+      ['init', ...common, '--catalog', 'trust.json'],
+      ['join', ...common, '--catalog', 'trust.json', '--genesis', config(h).trustPolicyGenesisDigest],
+      rotateArgv(h, ['--catalog', 'trust.json']),
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- one verb after the other.
+      const refusal = await run(h, argv);
+      expect(refusal.code).toBe('invalid_invocation');
+      expect(String(refusal.message)).toContain('--catalog must be an absolute path, got "trust.json"');
+    }
+
+    const receipt = JSON.parse(readFileSync(runReceiptPathOf(h), 'utf-8'));
+    writeFileSync(runReceiptPathOf(h), JSON.stringify({
+      ...receipt, earlierAnchors: [{ anchorDigest: receipt.anchorDigest, catalogPath: 'elsewhere/trust.json' }],
+    }));
+    const text = await runHuman(h, rotateArgv(h, ['--human']));
+    expect(text).toContain('records elsewhere/trust.json, a relative path');
+    expect(text).not.toContain('put that catalog back at elsewhere/trust.json');
+  });
+
+  describe('and --catalog names a catalog the config does not pin (#5427)', () => {
+    it('refuses, in the plan and before anything is minted or anchored, a catalog of another genesis', async () => {
+      const { h, second } = await joinedElsewhere();
+      const unchanged = unchangedBy(h, [h.catalogPath, second.path]);
+
+      for (const extra of [[], ['--execute']]) {
+        // eslint-disable-next-line no-await-in-loop -- the plan, then the run.
+        const refusal = await run(h, rotateArgv(h, ['--catalog', h.catalogPath, ...extra]));
+        expect(refusal.code).toBe('invalid_invocation');
+        expect(refusal.details).toMatchObject({ state: 'genesis-mismatch', sideEffects: false });
+        expect(String(refusal.message)).toContain(second.genesis);
+      }
+      unchanged();
+    });
+
+    it('records the catalog a rotation binds in, and refuses to resume it in another', async () => {
+      const h = await provisioned();
+      const copy = join(h.home, 'copied-trust.json');
+      copyFileSync(h.catalogPath, copy);
+      await expect(run(killedInWait(h, 1), rotateArgv(h, ['--execute']))).rejects.toThrow('killed during a finality wait');
+      expect(rotationReceipt(h).catalogPath).toBe(h.catalogPath);
+      const submissions = h.submitted.length;
+      const bytes = readFileSync(copy);
+
+      for (const extra of [[], ['--execute']]) {
+        // eslint-disable-next-line no-await-in-loop -- the plan, then the run.
+        const refusal = await run(h, rotateArgv(h, ['--catalog', copy, ...extra]));
+        expect(refusal.code).toBe('invalid_invocation');
+        expect(refusal.details).toMatchObject({ state: 'rotation-catalog-mismatch', sideEffects: false });
+        expect(String(refusal.message)).toContain(h.catalogPath);
+        expect(String(refusal.hint)).toContain(`--catalog ${h.catalogPath}`);
+      }
+      expect(h.submitted).toHaveLength(submissions);
+      expect(readFileSync(copy)).toEqual(bytes);
+
+      expect(await run(h, rotateArgv(h, ['--execute']))).toMatchObject({ kind: 'ceremony_rotate_complete', resumed: true });
+    });
+  });
 });
