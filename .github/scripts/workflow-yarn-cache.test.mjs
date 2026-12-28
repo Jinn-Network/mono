@@ -1007,6 +1007,53 @@ export function setupNodeStepCoverage(directory = workflowsDir) {
     });
 }
 
+// Corepack picks the Yarn version from the directory `yarn` starts in, before Yarn
+// reads `--cwd`. The repository root has no package.json, so a step that runs
+// `yarn --cwd <project>` from there gets Yarn 1, which refuses a project pinned to Yarn 4.
+export function rootYarnCwdSteps(directory = workflowsDir) {
+  const violations = [];
+  for (const workflowName of readdirSync(directory).filter((name) => /\.ya?ml$/u.test(name)).sort()) {
+    const source = readWorkflow(directory, workflowName);
+    const sourceLines = source.split('\n');
+    const jobsAt = sourceLines.findIndex((line) => /^jobs:\s*(?:#.*)?$/u.test(line));
+    const workflowWorkingDirectory = defaultsWorkingDirectory(sourceLines.slice(0, jobsAt), 0);
+    for (const job of jobRanges(source)) {
+      const jobWorkingDirectory = defaultsWorkingDirectory(
+        job.lines,
+        childIndent(job.lines, indentOf(job.lines[0])),
+      ) ?? workflowWorkingDirectory;
+      for (const step of stepsForJob(job.lines)) {
+        const run = (propertyValue(step, 'run') ?? '').replace(/^\s*#.*$/gmu, '');
+        const startsIn = propertyValue(step, 'working-directory') ?? jobWorkingDirectory ?? '.';
+        if (!/(?:^|[\s;&|("])yarn --cwd\b/mu.test(run)) continue;
+        if (!['.', './', '${{ github.workspace }}'].includes(startsIn)) continue;
+        violations.push(`${workflowName} job ${job.name}: yarn --cwd runs from the repository root, outside any Yarn pin`);
+      }
+    }
+  }
+  return violations;
+}
+
+test('no step runs yarn --cwd from the repository root', () => {
+  assert.deepEqual(rootYarnCwdSteps(), []);
+});
+
+test('guard rejects yarn --cwd from the repository root, in a run line or a command substitution', () => {
+  const violation = 'net-liveness.yml job net-liveness: yarn --cwd runs from the repository root, outside any Yarn pin';
+  withWorkflowMutation('net-liveness.yml', (source) => source.replace(
+    '        working-directory: operator\n        run: yarn install --immutable\n',
+    '        run: yarn --cwd operator install --immutable\n',
+  ), (fixtureWorkflows) => {
+    assert.deepEqual(rootYarnCwdSteps(fixtureWorkflows), [violation]);
+  });
+  withWorkflowMutation('net-liveness.yml', (source) => source
+    .replace('        id: probe\n        working-directory: operator\n', '        id: probe\n')
+    .replace('"$(yarn net-liveness 2>&1)"', '"$(yarn --cwd operator net-liveness 2>&1)"'),
+  (fixtureWorkflows) => {
+    assert.deepEqual(rootYarnCwdSteps(fixtureWorkflows), [violation]);
+  });
+});
+
 test('setup-node caches every later Yarn install with existing lockfiles', () => {
   assert.deepEqual(yarnCacheViolations(), []);
 });

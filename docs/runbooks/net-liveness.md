@@ -97,7 +97,7 @@ stall is caught within one window.
 
 The checked-in workflow at `.github/workflows/net-liveness.yml` runs every 15
 minutes and can be run manually with `workflow_dispatch`. It executes
-`yarn --cwd operator net-liveness` with a local capture webhook; when the probe
+`yarn net-liveness` from `operator/` with a local capture webhook; when the probe
 posts a `stale` payload, the workflow opens or updates a
 `[net-liveness-stall]` GitHub issue labelled `automated:net-liveness`, then
 fails the run so the scheduled check stays red until recovery. A later healthy
