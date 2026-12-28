@@ -497,8 +497,10 @@ Its seven checks split as follows.
 The reference verifier runs all seven. The line a full-evidence v5 claim pins is:
 
 ```bash
-npx @colophon-claims/check@0.2 <bundle-dir>
+npx @colophon-claims/verify@0.1 <bundle-dir>
 ```
+
+A verifier who does not take the line from the claim package can run the current reader, `npx @colophon-claims/check@0.2 <bundle-dir>`, which reads this format too.
 
 A metadata-first bundle omits the evidence artifact bodies. There,
 `artifact-integrity` reports **not fetched**, which is neither a pass nor a
@@ -575,11 +577,13 @@ under `https://spec.jinn.network/protocols/benchmarking/v1/schemas/`. That
 origin serves the Jinn protocol spec release (`Jinn-Network/spec` `v0.1.0`),
 which does not carry these schemas, so those identifiers are names, not
 addresses: fetching one returns no document, and verification fetches nothing
-from them. The same holds for benchmarking's record kinds (`records/`), anchor
-profiles (`trust/anchor-profiles/`), and extensions (`extensions/`) under that
-origin. Schema bytes are retrievable from the source repository and from the
-published `@jinn-network/benchmarking-records` npm package (`schemas/`).
-Identifiers the spec release does serve, such as the task profile
+from them. The same holds for benchmarking's record kinds (`records/`) and
+extensions (`extensions/`) and for the trust layer's anchor profiles
+(`trust/anchor-profiles/`, from `@jinn-network/trust-core`) under that origin:
+the spec release serves none of them. Schema bytes are retrievable from the
+source repository and from the published `@jinn-network/benchmarking-records`
+npm package (`schemas/`). Identifiers the spec release does serve, such as the
+task profile
 `https://spec.jinn.network/task-profiles/binary-judgment/2.0`, resolve to
 their documents; verification still reads the installed package bytes and
 fetches nothing. The product-level schemas in this package (`schemas/`)

@@ -22,7 +22,7 @@ import {
   type ColophonBuildMetadata,
   type RuntimeTarget,
 } from "./build-metadata.js";
-import { firstCommand, usesPrimaryWrapperHelp } from "./help-routing.js";
+import { firstCommand, helpRequested, usesPrimaryWrapperHelp, verbOf } from "./help-routing.js";
 
 export const USAGE = `Colophon — Publish benchmark claims people can check.
 
@@ -64,7 +64,8 @@ library; they are not the claimant path. A claimant brings a finished run with
 
 No account, API key, funds, or Docker are needed for the bundled sample.
 
-Protocol identifiers in the installed platform packages are names, not addresses.
+Protocol identifiers in the installed platform packages that the protocol spec
+release serves resolve to their documents; the rest are names, not addresses.
 This CLI fetches nothing from them. Checks run against the exact platform bytes
 installed from npm.
 `;
@@ -405,7 +406,7 @@ export async function runColophonCli(argv: readonly string[], context: ColophonC
     // from the local backend's native helper while `demo` named the platform and the supported
     // targets. Say what `demo` says, before anything is read or created. Help names no platform,
     // so it stays readable everywhere.
-    if (argv[0] === "quote" && !argv.includes("--help")) {
+    if (verbOf(argv) === "quote" && !helpRequested(argv)) {
       assertQualifiedRuntime(context.buildMetadata ?? readPackagedBuildMetadata(), context.runtimeTarget);
     }
     if (argv[0] === "help") {

@@ -184,7 +184,7 @@ Run: <run-sha256>
 Not checked by this tool: whether the machine that produced this bundle was
 honest, and whether the compared identities are independent parties. What is
 recomputed is the bundle's integrity, evidence closure, signing trust,
-calculations, the report, and claim consistency — against the bytes the
+calculations, the result, and claim consistency — against the bytes the
 bundle carries, nothing else.
 
 manifest                  passed       every listed file is here, unaltered
@@ -200,7 +200,8 @@ Signed by
   automated grader — same operator · 1 key
 
 No files were uploaded.
-Protocol identifiers are names, not addresses — this verifier fetches nothing
+Protocol identifiers the protocol spec release serves resolve to their
+documents; the rest are names, not addresses. This verifier fetches nothing
 from them. Checks run against the exact platform bytes installed from npm.
 ```
 

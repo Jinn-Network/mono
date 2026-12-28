@@ -97,6 +97,54 @@ drift this job exists to remove. Every step fails the job on a non-zero exit —
 multi-command ones under `set -euo pipefail` — the job carries no `continue-on-error`,
 and the push is a plain fast-forward that fails rather than overwrites.
 
+A rerun never moves the host back. Before it mirrors anything, the refresh reads the
+commit `.jinn-profile-host-source` names. When that is another commit than the run's own,
+it asks GitHub's compare which is later, because the job's mono checkout is shallow, and
+continues only when the marker's commit is an ancestor of the run's source: the rule the
+stack canary lane applies to its `canary` tag. A rerun of an older run, possible while that
+run's `platform-verification-artifacts` artifact lasts, stops with
+`profile host refresh refused`, names both shas, and mirrors, commits and pushes nothing.
+The host already serves a later push to `next`, so that red is the rerun's correct outcome,
+not drift. Do not rerun it again. When the order cannot be told, the refresh stops with
+`profile host order check failed` and writes nothing. The message carries GitHub's reason,
+which separates two cases:
+
+- **Transient.** `GitHub compare failed` with a network error, a timeout, a 5xx or a rate
+  limit. The marker's commit exists, so the same compare answers later: rerun the job.
+- **Lasting.** `GitHub compare failed` with a 404 means GitHub does not have the commit
+  the marker names, for example one that was never on a branch of `Jinn-Network/mono` or
+  has since been removed. The compare asks about the marker's commit whatever the run's
+  source is, so every rerun, and every later push to `next`, fails the same way. Do not
+  keep rerunning. A `diverged` answer (`neither commit descends from the other`) is a
+  second case that rerunning the same run does not change; read the marker against `next`
+  to see why.
+
+The refresh itself has no step that clears a lasting case. It orders the commit on the
+marker's first line (`source: Jinn-Network/mono@<sha>`) whatever the other lines say, so a
+marker written by a run with another `WORKFLOW_PATH`, or one with lines missing or added,
+is ordered like a canonical one; only once the order check passes does the refresh rewrite
+a marker that is not exactly the four canonical lines. The one input it does not order is
+a marker that is missing or whose first line names no commit: the refresh skips the
+compare, mirrors the bundle, and rewrites the marker with the run's own source. Every
+marker a refresh writes opens with that run's source, so producing that state takes a
+change to the host repository's `.jinn-profile-host-source`, which the rule above forbids.
+That is not a documented step. **This runbook therefore does not give a recovery step for a lasting
+case. It needs a maintainer decision** between: (1) a one-time, recorded maintainer
+exception that removes the marker from the host repository, or rewrites its first line so
+it names no commit, after which the next refresh repairs it and the order check is off for
+that one refresh only; (2) a change to
+`refresh-profile-host.mjs` that adds an explicit, reviewed way to accept a marker commit
+GitHub cannot find; or (3) leaving the host as it is until a refresh from a later source
+can be ordered. Until a maintainer picks one, treat the red as a standing alarm.
+
+A deliberate rollback of the host to an older attested commit is **not supported**. When
+the marker's first line names a later commit than the one being published, the refresh is
+refused with `profile host refresh refused`, whatever `WORKFLOW_PATH` the run is given, and
+the break-glass invocation below goes through the same check. The only way past it is the
+change to the host repository named in the paragraph above. It is not a documented step,
+and it drops the order guard for that refresh rather than making it accept an older commit
+by design. The break-glass invocation needs `gh` signed in where it runs.
+
 The refresh is deliberately **not** a `needs:` of `stable-live-host-verification`. Adding
 a write-credential job to that gate's dependency chain would let a skipped refresh skip
 the gate, and a skipped upstream job being a refusal is the whole point of

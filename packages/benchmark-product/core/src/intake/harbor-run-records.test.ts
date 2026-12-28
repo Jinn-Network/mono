@@ -14,14 +14,16 @@
  * task.
  */
 
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, join, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { cellKey, sealBenchmark } from "@jinn-network/benchmarking-records";
 import { evaluateVerdictRule, parseEvaluationSpec, sealEvaluationSpec } from "@jinn-network/task-execution-profiles";
 import { sealTask } from "@jinn-network/task-execution-protocol";
+import { materializePublicBundle } from "../bundle/materialize.js";
+import { verifyPublicBundle } from "../bundle/verify.js";
 import { BenchmarkProductError } from "../errors.js";
 import { armAdd } from "../operations/arms.js";
 import { attachBenchmarkToDraft } from "../operations/attach.js";
@@ -31,9 +33,12 @@ import { importSweBenchRows } from "../operations/import.js";
 import { initWorkspace } from "../operations/init.js";
 import { selectMethod } from "../operations/method.js";
 import { importRunRecords } from "../operations/run-import.js";
+import { runCollect } from "../operations/run-collect.js";
 import { runLock } from "../operations/run-lock.js";
 import { runQuote } from "../operations/run-quote.js";
-import { EXTERNAL_IMPORT_MAX_AGGREGATE_BYTES } from "../run/external-import.js";
+import { runReport } from "../operations/report.js";
+import { EXTERNAL_IMPORT_MAX_AGGREGATE_BYTES, ExternalRunImportDeclarationSchema } from "../run/external-import.js";
+import { readRunState } from "../run/state.js";
 import { assignHarborTrialAttempt } from "../runtime/harbor/manifest.js";
 import { digestByTaskNameFromSuite, taskNameByDigestFromSuite } from "../runtime/suite-protocol/from-harbor.js";
 import type { SuiteProtocolSelection } from "../runtime/suite-protocol/manifest.js";
@@ -45,6 +50,7 @@ import { getSealedBytes, putSealedBytes, sha256Hex } from "../workspace/sealed-s
 import {
   HARBOR_RUN_IMPORT_EVIDENCE_BYTES_PER_CELL,
   HARBOR_RUN_IMPORT_VERSIONS,
+  harborCarriedEvidence,
   harborRunImportEvidenceCap,
   readHarborRunImport,
   readHarborRunRecords,
@@ -330,6 +336,517 @@ describe("readHarborRunRecords — Harbor 0.21 jobs and trials", () => {
     expect(records.find((record) => record.cellKey === expected[1]!.cellKey)).toMatchObject({
       outcome: "unrun",
     });
+  });
+});
+
+describe("harborCarriedEvidence — what a Harbor import carries of a trial's own record (#5266)", () => {
+  const encode = (text: string) => new TextEncoder().encode(text);
+  const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+
+  function carried(name: string, text: string): string {
+    return decode(harborCarriedEvidence(jobsDir)({ name, path: `job/trial-1/${name}`, bytes: encode(text) }));
+  }
+
+  test("a local task's absolute path and an absolute trials_dir are removed, however the file is laid out", () => {
+    expect(carried(
+      "trial-config.json",
+      '{"task":{"path":"/srv/datasets/hello-world"},"trial_name":"hello-world__55xttAM","trials_dir":"/srv/jobs/job"}',
+    )).toBe('{"task":{},"trial_name":"hello-world__55xttAM"}');
+    expect(carried(
+      "trial-result.json",
+      '{"task_id": {"path": "/srv/datasets/hello-world"}, "trial_uri": "file:///srv/jobs/job/trial-1", "id": "x"}',
+    )).toBe('{"task_id": {}, "id": "x"}');
+  });
+
+  test("a relative trials_dir and a task named rather than pathed are carried as Harbor wrote them", () => {
+    const text = '{\n    "task": {\n        "path": null,\n        "name": "terminal-bench/hello-world"\n    },\n    "trials_dir": "jobs/job"\n}';
+    expect(carried("trial-config.json", text)).toBe(text);
+  });
+
+  /** The refusal `harborCarriedEvidence` gives a trial record, which must name the file. */
+  function refusalOf(name: string, text: string): BenchmarkProductError {
+    try {
+      carried(name, text);
+    } catch (cause) {
+      if (cause instanceof BenchmarkProductError) return cause;
+      throw cause;
+    }
+    throw new Error(`expected ${name} to be refused: ${text}`);
+  }
+
+  /** `value` at `field` of a trial `config.json`, and the same config as the `config` of a trial `result.json`. */
+  function trialRecords(field: string, value: unknown): readonly (readonly [string, string, string])[] {
+    const config: Record<string, unknown> = { trial_name: "hello-world__55xttAM" };
+    let at = config;
+    const keys = field.split(".");
+    for (const key of keys.slice(0, -1)) at = (at[key] ??= {}) as Record<string, unknown>;
+    at[keys.at(-1)!] = value;
+    return [
+      ["trial-config.json", JSON.stringify(config, null, 4), field],
+      ["trial-result.json", JSON.stringify({ id: "x", config }, null, 4), `config.${field}`],
+    ];
+  }
+
+  // #5289: Harbor wrote these on another machine (a CI runner, a cloud VM), so they are under
+  // neither the jobs directory nor the home directory of the machine that imports them.
+  test.each([
+    ["a bind mount under /home", "environment.mounts", [{ type: "bind", source: "/home/runner-7/datasets", target: "/data" }], "environment.mounts[0].source", "/home/runner-7"],
+    ["an instruction file under /Users", "extra_instruction_paths", ["/Users/bob/notes/instructions.md"], "extra_instruction_paths[0]", "/Users/bob"],
+    ["a skill directory under /root", "agent.skills", ["/root/.cache/harbor/skills/web"], "agent.skills[0]", "/root"],
+    ["a trajectory under a Windows user directory", "agent.load_trajectory", "C:\\Users\\carol\\runs\\trajectory.json", "agent.load_trajectory", "\\Users\\carol"],
+    ["a compose file under a Windows user directory written with forward slashes", "environment.extra_docker_compose", ["C:/Users/carol/compose.yaml"], "environment.extra_docker_compose[0]", "/Users/carol"],
+    ["a file: URI of a home directory", "task.git_url", "file:///home/dave/tasks.git", "task.git_url", "/home/dave"],
+    ["a percent-encoded file: URI of a home directory", "agent.kwargs.prompt_template", "file:///Users/%C3%A9mile/prompt.j2", "agent.kwargs.prompt_template", "/Users/%C3%A9mile"],
+    ["a file: URI of a directory that is not a home directory", "agent.kwargs.prompt_template", "file:///Volumes/erin-data/prompt.j2", "agent.kwargs.prompt_template", "file:"],
+    ["a home directory inside an agent setting", "agent.kwargs.cache", "--cache-dir=/home/erin/.cache", "agent.kwargs.cache", "/home/erin"],
+  ])("a trial record naming %s of another machine is refused, naming the file and the field", (_what, field, value, named, shown) => {
+    for (const [name, text, at] of trialRecords(field, value)) {
+      const error = refusalOf(name, text);
+      expect(error.code).toBe("validation");
+      expect(error.issues!.map((issue) => issue.path)).toEqual([`job/trial-1/${name}`]);
+      expect(error.message).toContain(`Harbor trial file job/trial-1/${name}`);
+      expect(error.message).toContain(at.replace(field, named));
+      expect(error.message).toContain(shown);
+    }
+  });
+
+  // Python prints a Windows path in an OSError message with its backslashes doubled.
+  test.each([
+    ["on Linux", "[Errno 2] No such file or directory: '/home/ci-builder/.docker/config.json'", "/home/ci-builder"],
+    ["on Windows", "[Errno 2] No such file or directory: 'C:\\\\Users\\\\carol\\\\.docker\\\\config.json'", "\\\\Users\\\\carol"],
+  ])("a home directory of another machine %s in an exception message is refused, naming the field", (_where, message, shown) => {
+    const text = JSON.stringify({
+      id: "x",
+      exception_info: { exception_type: "FileNotFoundError", exception_message: message },
+    }, null, 4);
+    const error = refusalOf("trial-result.json", text);
+    expect(error.message).toContain("exception_info.exception_message");
+    expect(error.message).toContain(shown);
+  });
+
+  // This machine's jobs and home directories are matched as paths, not as text: on a runner whose
+  // home is /home/runner, /home/runner-7 is another machine's home, not under this one.
+  test("a home directory whose path begins with your home directory's is not read as yours", () => {
+    const other = `${homedir()}-7`;
+    for (const [name, text] of trialRecords("environment.mounts", [{ type: "bind", source: `${other}/datasets`, target: "/data" }])) {
+      const { message } = refusalOf(name, text);
+      expect(message).toContain(other);
+      expect(message).not.toContain("your home directory");
+    }
+  });
+
+  test("your home directory at the end of a sentence is still read as yours", () => {
+    const text = JSON.stringify({
+      id: "x",
+      exception_info: { exception_type: "PermissionError", exception_message: `cannot write to ${homedir()}.` },
+    }, null, 4);
+    expect(refusalOf("trial-result.json", text).message).toContain(`names your home directory (${homedir()})`);
+  });
+
+  // #5302: on a cluster or a CI runner Harbor's -o is often outside any home directory and still
+  // names the user. The record names that jobs directory in trials_dir and trial_uri, which the
+  // import removes; any other string that names it is a path of the machine that ran Harbor.
+  test.each([
+    [
+      "a file in the trial directory trial_uri names, in an exception message",
+      "trial-result.json",
+      {
+        id: "x",
+        trial_uri: "file:///scratch/alice/jobs/terminus-2/hello-world__55xttAM",
+        config: { trials_dir: "jobs/terminus-2" },
+        exception_info: {
+          exception_type: "FileNotFoundError",
+          exception_message: "[Errno 2] No such file or directory: '/scratch/alice/jobs/terminus-2/hello-world__55xttAM/agent/trajectory.json'",
+        },
+      },
+      "exception_info.exception_message",
+    ],
+    [
+      "the job directory that holds the trial trial_uri names",
+      "trial-result.json",
+      {
+        id: "x",
+        trial_uri: "file:///scratch/alice/jobs/terminus-2/hello-world__55xttAM",
+        exception_info: { exception_type: "OSError", exception_message: "cannot lock /scratch/alice/jobs/terminus-2/job.log" },
+      },
+      "exception_info.exception_message",
+    ],
+    [
+      "a trial directory trial_uri percent-encodes",
+      "trial-result.json",
+      {
+        id: "x",
+        trial_uri: "file:///data/alice%20b/jobs/oracle/hello-world__55xttAM",
+        exception_info: { exception_type: "OSError", exception_message: "cannot read /data/alice b/jobs/oracle/hello-world__55xttAM/verifier" },
+      },
+      "exception_info.exception_message",
+    ],
+    [
+      "an absolute trials_dir, in a step's exception message",
+      "trial-result.json",
+      {
+        id: "x",
+        config: { trials_dir: "/data/ci-builder/jobs/oracle" },
+        step_results: [{ exception_info: { exception_type: "OSError", exception_message: "cannot read /data/ci-builder/jobs/oracle/job.log" } }],
+      },
+      "step_results[0].exception_info.exception_message",
+    ],
+    [
+      "an absolute trials_dir, in an agent setting",
+      "trial-config.json",
+      { trial_name: "hello-world__55xttAM", trials_dir: "/data/ci-builder/jobs/oracle", agent: { kwargs: { cache_dir: "/data/ci-builder/jobs/oracle/cache" } } },
+      "agent.kwargs.cache_dir",
+    ],
+    [
+      "a Windows trial directory trial_uri names, in an exception message as Python prints it",
+      "trial-result.json",
+      {
+        id: "x",
+        trial_uri: "file:///D:/work/jobs/terminus-2/hello-world__55xttAM",
+        config: { trials_dir: "jobs\\terminus-2" },
+        exception_info: { exception_type: "PermissionError", exception_message: "[Errno 13] Permission denied: 'D:\\\\work\\\\jobs\\\\terminus-2\\\\hello-world__55xttAM\\\\agent'" },
+      },
+      "exception_info.exception_message",
+    ],
+  ])("a trial record naming %s, outside any home directory, is refused, naming the file and the field", (_what, name, record, field) => {
+    const error = refusalOf(name, JSON.stringify(record, null, 4));
+    expect(error.code).toBe("validation");
+    expect(error.issues!.map((issue) => issue.path)).toEqual([`job/trial-1/${name}`]);
+    expect(error.message).toContain(`Harbor trial file job/trial-1/${name}, at ${field}, names the jobs directory of the machine that ran Harbor`);
+  });
+
+  test("a path that only begins with the jobs directory trial_uri names, and a relative one, are carried as Harbor wrote them", () => {
+    const text = JSON.stringify({
+      id: "x",
+      trial_uri: "file:///scratch/alice/jobs/terminus-2/hello-world__55xttAM",
+      config: { trials_dir: "jobs/terminus-2", artifacts: ["/app/jobs/terminus-2-notes.txt"] },
+      exception_info: { exception_type: "OSError", exception_message: "cannot read jobs/terminus-2/hello-world__55xttAM/a and /scratch/alice/jobs/terminus-2-old/b" },
+    }, null, 4);
+    expect(carried("trial-result.json", text)).toBe(text.replace(/^ *"trial_uri": .*\n/mu, ""));
+  });
+
+  test.each([
+    ["a URL of another scheme", "https://harbor.example.com/trials/hello-world__55xttAM"],
+    ["not a URL", "scratch/alice/jobs/terminus-2/hello-world__55xttAM"],
+  ])("a trial_uri that is %s is refused: the trial directory it should name is unknown", (_what, uri) => {
+    const error = refusalOf("trial-result.json", JSON.stringify({ id: "x", trial_uri: uri }, null, 4));
+    expect(error.code).toBe("validation");
+    expect(error.message).toContain("its trial_uri is not a file: URI");
+    expect(error.message).not.toContain(uri);
+  });
+
+  test.each([
+    ["a bind mount", "environment.mounts", [{ type: "bind", source: "/srv/datasets", target: "/data" }], "environment.mounts[0].source"],
+    ["an instruction file", "extra_instruction_paths", ["/srv/notes/instructions.md"], "extra_instruction_paths[0]"],
+    ["a skill directory", "agent.skills", ["/var/cache/harbor/skills/web"], "agent.skills[0]"],
+    ["a compose file", "environment.extra_docker_compose", ["D:\\harbor\\compose.yaml"], "environment.extra_docker_compose[0]"],
+    ["a trajectory", "agent.load_trajectory", "/srv/runs/trajectory.json", "agent.load_trajectory"],
+    ["a download directory", "task.download_dir", "/mnt/tasks", "task.download_dir"],
+    ["a regrade source", "source_trial", { action: "regrade", type: "local", path: "/srv/jobs/oracle/t__x" }, "source_trial.path"],
+  ])("an absolute path in a Harbor setting that names a path on the machine that ran it (%s) is refused", (_what, field, value, named) => {
+    for (const [name, text, at] of trialRecords(field, value)) {
+      expect(refusalOf(name, text).message).toContain(at.replace(field, named));
+    }
+  });
+
+  test("a container path, a volume name and a relative path are carried as Harbor wrote them", () => {
+    const config = {
+      trial_name: "hello-world__55xttAM",
+      agent: { skills: ["skills/web", "harbor/web-skill@1"] },
+      environment: { mounts: [{ type: "volume", source: "pip-cache", target: "/opt/pip-cache" }, { type: "bind", source: "data", target: "/app/data" }] },
+      artifacts: ["/app/output.txt", { source: "/workspace/out", destination: "out" }],
+      extra_instruction_paths: ["notes/instructions.md"],
+    };
+    const text = JSON.stringify(config, null, 4);
+    expect(carried("trial-config.json", text)).toBe(text);
+  });
+
+  test.each([
+    ["an API key in agent kwargs", "agent.kwargs", { api_key: "0123456789abcdef0123456789abcdef" }, "agent.kwargs.api_key", "0123456789abcdef0123456789abcdef"],
+    ["a key-shaped string under an ordinary name", "agent.kwargs", { llm: { route: "sk-proj-AbCdEf0123456789" } }, "agent.kwargs.llm.route", "sk-proj-AbCdEf0123456789"],
+    ["a token-shaped string in agent kwargs", "agent.kwargs", { github: "ghp_R8x2Kq9LmN4pT7vW1yZ3aB5cD6eF0gH2iJ4k" }, "agent.kwargs.github", "ghp_R8x2Kq9LmN4pT7vW1yZ3aB5cD6eF0gH2iJ4k"],
+    ["a bearer header in verifier kwargs", "verifier.kwargs", { headers: { "X-Upstream": "Bearer abc.def.ghi" } }, "verifier.kwargs.headers.X-Upstream", "abc.def.ghi"],
+    ["a value Harbor redacted", "agent.env", { OPENROUTER_API_KEY: "sk-o****xyz" }, "agent.env.OPENROUTER_API_KEY", "sk-o****xyz"],
+    ["a value Harbor redacted, outside env", "agent.kwargs", { upstream: "sk-o****xyz" }, "agent.kwargs.upstream", "sk-o****xyz"],
+    ["a secret Harbor did not recognize by its name", "environment.env", { HF_HUB_PAT: "hf_mysecretvalue" }, "environment.env.HF_HUB_PAT", "hf_mysecretvalue"],
+    ["an env placeholder with a default", "verifier.env", { GRADER_TOKEN: "${GRADER_TOKEN:-plain-default-value}" }, "verifier.env.GRADER_TOKEN", "plain-default-value"],
+    ["an MCP server URL with a user and password", "agent.mcp_servers", [{ name: "docs", transport: "sse", url: "https://ci:hunter2@mcp.example.com/sse" }], "agent.mcp_servers[0].url", "hunter2"],
+    ["an MCP server URL with a token in its query", "agent.mcp_servers", [{ name: "docs", transport: "sse", url: "https://mcp.example.com/sse?access_token=qwerty123" }], "agent.mcp_servers[0].url", "qwerty123"],
+    ["an MCP server argument that is a token", "agent.mcp_servers", [{ name: "gh", transport: "stdio", command: "github-mcp", args: ["--pat", "github_pat_11ABCDEFG0123456789abcdefXYZ"] }], "agent.mcp_servers[0].args[1]", "github_pat_11ABCDEFG0123456789abcdefXYZ"],
+    ["a task git URL with a token", "task.git_url", "https://x-access-token:gho_Secret0123@github.com/org/tasks.git", "task.git_url", "gho_Secret0123"],
+    ["a REST URL under /users/ with a key in its query", "agent.kwargs", { endpoint: "https://api.example.com/users/me?api_key=S3cretValueXYZ" }, "agent.kwargs.endpoint", "S3cretValueXYZ"],
+    ["an MCP server URL under /home/ with a token in its query", "agent.mcp_servers", [{ name: "docs", transport: "sse", url: "https://mcp.example.com/home/sse?access_token=qwerty123" }], "agent.mcp_servers[0].url", "qwerty123"],
+    ["a credential used as a member name", "agent.kwargs", { headers: { "sk-proj-AbCdEf0123456789": "x" } }, "agent.kwargs.headers", "sk-proj-AbCdEf0123456789"],
+    ["a URL with a token in its fragment", "agent.kwargs", { callback: "https://app.example.com/cb#access_token=qwerty123" }, "agent.kwargs.callback", "qwerty123"],
+  ])("a trial record holding %s is refused, naming the file and the field and not the value", (_what, field, value, named, secret) => {
+    for (const [name, text, at] of trialRecords(field, value)) {
+      const error = refusalOf(name, text);
+      expect(error.code).toBe("validation");
+      expect(error.issues!.map((issue) => issue.path)).toEqual([`job/trial-1/${name}`]);
+      expect(error.message).toContain(`Harbor trial file job/trial-1/${name}`);
+      expect(error.message).toContain(at.replace(field, named));
+      expect(`${error.message}\n${JSON.stringify(error.issues)}`).not.toContain(secret);
+    }
+  });
+
+  // `run import` prints the refusal, which a claimant may run in a public CI log: a string or key
+  // that holds a credential and also meets a rule that shows text is reported without the credential.
+  test("no refusal shows the credential it refuses, whichever other rule the string or key meets", () => {
+    const probes: readonly (readonly [string, unknown, string])[] = [
+      ["agent.kwargs.endpoint", "https://api.example.com/users/me?api_key=S3cretValueXYZ", "S3cretValueXYZ"],
+      ["agent.kwargs.endpoint", "https://api.github.com/users/octocat?access_token=gho_Secret0123", "gho_Secret0123"],
+      ["agent.mcp_servers", [{ name: "docs", transport: "sse", url: "https://mcp.example.com/home/sse?access_token=qwerty123" }], "qwerty123"],
+      ["agent.kwargs.remote", "/home/bob:pw123@x", "pw123"],
+      ["agent.skills", ["/srv/skills/web?token=hunter2hunter2"], "hunter2hunter2"],
+      ["agent.kwargs.headers", { "sk-proj-AbCdEf0123456789": "x" }, "sk-proj-AbCdEf0123456789"],
+      ["sk-proj-AbCdEf0123456789", "x", "sk-proj-AbCdEf0123456789"],
+    ];
+    for (const [field, value, secret] of probes) {
+      for (const [name, text] of trialRecords(field, value)) {
+        const error = refusalOf(name, text);
+        expect(`${error.message}\n${JSON.stringify(error.issues)}`, `${name} at ${field}`).not.toContain(secret);
+      }
+    }
+  });
+
+  const TOKEN = "ghp_R8x2Kq9LmN4pT7vW1yZ3aB5cD6eF0gH2iJ4k";
+
+  // #5302: a secret the import does not know as one, where a rule that shows a path or a field
+  // reads it, is refused without being shown.
+  test("no refusal shows a token-shaped string, a URL fragment or a query value, whichever rule names it", () => {
+    const probes: readonly (readonly [string, unknown, string])[] = [
+      ["agent.kwargs.endpoint", `https://api.example.com/users/${TOKEN}`, TOKEN],
+      ["agent.env", { CACHE_HOME: `/home/${TOKEN}` }, TOKEN],
+      ["agent.skills", [`/srv/skills/${TOKEN}`], TOKEN],
+      ["agent.skills", ["/srv/skills/web#sig=qwerty123"], "qwerty123"],
+      ["environment.mounts", [{ type: "bind", source: "/srv/data?X-Amz-Signature=qwerty123", target: "/data" }], "qwerty123"],
+      ["agent.kwargs.api_keys", { [TOKEN]: "github" }, TOKEN],
+      ["agent.model_info", { [TOKEN]: "/home/alice/notes" }, TOKEN],
+      ["agent.model_info", { [TOKEN]: { "/home/alice": 1 } }, TOKEN],
+    ];
+    for (const [field, value, secret] of probes) {
+      for (const [name, text] of trialRecords(field, value)) {
+        const error = refusalOf(name, text);
+        expect(`${error.message}\n${JSON.stringify(error.issues)}`, `${name} at ${field}`).not.toContain(secret);
+      }
+    }
+  });
+
+  test.each([
+    ["agent kwargs", "agent.kwargs", { [TOKEN]: "x" }, "agent.kwargs"],
+    ["agent env", "agent.env", { [TOKEN]: "${HF_TOKEN}" }, "agent.env"],
+    ["an MCP server", "agent.mcp_servers", [{ name: "docs", transport: "sse", url: "https://mcp.example.com/sse", [TOKEN]: "x" }], "agent.mcp_servers[0]"],
+    ["verifier headers", "verifier.kwargs.headers", { [TOKEN]: "x" }, "verifier.kwargs.headers"],
+  ])("a token-shaped member name in %s is refused as a member name in its parent field, without the name", (_what, field, value, named) => {
+    for (const [name, text, at] of trialRecords(field, value)) {
+      const error = refusalOf(name, text);
+      expect(error.message).toContain(`at a member name in ${at.replace(field, named)}, holds a token-shaped string`);
+      expect(`${error.message}\n${JSON.stringify(error.issues)}`).not.toContain(TOKEN);
+    }
+  });
+
+  test("ordinary agent settings and Harbor's env placeholder are carried as Harbor wrote them", () => {
+    const config = {
+      trial_name: "hello-world__55xttAM",
+      agent: {
+        name: "terminus-2",
+        model_name: "openrouter/deepseek/deepseek-v4.1-flash",
+        kwargs: {
+          temperature: 0.7,
+          max_thinking_tokens: 2048,
+          parser_name: "xml",
+          api_base: "https://openrouter.ai/api/v1",
+          summarizer_model: "claude-sonnet-4-5-20250929",
+        },
+        env: { OPENROUTER_API_KEY: "${OPENROUTER_API_KEY}" },
+        mcp_servers: [{ name: "docs", transport: "streamable-http", url: "https://mcp.example.com/mcp", args: [] }],
+      },
+    };
+    const text = JSON.stringify(config, null, 4);
+    expect(carried("trial-config.json", text)).toBe(text);
+  });
+
+  test.each([
+    ["No reward file found at ", "/home/ci/jobs/oracle/t__x/verifier/reward.txt or /home/ci/jobs/oracle/t__x/verifier/reward.json"],
+    ["Reward file is empty at ", "/srv/jobs/oracle/t__x/verifier/reward.txt"],
+    ["Failed to parse rewards from text file ", "C:\\jobs\\oracle\\t__x\\verifier\\reward.txt"],
+    ["Failed to parse rewards from JSON file ", "/srv/jobs/oracle/t__x/verifier/reward.json"],
+  ])("Harbor's reward-file message %s<absolute path> is removed, and the exception type is kept", (message, path) => {
+    const text = `{\n    "id": "x",\n    "exception_info": {\n        "exception_type": "RewardFileNotFoundError",\n        "exception_message": ${JSON.stringify(`${message}${path}`)},\n        "occurred_at": "2026-10-01T13:29:04.493781Z"\n    }\n}`;
+    expect(carried("trial-result.json", text)).toBe(
+      '{\n    "id": "x",\n    "exception_info": {\n        "exception_type": "RewardFileNotFoundError",\n        "occurred_at": "2026-10-01T13:29:04.493781Z"\n    }\n}',
+    );
+  });
+
+  test("Harbor's reward-file message with a relative path is carried as Harbor wrote it", () => {
+    const text = '{\n    "exception_info": {\n        "exception_type": "RewardFileNotFoundError",\n        "exception_message": "No reward file found at jobs/oracle/t__x/verifier/reward.txt or jobs/oracle/t__x/verifier/reward.json"\n    }\n}';
+    expect(carried("trial-result.json", text)).toBe(text);
+  });
+
+  test("a long run of path separators is read in linear time", () => {
+    // #5302: a home-directory match that could start anywhere in a run of separators took about
+    // 15 seconds on the record below, and an evidence file may be 8 MiB. Read in linear time it
+    // takes about 6 milliseconds; the budget sits between the two.
+    const text = JSON.stringify({ trial_name: "hello-world__55xttAM", agent: { kwargs: { pattern: "/".repeat(200_000) } } });
+    const started = performance.now();
+    const kept = carried("trial-config.json", text);
+    const elapsed = performance.now() - started;
+    expect(kept).toBe(text);
+    expect(elapsed).toBeLessThan(1_000);
+  });
+
+  // #5332: the answer for each string below was taken from the patterns as they stood before they
+  // were rewritten to read a long run once, so a rewrite that changes what the import refuses or
+  // carries fails here. `agent.kwargs.note` is an ordinary name, so only the string's own shape counts.
+  test.each([
+    ["a user and password", "https://user:pw@example.com/x"],
+    ["a user alone", "ssh://git@host/repo"],
+    ["an empty user", "a://@h"],
+    ["a port before the @", "a://host:8080@x"],
+    ["a scheme after other words", "see https://u@h now"],
+    ["a scheme in capitals", "HTTP://U@H"],
+    ["a scheme that follows a digit", "1http://u@h"],
+    ["a scheme that follows signs", "+.-a://u@h"],
+    ["a scheme with every kind of character", "x-y.z+w1://u@h"],
+    ["a second URL after a clean one", "https://example.com/a and ftp://bob@example.com"],
+  ])("a string holding %s is refused as a URL carrying credentials", (_what, note) => {
+    for (const [name, text, at] of trialRecords("agent.kwargs.note", note)) {
+      const error = refusalOf(name, text);
+      expect(error.message).toContain(`at ${at}, holds a URL carrying credentials`);
+    }
+  });
+
+  test.each([
+    ["a query parameter", "https://h/p?api_key=abc"],
+    ["a second query parameter", "https://h/p?x=1&token=abc"],
+    ["a fragment parameter", "https://h/p#access_token=abc"],
+    ["a parameter after a fragment", "https://h/p?x=1#key=2"],
+    ["a parameter after a semicolon", "https://h/p;passwd=x"],
+    ["a parameter after an ampersand alone", "a&secret=1"],
+    ["a name in capitals", "?Password=x"],
+    ["a name that holds auth", "?my_authz=1"],
+    ["a name that holds credential", "?credential=x"],
+    ["a name that holds bearer", "?bearer=x"],
+    ["a second question mark", "a?b?key=v"],
+    ["a question mark and a semicolon", "?;key=v"],
+    ["a name between two question marks", "?key?x=1"],
+    ["a name before a semicolon after an ampersand", "&key;x=1"],
+    ["a value that is an equals sign", "?key=="],
+    ["a name that ends at the equals sign of the value before it", "?x=1&Key=2"],
+    ["a parameter inside text", "see https://h/p?token=abc, then"],
+  ])("a string holding %s is refused as a URL carrying credentials", (_what, note) => {
+    for (const [name, text, at] of trialRecords("agent.kwargs.note", note)) {
+      const error = refusalOf(name, text);
+      expect(error.message).toContain(`at ${at}, holds a URL carrying credentials`);
+    }
+  });
+
+  test.each([
+    ["a path with an @ after a slash", "https://example.com/path@x"],
+    ["an @ after a question mark", "https://example.com?x=y@z"],
+    ["an @ after a fragment", "https://example.com#frag@x"],
+    ["an @ with no scheme", "://u@h"],
+    ["a scheme of digits only", "123://u@h"],
+    ["a scheme of signs only", "-+.://u@h"],
+    ["a scheme with one slash", "a:/u@h"],
+    ["a mailto address", "mailto:u@h"],
+    ["white space after the slashes", "a:// u@h"],
+    ["a credential name without a value", "?key"],
+    ["a credential name with an empty value", "?key="],
+    ["a credential name whose value is an ampersand", "?key=&x"],
+    ["a credential name whose value is a fragment", "?key=#x"],
+    ["a credential name whose value is white space", "?key= x"],
+    ["a credential name split by white space", "?ke y=1"],
+    ["a credential name split by a semicolon", "?k;ey=1"],
+    ["a credential name with no question mark before it", "key=abc"],
+    ["a credential name before the semicolon that starts the parameter", "key;x=1"],
+    ["a credential name that is a value", "?a=key&b=1"],
+    ["a credential name in a value that holds another equals sign", "?x=key=1"],
+    ["a credential name in an ordinary parameter name", "?a=1&b=key"],
+    ["a parameter with an ordinary name", "https://h/p?page=2&size=10#top"],
+    ["three asterisks", "***"],
+  ])("a string holding %s is carried as written", (_what, note) => {
+    const text = JSON.stringify({ trial_name: "hello-world__55xttAM", agent: { kwargs: { note } } });
+    expect(carried("trial-config.json", text)).toBe(text);
+  });
+
+  test.each([
+    ["twenty characters of all three kinds", "Abcdefghij0123456789"],
+    ["a run joined by a hyphen and an underscore", "abcdefghij-ABCDEFGH_12"],
+    ["a run inside a sentence", "the token Abcdefghij0123456789 is here"],
+    ["a run of a hundred", "aB3".repeat(34)],
+  ])("a string holding %s is refused as token-shaped", (_what, note) => {
+    for (const [name, text] of trialRecords("agent.kwargs.note", note)) {
+      expect(refusalOf(name, text).message).toContain("holds a token-shaped string");
+    }
+  });
+
+  test.each([
+    ["nineteen characters", "Abcdefghij012345678"],
+    ["twenty characters with no digit", "Abcdefghijklmnopqrst"],
+    ["twenty characters with no upper case", "abcdefghij0123456789"],
+    ["twenty characters with no lower case", "ABCDEFGHIJ0123456789"],
+    ["runs of ten and thirteen split by a space", "Abcdefghij 0123456789abc"],
+    ["runs split by a dot", "Abcdefghij.0123456789abc"],
+    ["three kinds spread over two runs", "ABCDEFGHIJKLMNOP abcdefghijklmnop0123456789"],
+  ])("a string holding %s is carried as written", (_what, note) => {
+    const text = JSON.stringify({ trial_name: "hello-world__55xttAM", agent: { kwargs: { note } } });
+    expect(carried("trial-config.json", text)).toBe(text);
+  });
+
+  // #5332: each check below took time that grew with the square of the run, or threw. An evidence
+  // file may be 8 MiB. Before the fix the first took more than ten minutes on a 1,000,000-letter run
+  // (7 seconds on 100,000, as measured in the issue, growing with the square of the run) and the third more than half an hour; the 8 MiB run
+  // threw a RangeError. Read once, each takes well under a second; the budget leaves a loaded
+  // runner room.
+  const EVIDENCE_CAP = 8 * 1024 * 1024;
+  function timedCarry(note: string): { readonly text: string; readonly kept: string; readonly milliseconds: number } {
+    const text = JSON.stringify({ trial_name: "hello-world__55xttAM", agent: { kwargs: { note } } });
+    const started = performance.now();
+    const kept = carried("trial-config.json", text);
+    return { text, kept, milliseconds: performance.now() - started };
+  }
+
+  test("a run of a million letters is read in linear time", () => {
+    const { text, kept, milliseconds } = timedCarry("a".repeat(1_000_000));
+    expect(kept).toBe(text);
+    expect(milliseconds).toBeLessThan(2_000);
+  });
+
+  test("a question mark followed by a million characters that repeat a credential-shaped name is read in linear time", () => {
+    for (const note of ["?" + "key".repeat(333_334), "#" + "token".repeat(200_000), "&" + "k;ey".repeat(250_000)]) {
+      const { text, kept, milliseconds } = timedCarry(note);
+      expect(kept).toBe(text);
+      expect(milliseconds).toBeLessThan(2_000);
+    }
+  });
+
+  test("a run of millions of question marks or scheme characters is read in linear time", () => {
+    for (const note of ["?".repeat(2_000_000), "a:".repeat(1_000_000), "1".repeat(2_000_000) + "a", "a://".repeat(500_000)]) {
+      const { text, kept, milliseconds } = timedCarry(note);
+      expect(kept).toBe(text);
+      expect(milliseconds).toBeLessThan(2_000);
+    }
+  });
+
+  test("a single run of letters up to the evidence cap is carried, not an internal error", () => {
+    const { text, kept, milliseconds } = timedCarry("a".repeat(EVIDENCE_CAP - 200));
+    expect(kept).toBe(text);
+    expect(milliseconds).toBeLessThan(5_000);
+  });
+
+  test("a single token-shaped run up to the evidence cap is refused as token-shaped, not an internal error", () => {
+    const note = "aB3".repeat(Math.floor((EVIDENCE_CAP - 200) / 3));
+    const error = refusalOf("trial-config.json", JSON.stringify({ trial_name: "hello-world__55xttAM", agent: { kwargs: { note } } }));
+    expect(error.code).toBe("validation");
+    expect(error.message).toContain("at agent.kwargs.note, holds a token-shaped string");
+  });
+
+  test("a key-shaped run up to the evidence cap is refused as key-shaped, not an internal error", () => {
+    const note = "sk-" + "a".repeat(EVIDENCE_CAP - 200);
+    const error = refusalOf("trial-config.json", JSON.stringify({ trial_name: "hello-world__55xttAM", agent: { kwargs: { note } } }));
+    expect(error.code).toBe("validation");
+    expect(error.message).toContain("at agent.kwargs.note, holds a key-shaped string");
   });
 });
 
@@ -1016,6 +1533,292 @@ describe("readHarborRunImport — the official Terminal-Bench 2.1 slate", () => 
         result: { importedCellCount: 6, written: { graded: 3, ungradeable: 0, notDelivered: 3 } },
       });
       expect(readDraftDocument(workspaceDir, "draft-1").state).toBe("running");
+    });
+  });
+
+  describe("the host paths Harbor writes into its own record of a trial (#5266)", () => {
+    /** The real record's agent trial that ended in `AgentTimeoutError`, and so has a stack trace. */
+    const TIMED_OUT_TRIAL = join("terminus-2", "chess-best-move__gs92yNg");
+    /** An install path of the kind a Harbor stack trace is made of. */
+    const INSTALL_PATH = "/opt/harbor-install/lib/python3.12/site-packages/harbor/trial/trial.py";
+
+    /** Every trial directory of a jobs directory, relative to it. */
+    function trialDirs(jobs: string): readonly string[] {
+      return readdirSync(jobs).flatMap((job) =>
+        readdirSync(join(jobs, job), { withFileTypes: true })
+          .filter((entry) => entry.isDirectory())
+          .map((entry) => join(job, entry.name)));
+    }
+
+    /** Puts `line` on its own line after the first line of `path` that holds `after`. */
+    function insertLine(path: string, after: string, line: string): void {
+      const text = readFileSync(path, "utf8");
+      const at = text.indexOf(after);
+      expect(at, `${path} holds ${after}`).toBeGreaterThan(-1);
+      const end = text.indexOf("\n", at) + 1;
+      writeFileSync(path, `${text.slice(0, end)}${line}\n${text.slice(end)}`);
+    }
+
+    /**
+     * The real jobs directory with the two lines `prune.mjs` deleted from each trial result put
+     * back where Harbor 0.21.0 writes them: `trial_uri`, the trial directory as an absolute
+     * `file:` URI, and on the timed-out trial `exception_info.exception_traceback`.
+     */
+    function jobsAsHarborWroteThem(): string {
+      const jobs = copyOfRealJobs();
+      for (const trial of trialDirs(jobs)) {
+        const dir = join(jobs, trial);
+        insertLine(
+          join(dir, "result.json"),
+          `"trial_name": "${basename(trial)}",`,
+          `    "trial_uri": ${JSON.stringify(pathToFileURL(realpathSync(dir)).href)},`,
+        );
+      }
+      const traceback = "Traceback (most recent call last):\n"
+        + `  File "${INSTALL_PATH}", line 512, in _execute_agent\n`
+        + "    await asyncio.wait_for(\n"
+        + "harbor.trial.trial.AgentTimeoutError: Agent execution timed out after 900.0 seconds\n";
+      insertLine(
+        join(jobs, TIMED_OUT_TRIAL, "result.json"),
+        '"exception_message": ',
+        `        "exception_traceback": ${JSON.stringify(traceback)},`,
+      );
+      return jobs;
+    }
+
+    function importJobs(jobs: string) {
+      const dump = readHarborRunImport({ workspaceDir, draftId: "draft-1", jobsDir: jobs });
+      return importRunRecords(context("2026-10-01T14:00:00.000Z"), {
+        draftId: "draft-1",
+        records: dump.records,
+        source: dump.source,
+        evidenceRoot: dump.evidenceRoot,
+        namedReader: "harbor",
+      }).then((imported) => ({ dump, imported }));
+    }
+
+    /** Each evidence file the import sealed, by its path in the jobs directory. */
+    function carriedFiles(dump: HarborRunImportDump, declarationSha256: string): Map<string, Uint8Array> {
+      const declaration = ExternalRunImportDeclarationSchema.parse(sealedJson(declarationSha256));
+      const carried = new Map<string, Uint8Array>();
+      for (const record of dump.records) {
+        const row = declaration.rows.find((candidate) => candidate.cellKey === record.cellKey)!;
+        (record.evidence ?? []).forEach((ref, index) => {
+          expect(row.evidence![index]!.name).toBe(ref.name);
+          carried.set(ref.path, getSealedBytes(workspaceDir, row.evidence![index]!.sha256));
+        });
+      }
+      return carried;
+    }
+
+    test("an absolute trial_uri and a stack trace are neither carried nor published, and every other byte is", async () => {
+      await lockedOfficialSlate();
+      const jobs = jobsAsHarborWroteThem();
+      const { dump, imported } = await importJobs(jobs);
+      expect(imported.ok, JSON.stringify(imported)).toBe(true);
+      if (!imported.ok) return;
+
+      // What each trial carries is the file Harbor wrote less those two members. That is the
+      // committed record, which prune.mjs made from the same files by deleting the same lines.
+      const carried = carriedFiles(dump, imported.result.declarationSha256);
+      expect(carried.size).toBe(18);
+      for (const [path, bytes] of carried) {
+        expect(Buffer.from(bytes).equals(readFileSync(join(REAL_JOBS, path))), path).toBe(true);
+      }
+
+      const collected = await runCollect(context("2026-10-01T14:05:00.000Z"), { draftId: "draft-1" });
+      expect(collected.ok, JSON.stringify(collected)).toBe(true);
+      const reported = await runReport(context("2026-10-01T14:10:00.000Z"), { draftId: "draft-1" });
+      expect(reported.ok, JSON.stringify(reported)).toBe(true);
+      if (!reported.ok) return;
+      const bundle = materializePublicBundle({
+        workspaceDir,
+        draftId: "draft-1",
+        benchmarkSha256: reported.result.claimPackage.records.benchmarkSha256,
+        runState: readRunState(workspaceDir, "draft-1")!,
+      });
+      await expect(verifyPublicBundle(bundle.bundleDir)).resolves.toMatchObject({ identity: bundle.identity });
+      const published = readdirSync(bundle.bundleDir, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => readFileSync(join(entry.parentPath, entry.name), "utf8"))
+        .join("\n");
+      for (const hostPath of [jobs, realpathSync(jobs), pathToFileURL(realpathSync(jobs)).href, INSTALL_PATH]) {
+        expect(published.includes(hostPath), hostPath).toBe(false);
+      }
+      expect(published).not.toContain("Traceback (most recent call last)");
+    });
+
+    test("an absolute trials_dir is carried in neither the trial config nor its copy in the trial result", async () => {
+      await lockedOfficialSlate();
+      const jobs = jobsAsHarborWroteThem();
+      // Harbor records the jobs directory it was given, and given an absolute one, every trial
+      // records it twice.
+      for (const trial of trialDirs(jobs)) {
+        for (const file of ["config.json", "result.json"]) {
+          const path = join(jobs, trial, file);
+          const job = trial.split(sep)[0]!;
+          const relative = `"trials_dir": "jobs/${job}"`;
+          const text = readFileSync(path, "utf8");
+          expect(text, path).toContain(relative);
+          writeFileSync(path, text.replace(relative, `"trials_dir": ${JSON.stringify(join(realpathSync(jobs), job))}`));
+        }
+      }
+      const { dump, imported } = await importJobs(jobs);
+      expect(imported.ok, JSON.stringify(imported)).toBe(true);
+      if (!imported.ok) return;
+      for (const [path, bytes] of carriedFiles(dump, imported.result.declarationSha256)) {
+        const committed = readFileSync(join(REAL_JOBS, path), "utf8");
+        const expected = path.endsWith("reward.txt")
+          ? committed
+          : committed.replace(/^ *"trials_dir": "jobs\/[a-z0-9-]+",\n/mu, "");
+        expect(new TextDecoder().decode(bytes), path).toBe(expected);
+      }
+    });
+
+    test.each([
+      ["the jobs directory", (jobs: string) => join(realpathSync(jobs), "cache")],
+      ["your home directory", () => join(homedir(), "datasets")],
+    ])("a trial record that still names %s is refused at import, naming the file, and the draft stays locked", async (what, hostPath) => {
+      await lockedOfficialSlate();
+      const jobs = jobsAsHarborWroteThem();
+      // A bind mount: a Harbor setting that can hold any path, and that the import does not remove.
+      const path = join(jobs, TIMED_OUT_TRIAL, "result.json");
+      const text = readFileSync(path, "utf8");
+      expect(text).toContain('"mounts": null,');
+      const mount = JSON.stringify([{ type: "bind", source: hostPath(jobs), target: "/data" }]);
+      writeFileSync(path, text.replace('"mounts": null,', `"mounts": ${mount},`));
+      const { imported } = await importJobs(jobs);
+      expect(imported.ok).toBe(false);
+      if (imported.ok) throw new Error("expected the import to be refused");
+      expect(imported.error.code).toBe("validation");
+      expect(imported.error.issues!.map((issue) => issue.path)).toEqual(["terminus-2/chess-best-move__gs92yNg/result.json"]);
+      expect(imported.error.detail).toContain("terminus-2/chess-best-move__gs92yNg/result.json");
+      expect(imported.error.detail).toContain("trial-result.json");
+      expect(imported.error.detail).toContain(what);
+      expect(readDraftDocument(workspaceDir, "draft-1").state).toBe("locked");
+    });
+
+    // #5289: a record Harbor wrote on another machine is checked against more than this
+    // machine's jobs and home directories.
+    test.each([
+      [
+        "a home directory of another machine",
+        ['"mounts": null,', `"mounts": ${JSON.stringify([{ type: "bind", source: "/home/runner-7/datasets", target: "/data" }])},`],
+        "config.environment.mounts[0].source",
+        "/home/runner-7",
+        undefined,
+      ],
+      [
+        "a credential",
+        ['"kwargs": {},', '"kwargs": {"api_key": "0123456789abcdef0123456789abcdef"},'],
+        "config.agent.kwargs.api_key",
+        "a value under a credential-shaped name",
+        "0123456789abcdef0123456789abcdef",
+      ],
+    ] as const)("a trial record holding %s is refused at import, naming the file and the field, and the draft stays locked", async (_what, [from, to], field, shown, secret) => {
+      await lockedOfficialSlate();
+      const jobs = jobsAsHarborWroteThem();
+      const path = join(jobs, TIMED_OUT_TRIAL, "result.json");
+      const text = readFileSync(path, "utf8");
+      expect(text).toContain(from);
+      writeFileSync(path, text.replace(from, to));
+      const { imported } = await importJobs(jobs);
+      expect(imported.ok).toBe(false);
+      if (imported.ok) throw new Error("expected the import to be refused");
+      expect(imported.error.code).toBe("validation");
+      expect(imported.error.issues!.map((issue) => issue.path)).toEqual(["terminus-2/chess-best-move__gs92yNg/result.json"]);
+      expect(imported.error.detail).toContain("terminus-2/chess-best-move__gs92yNg/result.json");
+      expect(imported.error.detail).toContain(field);
+      expect(imported.error.detail).toContain(shown);
+      if (secret !== undefined) expect(JSON.stringify(imported.error)).not.toContain(secret);
+      expect(readDraftDocument(workspaceDir, "draft-1").state).toBe("locked");
+    });
+
+    // #5302: Harbor given an absolute -o outside any home directory on a CI runner, and the
+    // trial's exception message naming a file under it.
+    test("a trial record naming the jobs directory Harbor wrote it to on another machine is refused at import, naming the file and the field", async () => {
+      await lockedOfficialSlate();
+      const jobs = jobsAsHarborWroteThem();
+      const trialsDir = "/scratch/ci-builder/jobs/terminus-2";
+      const trialDir = `${trialsDir}/${basename(TIMED_OUT_TRIAL)}`;
+      rewriteJson(join(jobs, TIMED_OUT_TRIAL, "config.json"), (config) => {
+        config["trials_dir"] = trialsDir;
+      });
+      rewriteJson(join(jobs, TIMED_OUT_TRIAL, "result.json"), (result) => {
+        result["trial_uri"] = `file://${trialDir}`;
+        result["config"].trials_dir = trialsDir;
+        result["exception_info"].exception_message = `[Errno 2] No such file or directory: '${trialDir}/agent/trajectory.json'`;
+      });
+      const { imported } = await importJobs(jobs);
+      expect(imported.ok).toBe(false);
+      if (imported.ok) throw new Error("expected the import to be refused");
+      expect(imported.error.code).toBe("validation");
+      expect(imported.error.issues!.map((issue) => issue.path)).toEqual(["terminus-2/chess-best-move__gs92yNg/result.json"]);
+      expect(imported.error.detail).toContain(
+        "at exception_info.exception_message, names the jobs directory of the machine that ran Harbor",
+      );
+      expect(readDraftDocument(workspaceDir, "draft-1").state).toBe("locked");
+    });
+
+    test.each([
+      ["on this machine", (jobs: string) => realpathSync(jobs)],
+      ["on another machine", () => "/home/ci-runner/work/jobs"],
+    ])("an ungradeable trial of a run Harbor was given an absolute -o %s imports, and its reward path is not published", async (_where, root) => {
+      await lockedOfficialSlate();
+      const jobs = jobsAsHarborWroteThem();
+      const trial = join("oracle", "chess-best-move__5FuHvzp");
+      const trialsDir = `${root(jobs)}/oracle`;
+      const verifierDir = `${trialsDir}/chess-best-move__5FuHvzp/verifier`;
+      // What Harbor 0.21.0 writes given `-o <absolute>` for a trial whose verifier wrote no reward
+      // file: the absolute trials_dir in both records, and a RewardFileNotFoundError whose message
+      // names the reward file paths under it (`harbor/verifier/verifier.py`).
+      rewriteJson(join(jobs, trial, "config.json"), (config) => {
+        config["trials_dir"] = trialsDir;
+      });
+      rewriteJson(join(jobs, trial, "result.json"), (result) => {
+        result["config"].trials_dir = trialsDir;
+        result["verifier_result"] = null;
+        result["exception_info"] = {
+          exception_type: "RewardFileNotFoundError",
+          exception_message: `No reward file found at ${verifierDir}/reward.txt or ${verifierDir}/reward.json`,
+          occurred_at: "2026-10-01T13:39:25.828481Z",
+        };
+      });
+      rmSync(join(jobs, trial, "verifier", "reward.txt"));
+
+      const { dump, imported } = await importJobs(jobs);
+      expect(imported.ok, JSON.stringify(imported)).toBe(true);
+      if (!imported.ok) return;
+      expect(recordOf(dump, "oracle: chess-best-move #1")).toMatchObject({
+        outcome: "ungradeable",
+        reason: "RewardFileNotFoundError",
+      });
+      const carried = carriedFiles(dump, imported.result.declarationSha256);
+      const carriedResult = new TextDecoder().decode(carried.get("oracle/chess-best-move__5FuHvzp/result.json")!);
+      expect(JSON.parse(carriedResult).exception_info).toEqual({
+        exception_type: "RewardFileNotFoundError",
+        occurred_at: "2026-10-01T13:39:25.828481Z",
+      });
+      for (const bytes of carried.values()) expect(new TextDecoder().decode(bytes)).not.toContain(root(jobs));
+
+      const collected = await runCollect(context("2026-10-01T14:05:00.000Z"), { draftId: "draft-1" });
+      expect(collected.ok, JSON.stringify(collected)).toBe(true);
+      const reported = await runReport(context("2026-10-01T14:10:00.000Z"), { draftId: "draft-1" });
+      expect(reported.ok, JSON.stringify(reported)).toBe(true);
+      if (!reported.ok) return;
+      const bundle = materializePublicBundle({
+        workspaceDir,
+        draftId: "draft-1",
+        benchmarkSha256: reported.result.claimPackage.records.benchmarkSha256,
+        runState: readRunState(workspaceDir, "draft-1")!,
+      });
+      await expect(verifyPublicBundle(bundle.bundleDir)).resolves.toMatchObject({ identity: bundle.identity });
+      const published = readdirSync(bundle.bundleDir, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => readFileSync(join(entry.parentPath, entry.name), "utf8"))
+        .join("\n");
+      expect(published).toContain("RewardFileNotFoundError");
+      expect(published).not.toContain(root(jobs));
     });
   });
 

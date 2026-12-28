@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { ceremonyEvidenceDigest, verifyEoaCeremony } from "./ceremony.js";
+import { ceremonyEvidenceDigest, matchSafeCeremony, verifyEoaCeremony } from "./ceremony.js";
 import { canonicalJsonBytes } from "./canonical-json.js";
 import { dssePreAuthEncoding, sealDsseEnvelope } from "./dsse.js";
-import { recordDigest } from "./hashing.js";
 import { TRUST_KEY_BINDING_MEDIA_TYPE } from "./identifiers.js";
 import { compareCalendarStrictRfc3339Instants, isCalendarStrictRfc3339 } from "./rfc3339.js";
 import type { DsseChainVerifier } from "./policy.js";
@@ -147,10 +146,21 @@ async function verifyCeremonyLeg(
 ): Promise<{ verified: boolean; reason?: string }> {
   const ceremonyType = resolved.binding.ceremony.type;
 
-  if (ceremonyType === "eoa") {
-    if (resolved.ceremonyEvidence === undefined) {
-      return { verified: false, reason: "resolved binding is missing its EOA ceremony evidence." };
+  if (ceremonyType === "eoa" || ceremonyType === "safe") {
+    const evidence = resolved.ceremonyEvidence;
+    if (evidence === undefined) {
+      return {
+        verified: false,
+        reason: `resolved binding is missing its ${ceremonyType === "eoa" ? "EOA" : "Safe"} ceremony evidence.`,
+      };
     }
+    const { witness } = resolved;
+    if (ceremonyType === "safe" && witness === undefined) {
+      return { verified: false, reason: "resolved binding is missing its 1271 witness." };
+    }
+    const currency = resolved.ceremonyCurrency === undefined
+      ? undefined
+      : { profile: resolved.ceremonyCurrency, effectiveStart: resolved.effectiveStart };
     // §7.1's digest-referenced ceremony evidence: the record's own
     // `ceremony.digest` commits to a specific evidence blob. Without this
     // check the resolver-supplied `ceremonyEvidence` is never tied to that
@@ -158,8 +168,14 @@ async function verifyCeremonyLeg(
     // matches would verify, regardless of what the signed record actually
     // committed to (major finding: the digest is otherwise decorative).
     try {
+      if (evidence.type !== ceremonyType) {
+        return {
+          verified: false,
+          reason: `ceremony evidence is of type "${String(evidence.type)}", not the binding's "${ceremonyType}".`,
+        };
+      }
       const committedDigest = resolved.binding.ceremony.digest;
-      const suppliedDigest = ceremonyEvidenceDigest(resolved.ceremonyEvidence);
+      const suppliedDigest = ceremonyEvidenceDigest(evidence);
       if (suppliedDigest !== committedDigest) {
         return {
           verified: false,
@@ -167,18 +183,22 @@ async function verifyCeremonyLeg(
             + `committed ceremony.digest "${committedDigest}".`,
         };
       }
-      const result = verifyEoaCeremony(resolved.ceremonyEvidence, resolved.binding);
-      return { verified: result.verified, ...(result.reason === undefined ? {} : { reason: result.reason }) };
+      if (evidence.type === "eoa") {
+        const result = verifyEoaCeremony(evidence, resolved.binding, currency);
+        return { verified: result.verified, ...(result.reason === undefined ? {} : { reason: result.reason }) };
+      }
+      // A Safe signs the same message an EOA does (§7.2), so its message is checked as an EOA
+      // ceremony's is, and the witness must be about this Safe and these bytes.
+      const content = matchSafeCeremony(evidence, witness!, resolved.binding, currency);
+      if (!content.matches) {
+        return { verified: false, ...(content.mismatch === undefined ? {} : { reason: content.mismatch }) };
+      }
     } catch {
       return { verified: false, reason: "ceremony evidence cannot be read." };
     }
-  }
-
-  if (ceremonyType === "safe") {
-    if (resolved.witness === undefined) {
-      return { verified: false, reason: "resolved binding is missing its 1271 witness." };
-    }
-    const result = await witnessVerifier.verify1271Witness(resolved.witness);
+    // §7.2a: whether the witness is believed is the injected verifier's call. It is asked last, so
+    // a ceremony refused offline costs no read.
+    const result = await witnessVerifier.verify1271Witness(witness!);
     return { verified: result.verified, ...(result.reason === undefined ? {} : { reason: result.reason }) };
   }
 
@@ -251,6 +271,75 @@ function startWalk({ bindingResolver, witnessVerifier, dsseVerifier }: BindingAu
   return { bindingResolver, witnessVerifier, dsseVerifier, settled: new Map(), resolved: new Map() };
 }
 
+/** Writes a row's parts out with bytes and strings marked, so that neither can pass for the other. */
+function writeRowValue(_key: string, value: unknown): unknown {
+  if (value instanceof Uint8Array) return `b${Array.from(value, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  return typeof value === "string" ? `s${value}` : value;
+}
+
+const rows = new WeakMap<ResolvedBinding, string | null>();
+
+/**
+ * Which stored row a resolved binding is, as the resolver weighs it. A store files each row
+ * under a digest, and one that takes digests as given can file different rows under one, so
+ * the digest alone names no binding: its row is the digest with its record, its envelope, its
+ * ceremony evidence and its witness. Rows alike in all of that are one row. `undefined` for a
+ * row that cannot be written out, which cannot be told from another: it gives no authority, has
+ * no chain, and nothing shows it unrevoked. For rows a store reads from JSON this tells any two
+ * rows apart; values JSON cannot hold, which only a caller building rows in memory can supply,
+ * may be written out alike.
+ */
+function rowOf(resolved: ResolvedBinding): string | undefined {
+  const known = rows.get(resolved);
+  if (known !== undefined) return known ?? undefined;
+  let row: string | null = null;
+  try {
+    row = JSON.stringify(
+      [
+        resolved.bindingDigest,
+        resolved.binding,
+        resolved.envelopeBytes,
+        "ceremonyEvidence" in resolved ? [resolved.ceremonyEvidence] : [],
+        "witness" in resolved ? [resolved.witness] : [],
+      ],
+      writeRowValue,
+    );
+  } catch {
+    // A row that cannot be written out cannot be told from another.
+  }
+  rows.set(resolved, row);
+  return row ?? undefined;
+}
+
+const revocationRows = new WeakMap<ResolvedRevocation, string | null>();
+
+/**
+ * Which revocation entry a resolver listed, as `isRevocationAuthorized` weighs it: its record, its
+ * envelope, the effective time the resolver read for it and the scope of the record it names. Two
+ * entries can share one envelope and differ in all the rest, so the envelope alone names no entry
+ * (key authority section 3). `undefined` for an entry that cannot be written out, as for `rowOf`.
+ */
+function revocationRowOf(entry: ResolvedRevocation): string | undefined {
+  const known = revocationRows.get(entry);
+  if (known !== undefined) return known ?? undefined;
+  let row: string | null = null;
+  try {
+    row = JSON.stringify(
+      [
+        entry.revocation,
+        entry.envelopeBytes,
+        entry.effectiveTime,
+        "targetScope" in entry ? [entry.targetScope] : [],
+      ],
+      writeRowValue,
+    );
+  } catch {
+    // An entry that cannot be written out cannot be told from another.
+  }
+  revocationRows.set(entry, row);
+  return row ?? undefined;
+}
+
 function resolveOnce(walk: AuthorityWalk, key: string, agent: string, atTime: string): Promise<ResolvedBinding | null> {
   const fact = `${agent}\u001f${key}\u001f${atTime}`;
   const known = walk.resolved.get(fact);
@@ -305,8 +394,13 @@ async function authorityUsable(
   walk: AuthorityWalk,
   revocationsThatCount: RevocationsThatCount = "all",
 ): Promise<boolean> {
-  if (!withinWindow(resolved, atTime)) return false;
-  const sound = await settle(walk, `record\u001f${resolved.bindingDigest}`, async () => (
+  const row = rowOf(resolved);
+  if (row === undefined || !withinWindow(resolved, atTime)) return false;
+  // The ceremony currency text reads the effective start and the profile as well as the row.
+  const currency = resolved.ceremonyCurrency === undefined
+    ? ""
+    : `\u001f${resolved.effectiveStart}\u001f${resolved.ceremonyCurrency.termsCutover ?? ""}`;
+  const sound = await settle(walk, `record\u001f${row}${currency}`, async () => (
     signedBy(walk, resolved.envelopeBytes, resolved.binding.key.didKey)
     && (await verifyCeremonyLeg(resolved, walk.witnessVerifier)).verified
   ));
@@ -321,6 +415,19 @@ async function bindingStands(
   revocationsThatCount: RevocationsThatCount = "all",
 ): Promise<boolean> {
   return await authorityUsable(resolved, atTime, walk, revocationsThatCount) && chainHolds(resolved, walk);
+}
+
+/**
+ * Whether a resolved binding stands at `atTime` (key authority section 6), for a leg outside
+ * this module that takes authority from one: the account binding an `agentId` composition rests
+ * on (section 4). It is `bindingStands`, on a walk of its own.
+ */
+export async function checkBindingStands(
+  resolved: ResolvedBinding,
+  atTime: string,
+  deps: BindingAuthorityDeps,
+): Promise<boolean> {
+  return bindingStands(resolved, atTime, startWalk(deps));
 }
 
 /** What one binding's record offers §7.4a, before the batch it was sealed in
@@ -461,35 +568,43 @@ async function readChain(resolved: ResolvedBinding, walk: AuthorityWalk): Promis
  * reachable through authority at that same instant is read once, then standing
  * spreads out from the ones rooted at an earlier instant. Everything else the
  * walk asks about lies at a strictly earlier instant, so the fact settled here
- * for each member does not depend on which of them asked.
+ * for each member does not depend on which of them asked. Each fact is its
+ * row's (`rowOf`), so a row filed under another's digest takes nothing from it.
  */
 async function chainHolds(resolved: ResolvedBinding, walk: AuthorityWalk): Promise<boolean> {
-  const fact = (binding: ResolvedBinding): string => `chain\u001f${binding.bindingDigest}`;
-  const known = walk.settled.get(fact(resolved));
+  const row = rowOf(resolved);
+  if (row === undefined) return false;
+  const known = walk.settled.get(`chain\u001f${row}`);
   if (known !== undefined) return known;
 
-  const batch = new Map<ResolvedBinding["bindingDigest"], ChainReading>();
+  const batch = new Map<string, ChainReading>();
   const unread = [resolved];
   for (let next = unread.pop(); next !== undefined; next = unread.pop()) {
-    if (batch.has(next.bindingDigest)) continue;
-    const settled = walk.settled.get(fact(next));
+    // A peer was usable, so it has a row.
+    const nextRow = rowOf(next);
+    if (nextRow === undefined || batch.has(nextRow)) continue;
+    const settled = walk.settled.get(`chain\u001f${nextRow}`);
     // eslint-disable-next-line no-await-in-loop -- batches are small; sequential is fine.
     const reading = settled === undefined ? await readChain(next, walk) : { rooted: settled, peers: [] };
-    batch.set(next.bindingDigest, reading);
+    batch.set(nextRow, reading);
     unread.push(...reading.peers);
   }
 
-  const standing = new Set([...batch].filter(([, { rooted }]) => rooted).map(([digest]) => digest));
+  const standing = new Set([...batch].filter(([, { rooted }]) => rooted).map(([member]) => member));
+  const stands = (peer: ResolvedBinding): boolean => {
+    const peerRow = rowOf(peer);
+    return peerRow !== undefined && standing.has(peerRow);
+  };
   for (let spread = true; spread;) {
     spread = false;
-    for (const [digest, { peers }] of batch) {
-      if (standing.has(digest) || !peers.some(({ bindingDigest }) => standing.has(bindingDigest))) continue;
-      standing.add(digest);
+    for (const [member, { peers }] of batch) {
+      if (standing.has(member) || !peers.some(stands)) continue;
+      standing.add(member);
       spread = true;
     }
   }
-  for (const digest of batch.keys()) walk.settled.set(`chain\u001f${digest}`, standing.has(digest));
-  return standing.has(resolved.bindingDigest);
+  for (const member of batch.keys()) walk.settled.set(`chain\u001f${member}`, standing.has(member));
+  return standing.has(row);
 }
 
 async function checkConsentChain(
@@ -497,6 +612,9 @@ async function checkConsentChain(
   walk: AuthorityWalk,
 ): Promise<{ ok: boolean; detail?: string }> {
   if (await chainHolds(resolved, walk)) return { ok: true };
+  if (rowOf(resolved) === undefined) {
+    return { ok: false, detail: "the binding's stored row cannot be written out, so it cannot be told from another row." };
+  }
   const { detail } = await readChain(resolved, walk);
   return { ok: false, ...(detail === undefined ? {} : { detail }) };
 }
@@ -512,7 +630,10 @@ async function isRevocationAuthorized(
   if (revokedBy.startsWith("did:pkh:")) {
     // The binding's voucher account (§7.4b). The injected verifier decides
     // whether that account signed; nothing here checks that the ceremony is new.
-    return resolved.binding.voucher.kind === "account" && resolved.binding.voucher.did === revokedBy;
+    // A contract account cannot revoke, and a revocation naming one has no
+    // effect, whatever its signature holds (key authority section 8).
+    const { voucher } = resolved.binding;
+    return voucher.kind === "account" && voucher.did === revokedBy && voucher.contractAccount !== true;
   }
   // A key giving up its own binding gives no authority to anyone, so it needs no
   // chain to stand on: the signature above and `bindings` scope are all this act
@@ -525,8 +646,10 @@ async function isRevocationAuthorized(
   // bindings-scoped record for this Agent could revoke its genesis.
   const revokerBinding = await resolveOnce(walk, revokedBy, resolved.binding.agent, entry.effectiveTime);
   if (revokerBinding === null || !revokerBinding.binding.scope.includes("bindings")) return false;
-  // The same act, from a resolver that does not report the named record's scope.
-  if (entry.revocation.target === resolved.bindingDigest && revokerBinding.bindingDigest === resolved.bindingDigest) return true;
+  // The same act, from a resolver that does not report the named record's scope: what answers
+  // for the key is this binding's own row, not merely one filed under its digest.
+  const row = rowOf(resolved);
+  if (entry.revocation.target === resolved.bindingDigest && row !== undefined && rowOf(revokerBinding) === row) return true;
   return bindingStands(revokerBinding, entry.effectiveTime, walk);
 }
 
@@ -540,15 +663,24 @@ async function checkRevocation(
   walk: AuthorityWalk,
   revocationsThatCount: RevocationsThatCount = "all",
 ): Promise<{ ok: boolean; detail?: string }> {
+  // A row that cannot be written out cannot be told from another, so nothing shows it unrevoked.
+  const row = rowOf(resolved);
+  if (row === undefined) {
+    return { ok: false, detail: "the binding's stored row cannot be written out, so it cannot be told from another row." };
+  }
   for (const entry of resolved.revocations) {
     if (revocationsThatCount === "voucher-signed" && !entry.revocation.revokedBy.startsWith("did:pkh:")) continue;
     // §7.4b: never retroactive -- a revocation anchored after the
     // evidence's effective time attributes nothing before it.
     const comparison = compareCalendarStrictRfc3339Instants(entry.effectiveTime, atTime);
     if (comparison !== undefined && (comparison > 0 || (comparison === 0 && boundary === "before"))) continue;
-    const fact = `revocation\u001f${resolved.bindingDigest}\u001f${recordDigest(entry.envelopeBytes)}`;
+    // Each entry is judged on its own (key authority section 3), so its answer is kept under its
+    // own row. One that cannot be written out cannot be told from another, so it is judged afresh.
+    const entryRow = revocationRowOf(entry);
+    const decide = () => isRevocationAuthorized(resolved, entry, walk);
     // eslint-disable-next-line no-await-in-loop -- revocations lists are small; sequential is fine.
-    if (!(await settle(walk, fact, () => isRevocationAuthorized(resolved, entry, walk)))) continue;
+    const authorized = await (entryRow === undefined ? decide() : settle(walk, `revocation\u001f${row}\u001f${entryRow}`, decide));
+    if (!authorized) continue;
     // Authority comes first: a time nobody can read refuses only when someone
     // with standing wrote it, or any record naming this binding would revoke it.
     return {

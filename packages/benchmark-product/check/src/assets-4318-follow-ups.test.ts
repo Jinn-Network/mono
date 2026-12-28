@@ -9,8 +9,10 @@
  * site and in the spec row, not by an open GitHub issue.
  *
  * #4836 then ruled that split deliberately, after finding the closer's `Deferred` escape
- * hatch: a durable reopen was available and was declined. The pin below guards the ruling
- * and the corrected v1.9 sentence, which had read as though no reopen could ever hold.
+ * hatch: a reopen that survives the debt-sweep closer was available and was declined (a later
+ * sweep of either kind could still draw it in and close it). The pins below guard the ruling,
+ * the corrected v1.9 sentence, which had read as though no reopen could ever hold, and the
+ * §4.1 row's cross-reference.
  */
 
 import { readFileSync } from "node:fs";
@@ -23,12 +25,16 @@ const VOCABULARY_SPEC_PATH = fileURLToPath(new URL(`../../../../${VOCABULARY_SPE
 
 const DEAD_SIGNPOST = "Verified qualification signpost · full evidence at index.html";
 
-function functionSource(source: string, name: string): string {
+/**
+ * From `function <name>` to the next top-level `function` declaration, or to the end of the file
+ * when it is the last one. The span therefore includes any comment block between the two, so it
+ * is the "source from this function up to the next one", not the named function alone.
+ */
+function sourceFromFunction(source: string, name: string): string {
   const start = source.indexOf(`function ${name}`);
   expect(start, `${name} in assets.ts`).toBeGreaterThanOrEqual(0);
   const next = source.slice(start + 1).search(/\nfunction /);
-  expect(next, `function following ${name}`).toBeGreaterThanOrEqual(0);
-  return source.slice(start, start + 1 + next);
+  return next === -1 ? source.slice(start) : source.slice(start, start + 1 + next);
 }
 
 function section42(spec: string): string {
@@ -39,30 +45,33 @@ function section42(spec: string): string {
   return spec.slice(start, end);
 }
 
-describe("PR #4318 follow-ups (#4418, #4419, #4420)", () => {
+describe("PR #4318 follow-ups (#4418, #4419, #4420, #4836)", () => {
   test("#4418: pairedCompactFragment excludes BinaryFacts and does not emit the dead signpost", () => {
-    const fragment = functionSource(ASSETS_SRC, "pairedCompactFragment");
+    const fragment = sourceFromFunction(ASSETS_SRC, "pairedCompactFragment");
     expect(fragment).toContain("Exclude<MethodFacts, BinaryFacts>");
     expect(fragment).not.toContain('facts.kind === "binary"');
     expect(fragment).not.toContain(DEAD_SIGNPOST);
-    // The string must not remain anywhere in this file as a rendered literal. Comments that
-    // quote it as a historical name (the vocabulary spec, not this emitter) are out of scope.
+    // The string must not remain anywhere in this file, comments included: the whole-file
+    // assertion is deliberately stricter than the fragment ones above. The vocabulary spec, not
+    // this emitter, is where it may be quoted as a historical name.
     expect(ASSETS_SRC).not.toContain(DEAD_SIGNPOST);
   });
 
   test("#4419: the #4270 hold is recorded at the emission site after the GitHub issue was auto-closed", () => {
-    const hold = functionSource(ASSETS_SRC, "buildBadge");
-    // The comment lives immediately above `buildBadge`; `functionSource` starts at the function,
-    // so read the preceding comment block from the full file instead.
+    // The comment lives immediately above `buildBadge`, so read the span before the function
+    // from the full file.
     const badgeAt = ASSETS_SRC.indexOf("function buildBadge");
-    const holdComment = ASSETS_SRC.slice(ASSETS_SRC.lastIndexOf("// The retired verdict word", badgeAt), badgeAt);
+    expect(badgeAt, "buildBadge in assets.ts").toBeGreaterThanOrEqual(0);
+    const holdAnchor = "// The retired verdict word (issue #2982)";
+    const commentAt = ASSETS_SRC.lastIndexOf(holdAnchor, badgeAt);
+    expect(commentAt, `hold-comment anchor "${holdAnchor}" above buildBadge`).toBeGreaterThanOrEqual(0);
+    const holdComment = ASSETS_SRC.slice(commentAt, badgeAt);
     expect(holdComment).toContain("#4270");
     expect(holdComment).toContain("bundle-format allocation");
     expect(holdComment).toContain("auto-closed after PR #4318");
     expect(holdComment).toContain("#4419");
     // #4836 ruled that split deliberately; the comment must keep pointing at that ruling.
     expect(holdComment).toContain("#4836");
-    expect(hold, "buildBadge remains the emission site").toContain("function buildBadge");
 
     const spec = readFileSync(VOCABULARY_SPEC_PATH, "utf8");
     expect(spec).toContain("auto-closed after PR #4318");
@@ -74,6 +83,8 @@ describe("PR #4318 follow-ups (#4418, #4419, #4420)", () => {
     // The v1.9 sentence claimed reopening #4270 could not hold. It can: the member closer in
     // Autopilot's `fileDebtSweep`/`fileResidueSweep` skips any member named under a `Deferred`
     // heading on the merged sweep PR body (`parseDeferredMembers`).
+    // An exact-string guard on purpose: a shape-based match would also hit the v1.9 entry's
+    // correction note, which restates the claim; a reworded reintroduction is left to review.
     expect(spec).not.toContain("Reopening it would be closed again by the same closer");
 
     const start = spec.indexOf("- **v1.10** (#4836");
@@ -86,6 +97,17 @@ describe("PR #4318 follow-ups (#4418, #4419, #4420)", () => {
     expect(v110).toContain("parseDeferredMembers");
     expect(v110).toContain("`Deferred` heading");
     expect(v110).toContain("**declined**");
+    // The opening sentence names only the debt-sweep closer, not both closers.
+    const opening = v110.slice(0, v110.indexOf("**declined**"));
+    expect(opening).toContain("debt-sweep closer");
+    expect(opening).not.toContain("fileResidueSweep");
+
+    // The §4.1 v4-badge row names the same scope and keeps its #4836 cross-reference.
+    const row = spec.split("\n").find((line) => line.startsWith("| Colophon · verified qualification (v4 badge)"));
+    expect(row, `${VOCABULARY_SPEC} §4.1 v4-badge row`).toBeDefined();
+    expect(row).toContain("#4836");
+    expect(row).toContain("surviving the debt-sweep closer");
+    expect(row).not.toContain("durable reopen");
   });
 
   test("#4420: vocabulary spec §4.2 no longer defers the three rows to #2982", () => {

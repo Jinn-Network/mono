@@ -1,6 +1,36 @@
 # Native Identity Ceremony — production trust-artifact provisioning
 
-**Version:** 0.6 (corrects §3.2b's and §7's statement of the escaped-revocation residual after
+**Version:** 0.15 (§3.2b and §6 law 1 name `init --fresh-anchor` as the act that takes a fresh
+anchor on a re-author, after issue #5377: it keeps the run receipt and the anchors it records, which
+moving the receipt aside drops, and a run interrupted after its anchor was sent resumes onto that
+anchor when re-run without the flag. v0.14: one `rotate --execute` at a time holds an operator
+directory, after issue #5366: §4.5 adds the rotate lock, `<dir>/ceremony/rotate.lock`, says how a
+lock left by a killed run is taken over, and states that a new rotation takes no keys from a store
+that appears at its new store's path after its checks. v0.13 states the refusal of a run with
+nothing left to finish as `rotate` applies it, after issue #5365: the run refuses when every binding
+of the named stores' keys is revoked already, not when one named store's are. v0.12 made a new
+rotation never take an existing store as its new one, after issue #5345:
+§4.5 names the store a rotation mints, refuses (`new-store-exists`) when a file is already at that
+path, as one started in the same second as the last would find, and states that a new rotation never
+skips a family. v0.11 let a rotation whose receipt was lost after its config repoint be finished,
+after issue #5346: §4.5 adds `--retiring-store`, which names the store that rotation was retiring
+and revokes its keys only when the catalog bears that out, and the `another-key-bound` refusal names
+it. v0.10 stopped a lost or unreadable rotation receipt from restarting a rotation, after issue
+#5329: §4.5 refuses a `rotation.json` that cannot be read, and a new rotation while another key for
+one of its roles is still bound and unrevoked; writes the receipt by temporary file and rename;
+takes each act's block time from the finality read; states that a resumed act also anchors afresh
+when the recorded digest differs; and adds `--resubmit-anchor` for a recorded anchor that never
+reads back finalized, which §3.2b names. v0.9 let a rotation resume onto its own anchors, after
+issue #5311: §3.2b, §4.5 and §6 laws 1 and 6 let an interrupted rotation wait on the anchor it
+submitted and recorded for the same act instead of sending a second one, and §4.5 repoints
+`identityStores` between the rebind and the revocation. v0.8 shipped rotation, after issue #5236:
+§3.2's `revokeBinding` is implemented with
+`planRevocation`, `revocationAnchorDigest` and the rebind writer `rebindRoles`, §4.5 adds
+`jinn ceremony rotate`, and §7 states what revocation and rebind can and cannot do when the voucher
+account itself is the compromised key. v0.7 made §3.2's deferred `revokeBinding` sign as the target
+binding's voucher account,
+not the catalog authority, whose revocation has no effect under key authority section 8, after
+issue #5211. v0.6 corrected §3.2b's and §7's statement of the escaped-revocation residual after
 issue #5144: records for one key under one voucher now share revocations, and the residual's actor
 was never only the catalog author. v0.5 sharpened §3.2b's and §10 (e)'s statement of the fresh-anchor
 coverage gap — wholesale across every role, which both left implicit — and pointed §3.2b and
@@ -28,7 +58,7 @@ proceed without. Register and vocabulary follow the trust-layer design
 ([`docs/superpowers/specs/2026-07-27-trust-and-identity-layer-design.md`](../docs/superpowers/specs/2026-07-27-trust-and-identity-layer-design.md)).
 
 **Out of scope:** revocation/rotation implementation (surface designed here, execution
-deferred to a follow-up issue), catalog distribution beyond file copy, mainnet provisioning
+deferred to a follow-up issue; implemented under issue #5236, v0.8), catalog distribution beyond file copy, mainnet provisioning
 (DR-2026-08-05 decision 8: native mode refuses mainnet), Sybil economics, HSM custody.
 
 ---
@@ -366,14 +396,82 @@ export function appendOperator(input: { …catalogPath, authority, newBindings,
 /** Succession without membership change — the §5 refresh tool. */
 export function sealPolicySuccessor(input: { … }): Promise<…>;
 
-// ── designed, implementation deferred (follow-up issue) ─────────────────────
-/** Seals a Revocation targeting a binding digest (schema + resolver support
- * already shipped: catalog schema `revocations`, native-trust-catalog.ts:57,77,
- * 298-306; binding-resolver applies anchored revocations at effective time), and
- * the rebind flow (revoke + authorRoleBinding for the replacement key + new
- * anchor). Surface fixed here so rotation needs no schema change. */
-export function revokeBinding(input: { … }): Promise<…>;
+// ── revocation signer (key authority section 8) ─────────────────────────────
+/** The revocation signer for a binding's voucher account. keyId, which is the
+ * revocation's revokedBy, is didPkh(84532, voucher.address), spelled as
+ * authorRoleBinding spells the voucher; the signature is a 65-byte EIP-191
+ * personal_sign over the DSSE pre-authentication encoding. v0.8: it signs
+ * revocations and nothing else, and refuses a signature that does not recover
+ * to voucher.address. */
+export function voucherAccountSigner(voucher: CeremonySigner): {
+  readonly keyId: DidPkh;
+  readonly dsseSigner: DsseSigner;
+};
+
+// ── rotation (v0.8; designed in v0.1-v0.7, implemented under issue #5236) ───
+/** The §3.2b revocation-anchor/v1 digest of one revocation act. */
+export function revocationAnchorDigest(input: {
+  readonly targets: readonly `sha256:${string}`[];
+  readonly revokedBy: string;
+}): `sha256:${string}`;
+
+/** Before any anchor: shows voucher is every target's voucher (and not a
+ * contract account, and has not already revoked it) and names the act's
+ * revocation-anchor/v1 digest. Signs nothing. */
+export function planRevocation(input: {
+  readonly catalogPath: string;
+  readonly voucher: CeremonySigner;
+  readonly targets: readonly `sha256:${string}`[];
+}): Promise<{ revokedBy: DidPkh; targets: readonly `sha256:${string}`[];
+  anchorDigest: `sha256:${string}` }>;
+
+/** Seals one Revocation per target, signed by the voucher account through
+ * voucherAccountSigner, never by the catalog authority (see below), and appends
+ * them with their one anchor. Refuses, before signing, a voucher that is not
+ * every target's, an anchor that is not the act's revocation-anchor/v1 digest
+ * (law 6), and an effectiveTime that is not millisecond ISO UTC; writes nothing
+ * when the signature does not recover to the voucher. No policy successor. */
+export function revokeBinding(input: {
+  readonly catalogPath: string;
+  readonly voucher: CeremonySigner;    // performEoaCeremony's EOA signer shape
+  readonly targets: readonly `sha256:${string}`[];   // v0.8: one act may revoke several
+  readonly effectiveTime: string;      // the anchor's block time, verbatim
+  readonly anchor: AnchorDeclaration;
+}): Promise<{ revokedBy; effectiveTime; revocations: { target; digest }[] }>;
+
+/** The rebind half: appends replacement bindings (authorRoleBinding for the new
+ * keys) and their fresh ceremony-anchor/v1 anchor. No policy successor. Refuses a
+ * declared anchor (law 1), a key the Agent already holds, a role the Agent does
+ * not hold under the replacement's voucher, and an Agent whose bindings under
+ * that voucher are all revoked (the replacement would have no section 7
+ * authority: rebind BEFORE revoking). */
+export function rebindRoles(input: {
+  readonly catalogPath: string;
+  readonly replacements: readonly SealedBindingEntry[];
+  readonly anchor: AnchorDeclaration;
+}): Promise<{ bindings: { role; agent; keyId; digest }[] }>;
 ```
+
+**Rotation order (v0.8).** The two acts run rebind first, then revocation. A replacement binding
+draws its authority under key authority section 7 from a `controls` binding of the same Agent and
+voucher that stands at its effective start. Rebound first, it draws on the binding it replaces,
+and the later revocation takes nothing back (section 6). Revoked first, an Agent whose only binding
+was the retired one, as an admission Agent's is, has nothing left to draw on, and its replacement
+fails the consent chain. Since the two anchors are separate transactions, the replacement's
+effective start precedes the revocation's effective time.
+
+**Who signs a revocation (v0.7).** `revokeBinding` takes the target binding's **voucher
+account**: the ceremony EOA that `authorRoleBinding` named as the binding's `did:pkh` voucher.
+[Key authority section 8](https://github.com/Jinn-Network/spec/blob/main/documents/profiles/key-authority/v1/specification.md)
+gives a revocation effect only from the voucher account, from the bound key itself when its
+record holds `bindings` scope, or from a standing `bindings` key of the Agent. No native role
+binding holds `bindings` scope (§3.2a), so neither the bound key nor any other role key of the
+Agent can revoke one, and the voucher account is the one signer whose revocation of a native role
+binding counts. Its `revokedBy` and DSSE `keyid` are the voucher's `did:pkh`
+and its signature is section 8's account signature. Up to v0.6 this surface took the catalog
+authority. That key signs trust policies and holds no binding to any Agent, so every revocation
+it signed would have revoked nothing in any reader, and a rotation built on it would have left
+the retired key usable.
 
 ### 3.2a Authored binding scope (normative amendment, ruled 2026-08-07)
 
@@ -644,8 +742,13 @@ anchor already commits to exactly this tuple and there is no evidentiary reason 
 second. Reuse is not automatically correct, and it is also what happens by default: `init`
 refuses outright while the catalog exists (`operator/src/cli/commands/ceremony.ts:949-965`), and
 the only way past that guard leaves the run receipt in place, so `reusableAnchor` (`:333-349`)
-resumes onto the already-mined anchor unless the receipt is moved aside too. The runbook states
-this and both options' costs. They differ semantically. Reuse preserves
+resumes onto the already-mined anchor unless `init` is given `--fresh-anchor`. That flag sends a new
+anchor and keeps the run receipt, which records every anchor under which `init` or `join` bound the
+operator's keys, the record both read to refuse binding a family a rotation retired. Moving the
+receipt aside also prevents reuse, but drops every anchor it records. A `--fresh-anchor` run
+interrupted after its anchor was sent resumes onto that anchor when re-run without the flag; with
+it, the re-run sends another. The runbook states this and both options' costs. They differ
+semantically. Reuse preserves
 the original `validFrom` and effective window, so the *widened* scope is claimed retroactively
 over evidence signed before the widening; a fresh anchor refuses that retroactivity at the cost
 of a coverage gap between the old anchor time and the new one, and that gap is wholesale: the
@@ -691,6 +794,24 @@ worse here, because the intervening revocation is what makes the case arise at a
 separation keeps the two preimages distinct by construction, so neither anchor can be mistaken
 for the other and law 6's cross-act ban is not weakened by the rebind sharing a session with the
 revocation.
+
+**Fresh is per act, so an interrupted act resumes onto its own anchor (v0.9).** A rotation
+interrupted after it submits an act's anchor, most often during the finality wait, waits on that
+anchor again when re-run instead of submitting a second one. The anchor it resumes onto is not
+found by digest: it is the locator this rotation wrote to its own receipt
+(`<dir>/ceremony/rotation.json`) the moment it submitted it, used only while that receipt is
+unfinished and only when the re-run recomputes the same digest for the same act. When that recorded
+anchor never reads back finalized, `--resubmit-anchor` has the act submit a fresh one in its place
+(§4.5), which is newly submitted for this act too. A new rotation writes a new receipt, so it never
+sees a prior rotation's anchors. Such an anchor was newly submitted for this act, which is what R1
+asks, and is not another act's, which is what R2 and the always-fresh rebind rule above forbid:
+the collision those rules guard against is a *different*
+act that happens to recompute the same digest, and a receipt-scoped locator cannot reach one. Its
+block time falls inside this rotation, after the replacement keys were minted, so a resumed rebind
+cannot date a replacement binding to before the act that creates it; and `rebindRoles` still
+refuses an anchor the catalog already declares. For the revocation, resuming is also the safer
+direction: the retired key stops verifying from the first anchor's block time, not from a second
+one submitted after the interruption.
 
 **Revocation: the `revocation-anchor/v1` preimage, recomputable by design.** `revokeBinding`'s
 body is deferred (§3.2, §9), so no revocation has ever been authored — which is why this is
@@ -983,6 +1104,120 @@ same supplied `JINN_PASSWORD` per operator: B, homed at `~/.jinn-client-op-b`, i
 the hard-coded `~/.jinn-client/keystore-password` fallback (§4.1) and must set the env var
 for every run.
 
+### 4.5 `jinn ceremony rotate`: retire and replace role keys (v0.8)
+
+For an operator `init` or `join` already provisioned: `--dir`, `--role-sets <families>`,
+optional `--catalog` (default: the config's `trustRootsPath`), `--rpc-url`, `--anchor-target`,
+`--service-index`, `--finality-timeout-ms`, `--resubmit-anchor` and `--retiring-store` (below),
+`--dry-run` (default) / `--execute`. A family's keys share one store, and a store is never rewritten, so the family is the
+unit of rotation. No catalog authority is needed: the policy names Agent IRIs, and a rotation keeps
+them.
+
+1. Read the config (Agent IRIs, the family's current store, the genesis pin), the earning
+   custody, and the Safe-ownership preflight, as `init` does.
+2. Open the current stores and find each key's catalog bindings. `planRevocation` shows the agent
+   EOA is their voucher **before either anchor is sent**; a mismatch refuses with no gas spent.
+3. Record `<dir>/ceremony/rotation.json` naming the new store and the retiring store per family,
+   then mint the new stores. Every write of the receipt goes to a temporary file in the same
+   directory, flushed and renamed over it, so a write that fails or is interrupted leaves the
+   previous receipt whole.
+4. **Rebind**: submit a fresh `ceremony-anchor/v1` anchor over the replacement keys (§3.2b) and
+   record its locator in the receipt, wait for finality, author the replacement bindings with
+   `validFrom` = the block time the finality read returns, `rebindRoles`.
+5. Write `identityStores.<family>` = the new store, whose keys the catalog now binds.
+6. **Revoke**: submit a fresh `revocation-anchor/v1` anchor and record its locator in the receipt,
+   wait for finality, `revokeBinding` with `effectiveTime` = the block time the finality read
+   returns.
+7. Mark the receipt complete. Restart every daemon after distributing the catalog.
+
+The config moves between the two acts so that no step leaves it naming a store whose bindings the
+catalog revokes: before step 5 it names the retiring store, whose bindings stand, and from step 5
+the new one, whose bindings the catalog carries. A daemon restarted at any point boots.
+
+A re-run while the receipt is unfinished resumes it, whatever the config names by then. It reopens
+the stores the receipt names, retiring and new; skips a half the catalog already shows (a
+replacement key it binds, a retiring binding it revokes); and for a half that remains, waits on the
+anchor the receipt recorded for that act when it recomputes the same digest, and submits a fresh
+one, recorded in place of the old record, when none was recorded or the recorded one is for a
+different digest (§3.2b says why this is not reuse across acts). The act's block time is the one
+the finality read returns, not the copy in the recorded locator, which is a file an operator can
+edit. A run stopped after its last write and before the completion mark therefore resumes to
+nothing but the mark, rather than rotating the keys it just bound. A receipt written by v0.8's
+rotate records no retiring stores; it falls back to the config, which that version repointed last,
+so once the config names its new stores that rotation is complete.
+
+A new rotation without `--retiring-store` (below) mints each new store at
+`<dir>/identity/<family>.rotated-<stamp>.enc.json`, where `<stamp>` is the UTC second the run
+started, and never takes a store it finds there as a new one: when a file is already at that path it
+refuses (`new-store-exists`), before anything is minted or anchored, in the plan as well. The stamp
+is to the second, so a rotation started in the same second as the one whose store the config names,
+which a chain with instant finality allows, names the store it is about to retire; after the clock
+steps back it can name an earlier rotation's store. Taken as the new store, either would bind no new
+key, and the rotation would retire nothing, or revoke the keys the config names and point the config
+at keys a rotation retired. A new rotation also never skips a family the way a resumed v0.8 receipt
+does: it opens the store it retires and refuses unless the catalog binds each key there, so it never
+completes with nothing retired.
+
+One `rotate --execute` at a time holds an operator directory. A run reads `rotation.json` before
+its checks and writes it only after them, so two runs inside that window would each find no
+unfinished rotation and each start one: each would bind keys of its own and repoint the config,
+leaving one set bound and unrevoked in a store the config no longer names. So before it reads the
+config or the receipt, a run takes `<dir>/ceremony/rotate.lock`, a file naming its process, host and
+start time, created exclusively, and removes it however the run ends, including before a refusal
+exits. A run that finds the lock held refuses (`rotation-in-progress`), naming that process, before
+anything is minted, anchored or written. A lock is stale only when the process it names no longer
+exists on this host; a run that finds one takes it over under a second, short-lived exclusive file
+(`rotate.lock.takeover`), so two runs that both find it stale never both take it. A lock whose
+process exists, which may be another program that took a killed run's process number, or that was
+written on another host, is never taken over: the refusal says to remove it when no rotate is
+running. The plan reads only and takes no lock. A new rotation also takes no keys from a store that
+appears at its new store's path after its checks: its mint must be the store on disk, and when it
+is not, the run restores `rotation.json` as it was, removes the stores it minted, and refuses
+(`new-store-exists`) before anything is anchored.
+
+From step 5 on, the receipt is the only record of the store being retired, so rotate never reads a
+receipt it cannot use as no rotation. A `rotation.json` that exists but does not parse, or lacks the
+receipt's shape, is refused (`rotation-receipt-unreadable`), naming the file, before anything is
+minted or anchored, in the plan as well. A new rotation also refuses (`another-key-bound`) while the
+catalog binds, unrevoked under the agent EOA, another key for one of its roles that no store the
+config names holds: that is what a rotation stopped after step 5 leaves when its receipt is lost,
+and rotating from the config would revoke the keys it bound and leave the ones it was retiring. A
+binding names no role, so a role is matched by its Agent and exact scope, and the keys of the
+config's other stores are set aside first, because roles of different families can share both (the
+discovery roles, the settlement roles). The refusal says to restore the receipt, which the re-run
+then resumes, or, when it is lost for good, to finish the rotation with `--retiring-store` (below).
+A resumed rotation is not checked this way: its receipt names both stores, and the other key the
+catalog binds is its own replacement.
+
+A receipt lost for good leaves the store being retired where it was: rotate never moves or rewrites
+a store, so it is the one `identityStores` named before that rotation (for a store `init` or `join`
+minted, `<dir>/identity/<family>.enc.json`). `--retiring-store <family>=<path>`, given once for each
+family of `--role-sets`, finishes that rotation from it. The run takes the store each flag names as
+the retiring store and the store `identityStores` names as the new one, so it mints no store. Before
+anything is anchored, and in the plan as well, it refuses (`retiring-store-mismatch`) unless the
+catalog shows what that rotation's rebind left: the named store is not the one the config names,
+every key of the store the config names has a binding the agent EOA has not revoked, and each key of
+the named store was bound, for the same role, earlier than that key. A rotation binds its
+replacement after the key it retires, so the keys it just bound never pass for the ones it was
+retiring. The `another-key-bound` check then runs with the named stores' keys set aside as well,
+and refuses while any other key for those roles is bound and unrevoked: the named stores are then
+not all that rotation was retiring. When every binding of the named stores' keys is revoked already,
+the run refuses, as there is nothing to finish. Past those checks the run writes a receipt naming both stores, as a
+new rotation does, and goes on as a rotation whose rebind has landed: it submits a fresh revocation
+anchor and revokes the named stores' keys. A revocation anchor the lost receipt recorded is never
+declared, so the retired keys stop verifying from the fresh anchor's block time. The flag applies
+only when no rotation is unfinished; on a re-run of an unfinished one it must name the stores that
+receipt retires, and the run resumes it.
+
+A recorded anchor that never reads back finalized, for example a transaction dropped after it
+mined, leaves every re-run waiting on it until `--finality-timeout-ms` runs out. The way forward
+keeps the receipt: re-run with `--resubmit-anchor`, which submits a fresh anchor for the act being
+resumed and records it in place of the old one, leaving the stores the receipt names as they were.
+It refuses when no rotation is unfinished, since a new rotation would retire the keys the config
+names. Use it only for an anchor that will not finalize: if the old one finalizes after all, the
+catalog never declares it, and for a revocation the retired key stops verifying from the fresh
+anchor's block time instead.
+
 ## 5. Catalog governance
 
 **One shared catalog, one genesis.** All operators of a deployment verify against the same
@@ -1029,10 +1264,12 @@ per-relationship model has no consumer, and would multiply the §6 sequencing pe
    already-mined transaction rather than orphaning it. That is not merely the interrupted-run
    case: `init` refuses outright while the catalog exists (`:949-965`), and the only way past
    that guard leaves the run receipt in place, so a re-author reuses automatically too unless
-   the receipt is moved aside. **The one act that MUST NOT reuse is a rebind**, whose anchor is
+   `init` is given `--fresh-anchor` (moving the receipt aside also prevents reuse, and drops every
+   anchor the receipt records). **The one act that MUST NOT reuse is a rebind**, whose anchor is
    always freshly submitted (§3.2b) — the narrow rebind preimage makes a cross-act collision
    reachable, and reuse would date the replacement binding to the anchor of the binding it
-   replaces. Cross-*preimage* reuse is refused by domain separation: a `revocation-anchor/v1`
+   replaces. A rebind interrupted after its anchor was submitted, resuming onto the locator its own
+   rotation recorded for it, is the same act and not reuse (§3.2b, §4.5). Cross-*preimage* reuse is refused by domain separation: a `revocation-anchor/v1`
    digest can never equal a `ceremony-anchor/v1` one, so a revocation's anchor is always fresh
    (law 6). Each binding and each revocation declares exactly one anchor (§3.2b).
 2. **`validFrom = anchor block time`** (and `issuedAt` with it). The resolver computes
@@ -1113,7 +1350,10 @@ per-relationship model has no consumer, and would multiply the §6 sequencing pe
    make the anchor govern. Both halves are listed as authoring convention because the verifier
    checks neither, not because neither matters. Law 1's anchor-first ordering extends to
    revocations for the same reason it governs bindings: the
-   effective time is not knowable until the anchor mines.
+   effective time is not knowable until the anchor mines. A revocation act interrupted after its
+   anchor was submitted resumes onto the locator its rotation recorded for it (§4.5): that anchor
+   was newly submitted for this act, so R1 holds, and R2's ban on another act's anchor does not
+   reach it.
 
 ## 7. Security considerations
 
@@ -1168,12 +1408,35 @@ successor (authority key is not on the host). Key custody files are `0o600` unde
 dirs (`role-identities.ts:331-333,386-393`); the password never enters config
 (`JINN_PASSWORD` env-only).
 
-**Ceremony signer compromise.** The agent EOA signs ceremonies and owns the Safe link; its
-compromise is an operator-level incident (it already controls settlement on-chain). The
-trust layer's answer is revocation + rebind (§3.2 deferred surface) — the catalog schema and
-resolver already enforce anchored, effective-time revocations
-(`native-trust-catalog.ts:57,77,298-306`), so the artifact model needs no change when the
-rotation flow ships.
+**Role key compromise.** A leaked role key is retired with `jinn ceremony rotate` (§4.5): the
+family's new keys are bound under the same agent EOA, and the retiring bindings are revoked by
+that EOA, their voucher account and the only account key authority section 8 lets revoke a native
+role binding. The retired key stops verifying from the revocation anchor's block time; evidence it
+signed before then still verifies, because revocation is never retroactive. Every key in the
+family's store is rotated, since they share one file and one password.
+
+**Ceremony signer compromise (v0.8, corrected).** The agent EOA signs ceremonies and owns the Safe
+link; its compromise is an operator-level incident (it already controls settlement on-chain).
+Earlier versions named revocation and rebind as the trust layer's answer. They are not one, and
+this is what they can and cannot do when the voucher account itself is the compromised key:
+
+- **Revocation cannot evict the holder.** The voucher account is the one account whose
+  revocation of the bindings it vouched for counts (section 8), and whoever holds its key holds
+  that power too. The operator can revoke what the holder binds, and the holder can revoke what
+  the operator binds; neither side gains a lasting position.
+- **Rebind under the same account cannot evict the holder either.** Self-extension (section 7)
+  lets any binding under that voucher authorize a new one, so the holder can bind keys of its
+  own to the Agent through a ceremony it signs, exactly as the operator can.
+- **Rebind under a new account is not available in a native catalog.** A binding under another
+  voucher needs consent from a key of the Agent with `bindings` scope (section 7), and no native
+  role binding holds one (§3.2a). `rebindRoles` refuses a replacement under another voucher.
+- **What still holds** is the procedural bound of §3.2b: a record counts only once it is in the
+  verifiers' catalog, and catalog writes go through whoever distributes that file.
+- **What remains** lies outside rotation. The catalog authority seals a policy successor that no
+  longer accepts the Agent IRI (and the admission IRI) in any purpose; from the moment verifiers
+  load it, every key of that Agent fails at step 9, for evidence of any time, since the policy is
+  read at verification. The operator then provisions a new Agent IRI under a new account, and the
+  authority accepts it in a further successor.
 
 ## 8. Rejected alternatives
 
@@ -1214,8 +1477,8 @@ PR train into `integration/evidence-v1`, stacked, each green alone:
   surgical five-key write-back with a read-back assertion; CLI tests over injected deps
   (the `native-requester.ts` test pattern).
 - **Follow-up issue (filed at PR3 merge): rotation.** `revokeBinding` + rebind flow +
-  `jinn ceremony rotate`, on the §3.2 surface. Implementation deferred; schema and resolver
-  already support it.
+  `jinn ceremony rotate`, on the §3.2 surface. Implemented under issue #5236 (v0.8, §3.2, §4.5,
+  §7); the schema and resolver needed no change.
 
 Guards: docs-only artifacts of this spec (this file + the DR addendum) trip neither
 `generate-architecture.mjs --check` nor `phase-d-transition-deletion.test.mjs`; the train
