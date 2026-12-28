@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "entries": [
     {
       "id": "assembly-v3/adversarial/at-impossible-date.json",
@@ -4581,6 +4582,5 @@
       "sha256": "ea32352c7b977f62377e2f9118fd7b0d853ffd9e6c3883fc2c3c1d5b7a8334f4"
     }
   ],
-  "errata": [],
-  "version": 1
+  "errata": []
 }
