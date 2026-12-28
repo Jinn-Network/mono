@@ -282,7 +282,6 @@
     "@jinn-network/trust-core": "0.1.0",
     "@jinn-network/trust-observation": "0.1.0",
     "@jinn-network/trust-resolve": "0.1.0",
-    "@lmoe/gliner-onnx": "0.1.0",
     "@modelcontextprotocol/sdk": "^1.27.1",
     "@msgpack/msgpack": "^3.0.0",
     "@noble/curves": "^2.0.0",
@@ -328,7 +327,8 @@
     "zod-to-json-schema": "^3.23.0"
   },
   "optionalDependencies": {
-    "@coinbase/cdp-sdk": "^1.48.2"
+    "@coinbase/cdp-sdk": "^1.48.2",
+    "@lmoe/gliner-onnx": "0.1.0"
   },
   "devDependencies": {
     "@jinn-network/jinn-layer": "portal:../packages/layer",
