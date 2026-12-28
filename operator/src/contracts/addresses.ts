@@ -74,12 +74,14 @@ export const STAKING_CONTRACT: Address = '0x51c5f4982b9b0b3c0482678f5847ea6228cc
  * KNOWN LIMITATION: a new operator cannot onboard with a fresh `stake()`
  * (serviceId = 0) on Base mainnet. Checked at block 76492076 (2026-12-28), four
  * things refuse it, in this order:
- *  1. UnauthorizedAccount: since block 51655799 (2026-09-22) only wallets the
- *     staking guard (0x860F…F88e) has added may stake on STAKING_CONTRACT.
+ *  1. UnauthorizedAccount: since block 51655799 (2026-09-22) only the
+ *     distributor's owner and wallets its staking guard (0x860F…F88e) has added
+ *     may stake on STAKING_CONTRACT. The owner can change that.
  *  2. Overflow: the distributor has held no OLAS since block 69487152 (2026-12-12).
  *  3. UnauthorizedMultisig: ServiceRegistryL2 stopped allowing the distributor's
  *     Safe implementation (0x22bE…6B83) at block 58973592 (2026-11-18).
- *  4. NoRewardsAvailable: STAKING_CONTRACT has no rewards left.
+ *  4. NoRewardsAvailable: STAKING_CONTRACT has had no rewards since block
+ *     63001776 (2026-11-27).
  * The mech step after it is refused too: at block 58973592 the Mech Marketplace
  * stopped allowing the `mechFactory` in `earning/contracts.ts`.
  * This is live contract state, not a fault in the call. Bootstrap asks before it

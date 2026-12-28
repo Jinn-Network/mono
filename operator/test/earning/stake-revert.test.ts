@@ -9,9 +9,11 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { encodeErrorResult, parseAbi, type Hex } from 'viem';
+import { createPublicClient, encodeErrorResult, http, parseAbi, type Hex, type PublicClient } from 'viem';
+import { base } from 'viem/chains';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FleetBootstrapper } from '../../src/earning/bootstrap.js';
+import { findStakeRevertReason } from '../../src/earning/stake-revert.js';
 import { createDefaultFleetState, createDefaultServiceState, type FleetState } from '../../src/earning/types.js';
 import { deriveAgentAddress, deriveMasterAddress, generateMnemonic } from '../../src/earning/wallet.js';
 
@@ -26,7 +28,9 @@ const MULTISIG = '0x22bE6fDcd3e29851B29b512F714C328A00A96B83';
 const MINED_BLOCK = '0x64';
 const HASH = `0x${'ab'.repeat(32)}`;
 
-type Reply = { result: unknown } | { error: { code: number; message: string; data?: Hex } };
+type RpcReply = { result: unknown } | { error: { code: number; message: string; data?: string } };
+/** `http`: the node refuses with that status. `hang`: it never answers. */
+type Reply = RpcReply | { http: number } | 'hang';
 const revert = (data: Hex): Reply => ({ error: { code: 3, message: 'execution reverted', data } });
 
 describe('stOLAS stake() revert reporting', () => {
@@ -63,8 +67,15 @@ describe('stOLAS stake() revert reporting', () => {
       req.on('data', (chunk) => { body += chunk; });
       req.on('end', () => {
         const { id, method, params } = JSON.parse(body);
+        const answer = reply(method, params ?? []);
+        if (answer === 'hang') return;
+        if ('http' in answer) {
+          res.statusCode = answer.http;
+          res.end();
+          return;
+        }
         res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({ jsonrpc: '2.0', id, ...reply(method, params ?? []) }));
+        res.end(JSON.stringify({ jsonrpc: '2.0', id, ...answer }));
       });
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -89,6 +100,7 @@ describe('stOLAS stake() revert reporting', () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
     await rm(earningDir, { recursive: true, force: true });
   });
@@ -128,9 +140,56 @@ describe('stOLAS stake() revert reporting', () => {
     await expect(stake()).rejects.toThrow('(reason: unavailable, used 40110 of 2500000 gas)');
   });
 
-  it('still sends when the RPC cannot answer the check', async () => {
-    onCall = () => ({ error: { code: -32601, message: 'method not available' } });
-    await expect(stake()).rejects.toThrow('stOLAS stake() tx failed for service 1');
+  it.each([
+    ['method not available', -32601],
+    ['Internal error', -32603],
+  ])('still sends when the RPC cannot answer the check: %s', async (message, code) => {
+    onCall = () => ({ error: { code, message } });
+    await expect(stake()).rejects.toThrow('(reason: unavailable, used 40110 of 2500000 gas)');
     expect(sent).toBe(1);
+  });
+
+  describe('telling a refusal from an RPC that could not answer', () => {
+    const agent = deriveAgentAddress(mnemonic, 1) as Hex;
+    const ask = (): Promise<string | null> => findStakeRevertReason(
+      createPublicClient({
+        chain: base,
+        // No retry and a short timeout, so the slow shapes stay quick.
+        transport: http(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, { retryCount: 0, timeout: 250 }),
+      }) as PublicClient,
+      { distributor: MULTISIG, master: master as Hex, args: [MULTISIG, 0n, 103n, HASH as Hex, agent], gas: 2_500_000n },
+    );
+    const refused = encodeErrorResult({ abi: ERRORS, errorName: 'NoRewardsAvailable' });
+
+    it.each<[string, Reply]>([
+      ['internal error', { error: { code: -32603, message: 'Internal error' } }],
+      ['internal error with text as data', { error: { code: -32603, message: 'Internal error', data: 'upstream' } }],
+      ['internal error with empty data', { error: { code: -32603, message: 'Internal error', data: '0x' } }],
+      ['rate limit as an RPC error', { error: { code: -32005, message: 'limit exceeded' } }],
+      ['rate limit as Base words it', { error: { code: -32011, message: 'request limit reached' } }],
+      ['rate limit as an internal error', { error: { code: -32603, message: 'too many requests' } }],
+      ['header not found', { error: { code: -32000, message: 'header not found' } }],
+      ['block not found', { error: { code: -32001, message: 'block not found' } }],
+      ['node-side timeout', { error: { code: -32000, message: 'execution aborted (timeout = 5s)' } }],
+      ['out of gas', { error: { code: -32000, message: 'out of gas' } }],
+      ['HTTP 429', { http: 429 }],
+      ['HTTP 503', { http: 503 }],
+      ['no answer in time', 'hang'],
+    ])('is not a refusal: %s', async (_name, answer) => {
+      onCall = () => answer;
+      await expect(ask()).resolves.toBeNull();
+    });
+
+    it.each<[string, Reply, string]>([
+      ['data under code 3', { error: { code: 3, message: 'execution reverted', data: refused } }, 'NoRewardsAvailable()'],
+      ['data under code -32000', { error: { code: -32000, message: 'execution reverted', data: refused } }, 'NoRewardsAvailable()'],
+      ['data under code -32603', { error: { code: -32603, message: 'execution reverted', data: refused } }, 'NoRewardsAvailable()'],
+      ['empty data under code 3', { error: { code: 3, message: 'execution reverted', data: '0x' } }, 'no reason given'],
+      ['no data under code 3', { error: { code: 3, message: 'execution reverted' } }, 'no reason given'],
+      ['no data under code -32000', { error: { code: -32000, message: 'execution reverted' } }, 'no reason given'],
+    ])('is a refusal: %s', async (_name, answer, expected) => {
+      onCall = () => answer;
+      await expect(ask()).resolves.toContain(expected);
+    });
   });
 });

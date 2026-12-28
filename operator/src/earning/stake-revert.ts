@@ -2,6 +2,7 @@ import {
   BaseError,
   ContractFunctionRevertedError,
   formatUnits,
+  isHex,
   type Address,
   type Hex,
   type PublicClient,
@@ -39,25 +40,34 @@ export async function findStakeRevertReason(
     });
     return null;
   } catch (err) {
-    const reverted = err instanceof BaseError
-      ? err.walk((e) => e instanceof ContractFunctionRevertedError)
-      : null;
-    return reverted instanceof ContractFunctionRevertedError ? describe(reverted, call) : null;
+    if (!(err instanceof BaseError)) return null;
+    // viem raises ContractFunctionRevertedError for a node's own internal error
+    // (-32603) too, so the class alone proves nothing. Revert data does: at
+    // least an error selector.
+    const reverted = err.walk((e) => e instanceof ContractFunctionRevertedError);
+    if (
+      reverted instanceof ContractFunctionRevertedError &&
+      isHex(reverted.raw) && reverted.raw.length >= 10
+    ) {
+      return describe(reverted, reverted.raw, call);
+    }
+    // A revert without data comes under different codes, but in these words.
+    return /^execution reverted\b/i.test(err.details) ? 'execution reverted, no reason given' : null;
   }
 }
 
-function describe(reverted: ContractFunctionRevertedError, call: StakeCall): string {
+function describe(reverted: ContractFunctionRevertedError, raw: Hex, call: StakeCall): string {
   const { data } = reverted;
   // Selector only, never the full revert data: callers pull a transaction hash
   // out of bootstrap messages by looking for 32 bytes of hex.
-  if (!data) return reverted.reason ?? reverted.signature ?? 'no revert data';
+  if (!data) return raw.slice(0, 10);
 
   const args = (data.args ?? []) as readonly unknown[];
   const name = `${data.errorName}(${args.map(String).join(', ')})`;
   switch (data.errorName) {
     case 'UnauthorizedAccount':
       return `${name}: the stOLAS distributor does not allow master wallet ${call.master} to stake on ` +
-        `${call.args[0]}. Only the staking guard set on the distributor for that contract can add it.`;
+        `${call.args[0]}. Its staking guard for that contract, or its owner, decides who may.`;
     case 'Overflow':
       return `${name}: the stOLAS distributor needs ${formatUnits(args[0] as bigint, 18)} OLAS to stake a ` +
         `service and holds ${formatUnits(args[1] as bigint, 18)}.`;

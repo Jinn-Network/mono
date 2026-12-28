@@ -21,7 +21,7 @@ name: release-tier-1
 #   A new operator cannot stake on Base mainnet. `distributor.stake()` reverts
 #   `UnauthorizedAccount(<master wallet>)`, because the stOLAS
 #   ExternalStakingDistributor (0x40abf47B926181148000DbCC7c8DE76A3a61a66f) now
-#   only accepts wallets added by a staking guard. Three more refusals wait
+#   turns away wallets missing from its access list. Three more refusals wait
 #   behind it; operator/src/contracts/addresses.ts lists them with their blocks.
 #   It is live third-party contract state, not fixable from this repo, and the
 #   failure message names the refusal. Do NOT "fix" T1.1 by weakening its
