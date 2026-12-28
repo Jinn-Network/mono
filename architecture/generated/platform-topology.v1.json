@@ -2177,7 +2177,8 @@
       "classification": "product",
       "dependencies": {
         "optional": [
-          "@coinbase/cdp-sdk"
+          "@coinbase/cdp-sdk",
+          "@lmoe/gliner-onnx"
         ],
         "peer": [],
         "runtime": [
@@ -2224,7 +2225,6 @@
           "@jinn-network/trust-core",
           "@jinn-network/trust-observation",
           "@jinn-network/trust-resolve",
-          "@lmoe/gliner-onnx",
           "@modelcontextprotocol/sdk",
           "@msgpack/msgpack",
           "@noble/curves",

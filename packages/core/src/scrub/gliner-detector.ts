@@ -126,7 +126,10 @@ export class GlinerPiiDetector implements PiiDetector {
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           throw new Error(
-            `GLiNER ONNX runtime unavailable (install @lmoe/gliner-onnx / onnxruntime-node): ${message}`,
+            'GLiNER ONNX runtime unavailable: the optional package @lmoe/gliner-onnx is not installed or does not load ' +
+              '(npm leaves it out when its install fails). To get it, set ONNXRUNTIME_NODE_INSTALL_CUDA=skip, which ' +
+              'skips a GPU download that detection does not use, and run the install again: ' +
+              `npm install -g @jinn-network/operator@<the version you run>. Import error: ${message}`,
           );
         }
         if (!mod.GLiNER1ONNXRuntime?.fromPretrained) {

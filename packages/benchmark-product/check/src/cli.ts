@@ -325,7 +325,7 @@ const READER_WORDING: readonly (readonly [RegExp, string])[] = [
   [/^verified Report payload does not match report\.json$/u, "the verified result's payload does not match report.json"],
   [/^verified Report identity is absent$/u, "the verified result's identity is absent"],
   [/^report trust keyId must equal didKey$/u, "the result's signing keyId must equal its didKey"],
-  [/^Report limitations carry the /u, "the result's limitations carry the "],
+  [/^Report limitations carry (the|an official-suite) /u, "the result's limitations carry $1 "],
   [/^Report limitations are not the exact disclosure derived from the sealed Run and rehearsal history$/u,
     "the result's limitations are not exactly the ones derived from the sealed Run and rehearsal history"],
   [/^claim rehearsal and verified Report disclosure disagree$/u, "the claim's rehearsal and the verified result's limitations disagree"],

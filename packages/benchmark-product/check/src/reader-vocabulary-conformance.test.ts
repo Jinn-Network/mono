@@ -83,8 +83,8 @@ import {
   isPlatformModule,
   refusalTemplateInventory,
   schemaParsesInSource,
+  type ReachedSchemaParse,
   type RefusalTemplate,
-  type SchemaParse,
 } from "./testing/refusal-templates.js";
 import type { PublicBundleVerificationResult, VerifiedPublicBundleSnapshot } from "./verify.js";
 
@@ -2485,9 +2485,14 @@ describe("refusal templates the reader's modules write", () => {
  * in the code it reaches (`schemaParses`), and each is recorded below with the guard that keeps it
  * from throwing on a reader's input, named where it is in the code. A call that joins the reader's
  * path fails here until it is recorded with its guard, and a recorded call the walk no longer
- * reaches fails too. The guard is recorded, not checked: a new caller of a recorded call, or a guard
- * removed from around one, leaves the list as it is, so a change to a guard's code means re-reading
- * its record here. A call no guard covers is recorded as `unguarded`, with the issue that owns it.
+ * reaches fails too.
+ *
+ * Two parts of a guard are checked (#5423). A call recorded as "caught with fixed words" fails here
+ * once an error it throws can land anywhere but in a `catch` that does not bind it. And a record
+ * lists the reached call sites that lead to its call, so one that joins or leaves fails here until
+ * the guard is read again and the list updated. The rest of a guard is prose: a `safeParse` removed
+ * from ahead of a call, or a call site that passes something else, leaves the record as it is. A call
+ * no guard covers is recorded as `unguarded`, with the issue that owns it.
  */
 const PARSE_GUARDS = {
   "admitted first":
@@ -2513,9 +2518,68 @@ interface RecordedParse {
   readonly guard: keyof typeof PARSE_GUARDS;
   /** Where the guard is in the code, for a reader who checks it. */
   readonly by: string;
+  /** The reached call sites that lead to it, as `ReachedSchemaParse.callers` lists them; none when omitted. */
+  readonly callers?: readonly string[];
 }
 
 const RECORDS = "benchmarking/records/src";
+const AGGREGATE = "benchmarking/aggregate/src";
+
+/** The call sites that lead to `cellKey`, which three recorded calls share. */
+const CELL_KEY_CALLERS = [
+  `${AGGREGATE}/binary-instrument-method.ts · computeBinaryInstrumentQualification · resolveBinaryInstrumentReduction`,
+  `${AGGREGATE}/binary-instrument-method.ts · resolveBinaryInstrumentReduction · reduceBinaryInstrumentReplicates`,
+  `${AGGREGATE}/binary-instrument.ts · reduceBinaryInstrumentReplicates · cellKey`,
+  `${AGGREGATE}/binary-instrument.ts · reduceBinaryInstrumentReplicates · validateExactSubject`,
+  `${AGGREGATE}/binary-instrument.ts · validateExactSubject · sealMatrix`,
+  `${AGGREGATE}/paired-majority-delta-method.ts · computePairedMajorityDelta · resolveBinaryInstrumentReduction`,
+  `${AGGREGATE}/pairwise-disagreement-method.ts · computePairwiseDisagreement · resolveBinaryInstrumentReduction`,
+  `${AGGREGATE}/registry.ts · (module) · compute`,
+  `${AGGREGATE}/registry.ts · (module) · createMethodRegistry`,
+  `${AGGREGATE}/registry.ts · (module) · registry`,
+  `${AGGREGATE}/registry.ts · (module) · sealMatrix`,
+  `${AGGREGATE}/registry.ts · (module) · subjectScopedMethod`,
+  `${AGGREGATE}/registry.ts · createMethodRegistry · METHODS`,
+  `${AGGREGATE}/registry.ts · subjectScopedMethod · compute`,
+  `${AGGREGATE}/registry.ts · subjectScopedMethod · sealMatrix`,
+  `${AGGREGATE}/report.ts · checkResolvedComparability · sealMatrix`,
+  `${AGGREGATE}/report.ts · deriveDisclosures · parseExactMatrix`,
+  `${AGGREGATE}/report.ts · parseExactMatrix · parseMatrix`,
+  `${AGGREGATE}/report.ts · parseExactMatrix · sealMatrix`,
+  `${AGGREGATE}/report.ts · verifyReport · checkResolvedComparability`,
+  `${AGGREGATE}/report.ts · verifyReport · compute`,
+  `${AGGREGATE}/report.ts · verifyReport · deriveDisclosures`,
+  `${AGGREGATE}/report.ts · verifyReport · parseExactMatrix`,
+  `${AGGREGATE}/report.ts · verifyReport · registry`,
+  "benchmarking/interop/src/export/static-bundle.ts · exportStaticBundle · sealMatrix",
+  `${RECORDS}/matrix/schema.ts · (module) · computeCellKey`,
+  `${RECORDS}/matrix/schema.ts · parseMatrix · MatrixRecordSchema`,
+  `${RECORDS}/matrix/schema.ts · sealMatrix · MatrixRecordSchema`,
+  `${RECORDS}/run/cells.ts · expectedCellSet · cellKey`,
+  "benchmarking/run/src/assemble.ts · assembleMatrix · assembleMatrixForProcedure",
+  "benchmarking/run/src/assemble.ts · assembleMatrixForProcedure · expectedCellSet",
+  "benchmarking/run/src/assemble.ts · assembleMatrixForProcedure · parseMatrix",
+  "benchmarking/run/src/assemble.ts · assembleMatrixForProcedure · sealMatrix",
+  "benchmarking/run/src/verify.ts · verifyMatrix · assembleMatrix",
+  "profile/suite-evidence.ts · accountSuiteArmCells · cellKey",
+  "profile/suite-evidence.ts · assessArmRunComplete · accountSuiteArmCells",
+  "profile/suite-evidence.ts · assessArmRunComplete · atifOnRetainedJob",
+  "profile/suite-evidence.ts · assessArmRunComplete · rewardJsonOnRetainedJob",
+  "profile/suite-evidence.ts · atifOnRetainedJob · judgedTrialDirectories",
+  "profile/suite-evidence.ts · deriveSuiteComparabilityFromEvidence · accountSuiteArmCells",
+  "profile/suite-evidence.ts · deriveSuiteComparabilityFromEvidence · assessArmRunComplete",
+  "profile/suite-evidence.ts · deriveSuiteComparabilityFromEvidence · harborArmEvidencePaths",
+  "profile/suite-evidence.ts · harborArmEvidencePaths · judgedTrialDirectories",
+  "profile/suite-evidence.ts · judgedTrialDirectories · cellKey",
+  "profile/suite-evidence.ts · resolveCarriedSuite · deriveSuiteComparabilityFromEvidence",
+  "profile/suite-evidence.ts · rewardJsonOnRetainedJob · judgedTrialDirectories",
+  "verify.ts · verifyPublicBundleSnapshot · expectedCellSet",
+  "verify.ts · verifyPublicBundleSnapshot · exportStaticBundle",
+  "verify.ts · verifyPublicBundleSnapshot · parseMatrix",
+  "verify.ts · verifyPublicBundleSnapshot · resolveCarriedSuite",
+  "verify.ts · verifyPublicBundleSnapshot · verifyMatrix",
+  "verify.ts · verifyPublicBundleSnapshot · verifyReport",
+];
 
 /** Every `.parse()` of a schema in the code the walk reaches, with the guard that keeps it from throwing. */
 const RECORDED_PARSES: readonly RecordedParse[] = [
@@ -2524,6 +2588,10 @@ const RECORDED_PARSES: readonly RecordedParse[] = [
     guard: "admitted first",
     by: "`RunRecordSchema` safeParses this extension with this schema, so `parseRun` refuses a Run whose extension it"
       + " would not admit, and the one reached call, `readRunAnchorIntentExtension(run)` in verify.ts, reads that parsed Run.",
+    callers: [
+      `${RECORDS}/anchor-intent-extension.ts · readRunAnchorIntentExtension · runAnchorIntentExtension`,
+      "verify.ts · verifyPublicBundleSnapshot · readRunAnchorIntentExtension",
+    ],
   },
   {
     module: `${RECORDS}/disclosure-extension.ts`, within: "reportDisclosureExtension", call: "ReportDisclosureExtensionSchema.parse(value)",
@@ -2531,18 +2599,35 @@ const RECORDED_PARSES: readonly RecordedParse[] = [
     by: "`ReportRecordSchema` does not check this extension, so verify.ts does (#5418): on a bundle that carries a"
       + " disclosure record, it safeParses the Report's extension with this schema and refuses with `report.json carries"
       + " …` when it does not admit it, before the one reached call, `readReportDisclosureExtension(report)`, reads it.",
+    callers: [
+      `${RECORDS}/disclosure-extension.ts · readReportDisclosureExtension · reportDisclosureExtension`,
+      "verify.ts · verifyPublicBundleSnapshot · readReportDisclosureExtension",
+    ],
   },
   {
     module: `${RECORDS}/publication-extension.ts`, within: "runPublicationExtension", call: "RunPublicationExtensionSchema.parse(value)",
     guard: "admitted first",
     by: "`RunRecordSchema` safeParses this extension with this schema, so `parseRun` refuses a Run whose extension it"
-      + " would not admit, and both reached calls, `readRunPublicationExtension(run)` in verify.ts, read that parsed Run.",
+      + " would not admit, and all three reached calls, `readRunPublicationExtension(run)` in verify.ts, read that parsed Run.",
+    callers: [
+      `${RECORDS}/publication-extension.ts · readRunPublicationExtension · runPublicationExtension`,
+      "verify.ts · verifyPublicBundleSnapshot · readRunPublicationExtension",
+      "verify.ts · verifyPublicBundleSnapshot · readRunPublicationExtension",
+      "verify.ts · verifyPublicBundleSnapshot · readRunPublicationExtension",
+    ],
   },
   {
     module: `${RECORDS}/publication-extension.ts`, within: "matrixPublicationExtension", call: "MatrixPublicationExtensionSchema.parse(value)",
     guard: "not called",
     by: "Its one reached caller, `withMatrixPublicationExtension`, runs only when `assembleMatrixForProcedure` is given"
       + " an accounting descriptor, and the reader reaches that through `verifyMatrix` and `assembleMatrix`, which pass none.",
+    callers: [
+      `${RECORDS}/publication-extension.ts · withMatrixPublicationExtension · matrixPublicationExtension`,
+      "benchmarking/run/src/assemble.ts · assembleMatrix · assembleMatrixForProcedure",
+      "benchmarking/run/src/assemble.ts · assembleMatrixForProcedure · withMatrixPublicationExtension",
+      "benchmarking/run/src/verify.ts · verifyMatrix · assembleMatrix",
+      "verify.ts · verifyPublicBundleSnapshot · verifyMatrix",
+    ],
   },
   {
     module: `${RECORDS}/run/cells.ts`, within: "cellKey", call: "TaskDigestHexSchema.parse(taskDigestHex)",
@@ -2550,26 +2635,36 @@ const RECORDED_PARSES: readonly RecordedParse[] = [
     by: "`expectedCellSet` passes a Benchmark item's task digest, which `parseBenchmark` admits with"
       + " `LowercaseSha256HexSchema`, the same schema; `MatrixRecordSchema` calls it only after its own `safeParse` of"
       + " the cell's digest; `reduceBinaryInstrumentReplicates` passes a Matrix cell's digest after"
-      + " `validateExactSubject` seals that Matrix through `MatrixRecordSchema`.",
+      + " `validateExactSubject` seals that Matrix through `MatrixRecordSchema`; suite-evidence.ts passes a suite"
+      + " item's `taskSha256`, which `SuiteProtocolSelectionSchema` holds to the same 64 lowercase hex digits.",
+    callers: CELL_KEY_CALLERS,
   },
   {
     module: `${RECORDS}/run/cells.ts`, within: "cellKey", call: "ArmIdSchema.parse(armId)",
     guard: "admitted first",
     by: "`expectedCellSet` passes a Run arm's id, which `parseRun` admits with this schema; `MatrixRecordSchema` calls"
       + " it only after its own `safeParse` of the cell's arm id; `reduceBinaryInstrumentReplicates` passes a Matrix"
-      + " cell's arm id after `validateExactSubject` seals that Matrix through `MatrixRecordSchema`.",
+      + " cell's arm id after `validateExactSubject` seals that Matrix through `MatrixRecordSchema`; suite-evidence.ts"
+      + " passes the arm ids of the Run `parseRun` admitted.",
+    callers: CELL_KEY_CALLERS,
   },
   {
     module: `${RECORDS}/run/cells.ts`, within: "cellKey", call: "ReplicateSchema.parse(replicate)",
     guard: "admitted first",
     by: "`expectedCellSet` counts from 1 to the Run's `replicates`, which `parseRun` admits with this schema;"
       + " `MatrixRecordSchema` calls it only after its own `safeParse` of the cell's replicate;"
-      + " `reduceBinaryInstrumentReplicates` counts from 1 to its `k`, which it refuses unless an odd positive safe integer.",
+      + " `reduceBinaryInstrumentReplicates` counts from 1 to its `k`, which it refuses unless an odd positive safe integer;"
+      + " suite-evidence.ts counts from 1 to the suite's `replicates`, which `SuiteProtocolSelectionSchema` holds to a"
+      + " safe integer.",
+    callers: CELL_KEY_CALLERS,
   },
   {
     module: `${RECORDS}/run/cells.ts`, within: "cellIdempotencyKey", call: "RunDigestSchema.parse(runDigest)",
     guard: "computed by the reader",
     by: "Its one reached call, in verify.ts, passes `sha256:` and the SHA-256 the reader took over run.json's bytes.",
+    callers: [
+      "verify.ts · verifyPublicBundleSnapshot · cellIdempotencyKey",
+    ],
   },
   {
     module: `${RECORDS}/task-selection.ts`, within: "runTaskSelectionExtension", call: "RunTaskSelectionExtensionSchema.parse(value)",
@@ -2577,35 +2672,79 @@ const RECORDED_PARSES: readonly RecordedParse[] = [
     by: "`RunRecordSchema` safeParses this extension with this schema, so `parseRun` refuses a Run whose extension it"
       + " would not admit, and every reached call goes through `declaredTaskSelectionMode`, whose callers pass that"
       + " parsed Run. That function's `catch` prints the caught message, so this guard is the one that holds.",
+    callers: [
+      `${RECORDS}/task-selection.ts · readRunTaskSelectionExtension · runTaskSelectionExtension`,
+      `${RECORDS}/task-selection.ts · readTaskSelectionMode · readRunTaskSelectionExtension`,
+      "profile/claim-consistency.ts · assertClaimConsistency · buildClaimPackage",
+      "profile/claim.ts · buildClaimPackage · deriveClaimTaskSelection",
+      "profile/task-selection.ts · assertTaskSelectionConsistency · taskSelectionContradiction",
+      "profile/task-selection.ts · assertTaskSelectionDeclaration · declaredTaskSelectionMode",
+      "profile/task-selection.ts · declaredTaskSelectionMode · readTaskSelectionMode",
+      "profile/task-selection.ts · deriveClaimTaskSelection · declaredTaskSelectionMode",
+      "profile/task-selection.ts · taskSelectionContradiction · declaredTaskSelectionMode",
+      "verify.ts · verifyPublicBundleSnapshot · assertClaimConsistency",
+      "verify.ts · verifyPublicBundleSnapshot · assertTaskSelectionConsistency",
+      "verify.ts · verifyPublicBundleSnapshot · assertTaskSelectionDeclaration",
+    ],
   },
   {
     module: "comparison.ts", within: "taskProjection", call: "TaskSpecificationSchema.parse(exactJson(bytes, `Task ${digest}`))",
     guard: "admitted first",
     by: "`derivePublicComparison` parses the Task of each Benchmark item, and verify.ts has already read each of those"
       + " Tasks with `parseRecord(taskBytes, TaskSpecificationSchema, …)` over the expected cells, which cover every item.",
+    callers: [
+      "comparison.ts · derivePublicComparison · taskProjection",
+      "verify.ts · verifyPublicBundleSnapshot · derivePublicComparison",
+    ],
   },
   {
     module: "comparison.ts", within: "officialSuiteTaskProjection", call: "TaskSpecificationSchema.parse(exactJson(bytes, `Task ${digest}`))",
     guard: "admitted first",
     by: "`derivePublicComparison` parses the Task of each Benchmark item, and verify.ts has already read each of those"
       + " Tasks with `parseRecord(taskBytes, TaskSpecificationSchema, …)` over the expected cells, which cover every item.",
+    callers: [
+      "comparison.ts · derivePublicComparison · officialSuiteTaskProjection",
+      "verify.ts · verifyPublicBundleSnapshot · derivePublicComparison",
+    ],
   },
   {
     module: "identity/domain-binding.ts", within: "domainBindingStatementBytes", call: "DomainBindingStatementSchema.parse(statement)",
     guard: "admitted first",
     by: "Its one reached caller, `verifyDomainBinding`, passes the statement of a document"
       + " `DomainBindingDocumentSchema.safeParse` admitted, and that schema is this one with `signature` added.",
+    callers: [
+      "cli.ts · runVerifierCli · verifyDomainBinding",
+      "identity/domain-binding.ts · verifyDomainBinding · domainBindingStatementBytes",
+    ],
   },
   {
     module: "profile/pinning-evidence.ts", within: "parseRunPinningEvidenceArtifact", call: "RunPinningEvidenceSchema.parse(value)",
     guard: "caught with fixed words",
     by: "Its one reached call, in verify.ts, refuses with `run-pinning evidence … is invalid` on any throw.",
+    callers: [
+      "verify.ts · verifyPublicBundleSnapshot · parseRunPinningEvidenceArtifact",
+    ],
+  },
+  {
+    module: "profile/suite-evidence.ts", within: "suiteSelectionBytes", call: "SuiteProtocolSelectionSchema.parse(suite)",
+    guard: "admitted first",
+    by: "Its one reached caller, `resolveCarriedSuite`, passes the suite `readRegisteredSuiteSelection` returned, which"
+      + " it safeParsed with this schema for a Harbor or Pier selection, and inside the manifest with this union's"
+      + " member for the protocol for the others, and refuses with `… is not a …` when it does not admit it.",
+    callers: [
+      "profile/suite-evidence.ts · resolveCarriedSuite · suiteSelectionBytes",
+      "verify.ts · verifyPublicBundleSnapshot · resolveCarriedSuite",
+    ],
   },
   {
     module: "task-execution/profiles/src/documents/evaluation-task-1.0.ts", within: "deriveEvaluationTask",
     call: "ResourceDescriptorSchema.parse(input.admissionReceipt)",
     guard: "not called",
     by: "It parses `admissionReceipt` only when one is passed, and neither reached call, both in verify.ts, passes one.",
+    callers: [
+      "verify.ts · verifyPublicBundleSnapshot · deriveEvaluationTask",
+      "verify.ts · verifyPublicBundleSnapshot · deriveEvaluationTask",
+    ],
   },
   {
     module: "verify.ts", within: "verifyPublicBundleSnapshot", call: "BundleV4TrustSchema.parse(trust)",
@@ -2630,21 +2769,35 @@ function parseKey(entry: { readonly module: string; readonly within: string; rea
   return `${entry.module} · ${entry.within} · ${entry.call}`;
 }
 
+/** What `left` holds beyond `right`, counting repeats. */
+function beyond(left: readonly string[], right: readonly string[]): string[] {
+  const rest = [...right];
+  return left.filter((item) => {
+    const index = rest.indexOf(item);
+    if (index >= 0) rest.splice(index, 1);
+    return index < 0;
+  });
+}
+
 /** What differs between the walk's calls and the recorded ones. Two calls alike are two entries. */
-function parseLedgerDifferences(observed: readonly SchemaParse[], recorded: readonly RecordedParse[]): string[] {
-  const remaining = new Map<string, number>();
-  for (const entry of recorded) remaining.set(parseKey(entry), (remaining.get(parseKey(entry)) ?? 0) + 1);
+function parseLedgerDifferences(observed: readonly ReachedSchemaParse[], recorded: readonly RecordedParse[]): string[] {
+  const remaining = [...recorded];
   const diffs: string[] = [];
   for (const call of observed) {
     const key = parseKey(call);
-    const left = remaining.get(key) ?? 0;
-    if (left > 0) remaining.set(key, left - 1);
-    else diffs.push(`unrecorded schema parse (record the guard that keeps it from throwing on a reader's input): ${key} (line ${call.line})`);
+    const index = remaining.findIndex((entry) => parseKey(entry) === key);
+    if (index < 0) {
+      diffs.push(`unrecorded schema parse (record the guard that keeps it from throwing on a reader's input): ${key} (line ${call.line})`);
+      continue;
+    }
+    const [entry] = remaining.splice(index, 1);
+    if (entry!.guard === "caught with fixed words" && !call.caught) {
+      diffs.push(`recorded as caught with fixed words, but its error can escape or be read by a \`catch\`: ${key} (line ${call.line})`);
+    }
+    for (const caller of beyond(call.callers, entry!.callers ?? [])) diffs.push(`new call site leads to a recorded schema parse (read its guard again): ${key} from ${caller}`);
+    for (const caller of beyond(entry!.callers ?? [], call.callers)) diffs.push(`recorded call site no longer leads to the schema parse: ${key} from ${caller}`);
   }
-  for (const [key, left] of remaining) {
-    for (let index = 0; index < left; index += 1) diffs.push(`stale recorded schema parse (the walk no longer reaches it): ${key}`);
-  }
-  return diffs;
+  return [...diffs, ...remaining.map((entry) => `stale recorded schema parse (the walk no longer reaches it): ${parseKey(entry)}`)];
 }
 
 describe("schema parses on the reader's path", () => {
@@ -2704,9 +2857,10 @@ describe("schema parses on the reader's path", () => {
   });
 
   test("a schema parse that joins the reader's path fails until it is recorded", () => {
-    const added: SchemaParse = { module: "verify.ts", line: 1, within: "verifyPublicBundleSnapshot", call: "BundleManifestSchema.parse(raw)" };
+    const inline = { module: "verify.ts", within: "verifyPublicBundleSnapshot", caught: false, callers: [] };
+    const added: ReachedSchemaParse = { ...inline, line: 1, call: "BundleManifestSchema.parse(raw)" };
     // A second call written like a recorded one is a call of its own.
-    const twin: SchemaParse = { module: "verify.ts", line: 2, within: "verifyPublicBundleSnapshot", call: "BundleV4TrustSchema.parse(trust)" };
+    const twin: ReachedSchemaParse = { ...inline, line: 2, call: "BundleV4TrustSchema.parse(trust)" };
     expect(parseLedgerDifferences([...calls, added, twin], RECORDED_PARSES)).toEqual([
       "unrecorded schema parse (record the guard that keeps it from throwing on a reader's input):"
         + " verify.ts · verifyPublicBundleSnapshot · BundleManifestSchema.parse(raw) (line 1)",
@@ -2717,5 +2871,25 @@ describe("schema parses on the reader's path", () => {
     expect(parseLedgerDifferences(gone, RECORDED_PARSES)).toEqual([
       `stale recorded schema parse (the walk no longer reaches it): ${RECORDS}/run/cells.ts · cellIdempotencyKey · RunDigestSchema.parse(runDigest)`,
     ]);
+  });
+
+  // #5423.
+  test("a recorded call that loses its `catch`, or whose call sites change, fails", () => {
+    const changed = (within: string, change: Partial<ReachedSchemaParse>): string[] =>
+      parseLedgerDifferences(calls.map((call) => (call.within === within ? { ...call, ...change } : call)), RECORDED_PARSES);
+    const pinning = "profile/pinning-evidence.ts · parseRunPinningEvidenceArtifact · RunPinningEvidenceSchema.parse(value)";
+    const caller = "verify.ts · verifyPublicBundleSnapshot · parseRunPinningEvidenceArtifact";
+    expect(changed("parseRunPinningEvidenceArtifact", { caught: false })).toEqual([
+      expect.stringContaining(`its error can escape or be read by a \`catch\`: ${pinning} (line `),
+    ]);
+    // A second call written like the recorded one is a call site of its own.
+    expect(changed("parseRunPinningEvidenceArtifact", { callers: [caller, caller] })).toEqual([
+      `new call site leads to a recorded schema parse (read its guard again): ${pinning} from ${caller}`,
+    ]);
+    expect(changed("parseRunPinningEvidenceArtifact", { callers: [] })).toEqual([
+      `recorded call site no longer leads to the schema parse: ${pinning} from ${caller}`,
+    ]);
+    // `declaredTaskSelectionMode` catches this one and prints what it caught, so it does not count as caught.
+    expect(calls.find((call) => call.within === "runTaskSelectionExtension")?.caught).toBe(false);
   });
 });

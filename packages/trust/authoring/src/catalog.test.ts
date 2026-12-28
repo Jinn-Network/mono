@@ -1272,3 +1272,116 @@ describe("authorCatalog re-authoring a catalog that holds revocations", () => {
     expect(result.carriedRevocations).toEqual([]);
   });
 });
+
+/**
+ * The catalog holds each entry's digest and sealed envelope, and a verifier reads the key, Agent and
+ * anchors from the envelope. Every writer must therefore refuse an entry whose own fields say
+ * otherwise (#5419). Each case starts from entries the writer accepts.
+ */
+describe.each(["authorCatalog", "appendOperator", "rebindRoles"] as const)("%s reads each entry from its sealed envelope", (writer) => {
+  const ROLES = ["solver-delivery", "solver-settlement"] as const;
+  const AGENT = writer === "appendOperator" ? AGENT_B : AGENT_A;
+  /** The anchor the write declares; genesis declared ANCHOR_A, and for a rebind Agent B's join ANCHOR_C. */
+  const ANCHOR = ANCHOR_B;
+
+  async function setup() {
+    const { root, path: catalogPath, authority } = await genesis();
+    if (writer === "rebindRoles") {
+      // Agent B joins first, so the policy accepts both Agents and only the envelope tells them apart.
+      await appendOperator({
+        catalogPath,
+        authority,
+        newBindings: await bindingsFor({
+          root, label: "b-solver", agent: AGENT_B, roles: ROLES, anchorDigest: ANCHOR_C, validFrom: TIME_B,
+        }),
+        newAnchor: declaration(ANCHOR_C, "ef"),
+        refreshBy: REFRESH_BY,
+      });
+    }
+    const authored = (anchorDigest: `sha256:${string}`) => bindingsFor({
+      root, label: "written", agent: AGENT, roles: ROLES, anchorDigest, validFrom: TIME_B,
+    });
+    const path = writer === "authorCatalog" ? join(root, "written.json") : catalogPath;
+    const anchor = declaration(ANCHOR, "cd");
+    const write = (entries: readonly SealedBindingEntry[]): Promise<unknown> => {
+      switch (writer) {
+        case "authorCatalog":
+          return authorCatalog({
+            path,
+            authority,
+            purposes: completePolicyPurposes({ roleAgents: entries.map(({ role, agent }) => ({ role, agent })) }),
+            refreshBy: REFRESH_BY,
+            bindings: entries,
+            anchors: [anchor],
+          });
+        case "appendOperator":
+          return appendOperator({ catalogPath: path, authority, newBindings: entries, newAnchor: anchor, refreshBy: REFRESH_BY });
+        case "rebindRoles":
+          return rebindRoles({ catalogPath: path, replacements: entries, anchor });
+      }
+    };
+    const contents = () => readFile(path).catch(() => undefined);
+    const before = await contents();
+    const refuses = async (entries: readonly SealedBindingEntry[], reason: RegExp): Promise<void> => {
+      await expect(write(entries)).rejects.toThrow(reason);
+      expect(await contents()).toEqual(before);
+      await expect(stat(`${path}.lock`)).rejects.toMatchObject({ code: "ENOENT" });
+    };
+    const signers = await openRoleSigners({
+      storePath: join(root, "written.enc.json"), password: PASSWORD, ownedRoles: ROLES, create: true,
+    });
+    /** `entry` with its record sealed again over `anchors`, and its digest the new record's. */
+    const resealed = async (entry: SealedBindingEntry, anchors: readonly string[]): Promise<SealedBindingEntry> => {
+      const { value } = validateKeyBinding(entry.envelopeBytes);
+      const { envelopeBytes } = await sealKeyBinding(
+        { ...value!, anchors: anchors.map((digest) => ({ digest })) },
+        signers.get(entry.role)!.dsseSigner,
+      );
+      return { ...entry, envelopeBytes, digest: recordDigest(envelopeBytes) };
+    };
+    return { authored, entries: await authored(ANCHOR), write, refuses, resealed };
+  }
+
+  it("writes the entries every case below starts from", async () => {
+    const { entries, write } = await setup();
+    await expect(write(entries)).resolves.toBeDefined();
+  });
+
+  it("refuses an entry whose digest is not its envelope's record digest, and writes nothing", async () => {
+    const { entries: [first, second], refuses } = await setup();
+    await refuses([{ ...first!, digest: ANCHOR_C }, second!], /is not the record digest of its sealed envelope/u);
+  });
+
+  it("refuses, rather than drops, an entry that repeats another entry's digest over a different envelope", async () => {
+    const { entries: [first, second], refuses } = await setup();
+    await refuses([first!, { ...second!, digest: first!.digest }], /is not the record digest of its sealed envelope/u);
+  });
+
+  it("refuses an entry whose anchorDigest its envelope does not reference, and writes nothing", async () => {
+    const { authored, entries: [, second], refuses } = await setup();
+    const [elsewhere] = await authored(ANCHOR_A);
+    await refuses([{ ...elsewhere!, anchorDigest: ANCHOR }, second!], new RegExp(`names anchor ${ANCHOR}, which its sealed`, "u"));
+  });
+
+  it("refuses an envelope that references an anchor beside the write's own, and writes nothing", async () => {
+    const { entries: [first, second], refuses, resealed } = await setup();
+    await refuses([await resealed(first!, [ANCHOR, ANCHOR_C]), second!], new RegExp(`undeclared anchor ${ANCHOR_C}`, "u"));
+  });
+
+  it("refuses an entry whose envelope is not a conforming sealed KeyBinding, and writes nothing", async () => {
+    const { entries: [first, second], refuses } = await setup();
+    const envelopeBytes = new TextEncoder().encode("not an envelope");
+    const reason = /is not a conforming sealed KeyBinding/u;
+    await refuses([{ ...first!, envelopeBytes, digest: recordDigest(envelopeBytes) }, second!], reason);
+    // Under a digest another entry holds, it is refused rather than dropped as a repeat.
+    await refuses([first!, { ...second!, envelopeBytes, digest: first!.digest }], reason);
+  });
+
+  it.each([
+    ["keyId", (entry: SealedBindingEntry, other: SealedBindingEntry) => ({ ...entry, keyId: other.keyId })],
+    ["agent", (entry: SealedBindingEntry) => ({ ...entry, agent: AGENT === AGENT_A ? AGENT_B : AGENT_A })],
+  ] as const)("refuses an entry whose %s is not its envelope's, and writes nothing", async (_field, tamper) => {
+    const { entries: [first, second], refuses } = await setup();
+    await refuses([tamper(first!, second!), second!], /names key .* but its sealed envelope binds key/u);
+  });
+});
