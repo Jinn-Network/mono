@@ -96,7 +96,8 @@ export interface ScrubCaptureSpansOptions {
 
 /**
  * Seller-side scrub for capture spans, applied at publish time before the
- * capture trajectory is uploaded. Runs each span's attributes through the
+ * capture trajectory is uploaded. Rejects first when a configured detector
+ * cannot run, whatever the spans hold. Runs each span's attributes through the
  * pipeline, replacing them with the scrubbed values, and unions the pipeline's
  * redactions into the span's existing `redactedKeys`. Unlike
  * {@link scrubSpansForEmit} it does NOT touch events or inject a hash chain —
@@ -109,6 +110,7 @@ export async function scrubCaptureSpans<T extends ScrubbableCaptureSpan>(
   pipeline: ScrubPipeline,
   opts: ScrubCaptureSpansOptions = {},
 ): Promise<T[]> {
+  await pipeline.assertReady();
   const out: T[] = [];
   for (const span of spans) {
     const result = await pipeline.run(span.attributes ?? {});

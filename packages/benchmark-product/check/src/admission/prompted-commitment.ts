@@ -34,7 +34,7 @@ export function parseScreeningSampleCommitmentBytes(bytes: Uint8Array): Screenin
     throw new TypeError("screening sample commitment is not UTF-8 JSON");
   }
   const parsed = ScreeningSampleCommitmentSchema.safeParse(input);
-  if (!parsed.success) throw new TypeError(`screening sample commitment failed its closed schema: ${parsed.error.message}`);
+  if (!parsed.success) throw new TypeError("screening sample commitment matches neither of its two accepted record forms");
   const canonical = canonicalJsonBytes(parsed.data);
   const expected = "candidateItemDigests" in parsed.data
     ? new Uint8Array([...canonical, 0x0a])

@@ -55,4 +55,6 @@ export interface Detector {
   readonly name: string;
   readonly version: string;
   detect(attributes: Record<string, unknown>): Finding[] | Promise<Finding[]>;
+  /** Rejects when the detector cannot run. Absent on detectors that always can. */
+  assertReady?(): Promise<void>;
 }
