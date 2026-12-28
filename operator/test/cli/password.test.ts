@@ -68,6 +68,20 @@ describe('resolveCliPassword', () => {
     expect(r.ok === false && r.message).toContain('--password-fd');
   });
 
+  // #5453: a verb that prints only this message must still say which option failed.
+  it('names --password-fd and keeps the reason when its descriptor cannot be read', () => {
+    const path = join(fakeHome, 'pw');
+    writeFileSync(path, 'on-the-descriptor\n');
+    const fd = openSync(path, 'r');
+    closeSync(fd);
+    const r = resolveCliPassword(['--password-fd', String(fd)], { HOME: fakeHome, JINN_PASSWORD: 'secret' }, {});
+    expect(r.ok).toBe(false);
+    const message = r.ok ? '' : r.message;
+    expect(message).toContain('--password-fd');
+    expect(message).toContain('EBADF');
+    expect(message).not.toMatch(/on-the-descriptor|secret/u);
+  });
+
   function writePrimaryAndLegacy(primary: string | undefined, legacy: string | undefined): {
     earningDir: string;
     primaryPath: string;

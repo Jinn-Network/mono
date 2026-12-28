@@ -59,7 +59,13 @@ export function parsePasswordFdFromArgv(argv: string[]): number | undefined {
 }
 
 export function readPasswordFromFd(fd: number): string {
-  const buf = readFileSync(fd, { encoding: 'utf8' });
+  let buf: string;
+  try {
+    buf = readFileSync(fd, { encoding: 'utf8' });
+  } catch (e) {
+    // The value is left out: it is the password itself when one is passed here by mistake.
+    throw new Error(`Cannot read the --password-fd descriptor: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+  }
   return buf.replace(/\r?\n$/, '').trim();
 }
 
