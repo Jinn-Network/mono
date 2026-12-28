@@ -1235,8 +1235,9 @@ receipt retires, and the run resumes it.
 
 A recorded anchor that never reads back finalized, for example a transaction dropped after it
 mined, leaves every re-run waiting on it until `--finality-timeout-ms` runs out. The way forward
-keeps the receipt: re-run with `--resubmit-anchor`, which submits a fresh anchor for the act being
-resumed and records it in place of the old one, leaving the stores the receipt names as they were.
+keeps the receipt: re-run with `--resubmit-anchor`, which submits a fresh anchor for each act the
+rotation has left and records it in place of any the receipt names for that act, leaving the stores
+the receipt names as they were.
 It refuses when no rotation is unfinished, since a new rotation would retire the keys the config
 names. Use it only for an anchor that will not finalize: if the old one finalizes after all, the
 catalog never declares it, and for a revocation the retired key stops verifying from the fresh
@@ -1265,9 +1266,14 @@ is minted or anchored, and in the plan as well, rotate refuses when the agent EO
 retiring binding in one of them, and refuses a run receipt that exists but cannot be read
 (`run-receipt-unreadable`), rather than revoke in one catalog and leave the keys bound in the rest.
 A catalog no longer at the path the run receipt records is not read: the plan and the completion
-name it (`catalogsNotRead`), since a copy of it that binds the retired keys keeps them bound. The
-plan lists each other catalog with its revocation anchor digest and counts its anchor and finality
-wait, and the completion says to copy each catalog the run rewrote to every operator that holds it.
+name it (`catalogsNotRead`), since a copy of it that binds the retired keys keeps them bound. To
+revoke them there, the operator puts that catalog back at the recorded path and runs `rotate` with
+the same `--role-sets` and `--retiring-store <family>=<the retired store>` for each family, which
+revokes them in every recorded catalog that still binds them; the completion and the `--human` plan
+print that command. When different agent EOAs vouched for the keys in different catalogs, no single
+`rotate` run can revoke them in all of them yet, and rotate refuses as above. The plan lists each
+other catalog with its revocation anchor digest and counts its anchor and finality wait, and the
+completion says to copy each catalog the run rewrote to every operator that holds it.
 
 ## 5. Catalog governance
 

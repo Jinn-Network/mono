@@ -2737,6 +2737,14 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
   const elsewhere = recordedCatalogs(dir).filter((path, index, all) => !sameCatalogFile(path, catalogPath)
     && all.findIndex((other) => sameCatalogFile(other, path)) === index);
   const catalogsNotRead = elsewhere.filter((path) => !existsSync(path));
+  const notReadText = (path: string): string => `${receiptPath(dir)} records ${path}, which is not at that path`;
+  // The step that revokes the retired keys in such a catalog after this rotation, once it is back at
+  // its path. A receipt that records no retiring store, once its rotation wrote the config, leaves
+  // that store unknown here (above), so the step names none rather than the store now in use.
+  const revokeOnceBack = `jinn ceremony rotate --dir ${dir} --role-sets ${roleSets.join(',')} `
+    + `${roleSets.map((family) => `--retiring-store ${family}=${retiringStores[family] === newStores[family]
+      ? '<the store that rotation retired>'
+      : retiringStores[family]}`).join(' ')} --execute, adding any --config, --service-index or --rpc-url this run was given`;
   const otherTargets = elsewhere.filter((path) => existsSync(path)).flatMap((path) => {
     const other = catalogRecords(loadCatalogFile(ctx, path));
     const revoked = new Set(other.revocations
@@ -2754,7 +2762,9 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
       ctx,
       `${catalogPath} already revokes every binding of the keys in ${roleSets.map((family) => retiringStores[family]).join(', ')}`
         + `${elsewhere.length === catalogsNotRead.length ? '' : `, and no other catalog ${receiptPath(dir)} records binds them unrevoked`}: `
-        + 'there is nothing to finish.',
+        + 'there is nothing to finish.'
+        + catalogsNotRead.map((path) => ` ${notReadText(path)}, so this run did not read it. Put it back there and re-run `
+          + 'to revoke any binding of those keys in it.').join(''),
     );
   }
 
@@ -2790,8 +2800,9 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
           + `records init or join bound the keys in ${join(dir, 'identity')} in: ${cause instanceof Error ? cause.message : String(cause)}`,
         'A role binding is revoked only by the account that vouched for it. rotate revokes the retiring keys in every '
           + 'catalog the run receipt records, signing with one agent EOA, so it refuses before anything is minted or '
-          + 'anchored rather than leave them bound in one. Run rotate with the earning service (--service-index) whose EOA '
-          + 'ran init or join in each of those catalogs.',
+          + 'anchored rather than leave them bound in one. If one earning service\'s EOA ran init or join in every one of '
+          + 'those catalogs, run rotate with that service (--service-index). If different EOAs vouched for the keys in '
+          + 'different catalogs, no single rotate run can revoke them in all of them yet.',
       );
     }
   }
@@ -2914,8 +2925,9 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
         ...Object.entries(newStores).map(([family, path]) => `  ${family.padEnd(10)} ${path}`),
         '',
         ...catalogsNotRead.flatMap((path) => [
-          `${receiptPath(dir)} records ${path}, which is not at that path, so this run revokes nothing there: a copy of `
-            + 'it that binds the retiring keys keeps them bound.',
+          `${notReadText(path)}, so this run revokes nothing there: a copy of it that binds the retiring keys keeps them `
+            + `bound. To revoke them there, put that catalog back at ${path} before re-running with --execute. Or put it `
+            + `back once this rotation is complete and run ${revokeOnceBack}.`,
           '',
         ]),
         // A resumed rotation: what is left of it. Finishing a lost rotation: the checks above showed
@@ -3162,8 +3174,8 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
           `Copy ${catalogPath} to every other operator's trustRootsPath; the genesis digest did not move, so their configs need no edit.`,
           ...otherRevocations.map(({ catalogPath: path }) => `Copy ${path} to the trustRootsPath of every operator that holds it: it `
             + `now revokes the retired keys too. rotate bound their replacements in ${catalogPath} only.`),
-          ...catalogsNotRead.map((path) => `${receiptPath(dir)} records ${path}, which is not at that path, so rotate revoked `
-            + 'nothing there: a copy of it that binds the retired keys keeps them bound.'),
+          ...catalogsNotRead.map((path) => `${notReadText(path)}, so rotate revoked nothing there: a copy of it that binds `
+            + `the retired keys keeps them bound. To revoke them there, put that catalog back at ${path} and run ${revokeOnceBack}.`),
           'Restart every daemon: assertFresh makes a changed catalog under a running daemon a hard refusal.',
         ],
       },
@@ -3484,7 +3496,12 @@ Status:
   refuses when the agent EOA cannot revoke a retiring binding in one of them, and refuses a run
   receipt it cannot read (run-receipt-unreadable). A catalog no longer at the path the run receipt
   records is not read: the plan and the completion name it, since a copy of it that binds the
-  retired keys keeps them bound. Copy every catalog rotate rewrote to each operator that holds it.
+  retired keys keeps them bound. To revoke them there, put that catalog back at the recorded path
+  and run rotate with the same --role-sets and --retiring-store <family>=<the retired store> for
+  each family: it revokes them in every recorded catalog that still binds them. The completion and
+  the --human plan print that command. When different agent EOAs vouched for the keys in different
+  catalogs, no single rotate run can revoke them in all of them yet, and rotate refuses. Copy every
+  catalog rotate rewrote to each operator that holds it.
 
   A new rotation without --retiring-store (below) mints each new store at
   <dir>/identity/<family>.rotated-<stamp>.enc.json, <stamp> being the UTC second the run started.
@@ -3512,8 +3529,9 @@ Status:
   unrevoked under the agent EOA, another key for one of its roles that no configured store holds
   (another-key-bound), which is what a lost receipt leaves. If a recorded anchor never reads back
   finalized (a transaction dropped after it mined), each re-run waits on it until the finality
-  timeout: re-run with --resubmit-anchor, which sends a fresh anchor for the act being resumed and
-  records it in place of the old one, leaving the rest of the receipt as it was.
+  timeout: re-run with --resubmit-anchor, which sends a fresh anchor for each act the rotation has
+  left, records it in place of any the receipt names for that act, and leaves the rest of the
+  receipt as it was.
 
   If rotation.json is lost for good after identityStores was repointed, finish that rotation from the
   store it was retiring, which rotate leaves where it was (<dir>/identity/<family>.enc.json for a
@@ -3554,8 +3572,8 @@ Options (a flag marked "<verbs> only" is taken by those verbs alone, and any oth
                              Safe (default: the primary)
   --finality-timeout-ms <n>  init, join and rotate only: how long to wait for the finalized tag
                              (default 2700000, i.e. 45 min)
-  --resubmit-anchor          rotate only: send a fresh anchor for the act an unfinished rotation
-                             resumes, in place of a recorded one that never reads back finalized
+  --resubmit-anchor          rotate only: send a fresh anchor for each act an unfinished rotation
+                             has left, in place of a recorded one that never reads back finalized
   --retiring-store <family>=<path>
                              rotate only, once for each --role-sets family: the store a rotation
                              whose rotation.json was lost after the repoint was retiring

@@ -3032,6 +3032,8 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       expect(refusal.code).toBe('invalid_invocation');
       expect(String(refusal.message)).toContain(`cannot revoke the retiring bindings in ${h.catalogPath}`);
       expect(String(refusal.hint)).toContain('refuses before anything is minted or anchored');
+      // No service satisfies the hint here, since the two EOAs differ, and it says so.
+      expect(String(refusal.hint)).toContain('If different EOAs vouched for the keys in different catalogs, no single rotate run');
     }
     unchanged();
   });
@@ -3104,9 +3106,10 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
     expect(bindingsOf(h.catalogPath, retiredKeys).map(({ revoked }) => revoked)).toEqual(SOLVER_ROLES.map(() => true));
   });
 
-  it('names, in the plan and the completion, a catalog the run receipt records that is no longer at its path', async () => {
+  it('names, in the plan and the completion, a catalog the run receipt records that is no longer at its path, and a step that revokes there once it is back', async () => {
     const { h, second } = await joinedElsewhere();
-    const retiredKeys = await solverKeysIn(config(h).identityStores.solver!);
+    const retiredStore = config(h).identityStores.solver!;
+    const retiredKeys = await solverKeysIn(retiredStore);
     const moved = join(h.home, 'moved-trust.json');
     renameSync(h.catalogPath, moved);
 
@@ -3116,16 +3119,73 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       catalogsNotRead: [h.catalogPath],
       remaining: { otherRevocations: [], anchors: 2, finalityWaits: 2 },
     });
-    expect(await runHuman(h, rotateArgv(h, ['--human']))).toContain(`records ${h.catalogPath}, which is not at that path`);
+    const step = `jinn ceremony ${rotateArgv(h, ['--retiring-store', `solver=${retiredStore}`, '--execute']).join(' ')}`;
+    const text = await runHuman(h, rotateArgv(h, ['--human']));
+    expect(text).toContain(`records ${h.catalogPath}, which is not at that path`);
+    expect(text).toContain(`put that catalog back at ${h.catalogPath} before re-running with --execute`);
+    expect(text).toContain(step);
 
     const result = await run(h, rotateArgv(h, ['--execute']));
 
     expect(result).toMatchObject({ kind: 'ceremony_rotate_complete', otherCatalogs: [], catalogsNotRead: [h.catalogPath] });
-    expect((result.nextSteps as string[]).some((step) => step.includes(`records ${h.catalogPath}, which is not at that path`)))
-      .toBe(true);
+    const named = (result.nextSteps as string[]).find((next) => next.includes(`records ${h.catalogPath}, which is not at that path`));
+    expect(named).toContain(`put that catalog back at ${h.catalogPath} and run ${step}`);
     expect(bindingsOf(second.path, retiredKeys).map(({ revoked }) => revoked)).toEqual(SOLVER_ROLES.map(() => true));
     // What rotate could not reach still binds them.
     expect(bindingsOf(moved, retiredKeys).map(({ revoked }) => revoked)).toEqual(SOLVER_ROLES.map(() => false));
+
+    // The step, run while the catalog is still away, has nothing to revoke, and says what it did not read.
+    const stepArgv = step.split(' ').slice(2);
+    const refusal = await run(h, stepArgv);
+    expect(refusal.code).toBe('invalid_invocation');
+    expect(String(refusal.message)).toContain('there is nothing to finish');
+    expect(String(refusal.message)).toContain(`records ${h.catalogPath}, which is not at that path`);
+    expect(String(refusal.message)).toContain('Put it back there and re-run');
+
+    // Run with the catalog back at its path, it revokes the retired keys there, and only there.
+    renameSync(moved, h.catalogPath);
+    const configured = readFileSync(h.configPath);
+    const finished = await run(h, stepArgv);
+
+    expect(finished).toMatchObject({
+      kind: 'ceremony_rotate_complete',
+      rebindAnchor: null,
+      revocationAnchor: null,
+      otherCatalogs: [{ catalogPath: h.catalogPath }],
+      catalogsNotRead: [],
+    });
+    expect(bindingsOf(h.catalogPath, retiredKeys).map(({ revoked }) => revoked)).toEqual(SOLVER_ROLES.map(() => true));
+    expect(JSON.parse(readFileSync(h.configPath, 'utf-8'))).toEqual(JSON.parse(configured.toString('utf-8')));
+  });
+
+  it('names no store for that step when an older rotate\'s receipt records none and the config already names the new one', async () => {
+    const { h } = await joinedElsewhere();
+    renameSync(h.catalogPath, join(h.home, 'moved-trust.json'));
+    expect((await run(h, rotateArgv(h, ['--execute']))).kind).toBe('ceremony_rotate_complete');
+    // As a rotate that did not record `retiring` left it when stopped before its completion mark.
+    const { completedAt: _completedAt, retiring: _retiring, ...older } = rotationReceipt(h);
+    writeFileSync(join(h.dir, 'ceremony', 'rotation.json'), JSON.stringify(older));
+
+    const text = await runHuman(h, rotateArgv(h, ['--human']));
+
+    expect(text).toContain('--retiring-store solver=<the store that rotation retired>');
+    expect(text).not.toContain(`--retiring-store solver=${config(h).identityStores.solver!}`);
+  });
+
+  it('revokes in a catalog that was not at its path in the plan and is back before --execute, as the plan says', async () => {
+    const { h, second } = await joinedElsewhere();
+    const retiredKeys = await solverKeysIn(config(h).identityStores.solver!);
+    const moved = join(h.home, 'moved-trust.json');
+    renameSync(h.catalogPath, moved);
+    expect((await run(h, rotateArgv(h))).catalogsNotRead).toEqual([h.catalogPath]);
+    renameSync(moved, h.catalogPath);
+
+    const result = await run(h, rotateArgv(h, ['--execute']));
+
+    expect(result).toMatchObject({ kind: 'ceremony_rotate_complete', catalogsNotRead: [] });
+    for (const path of [second.path, h.catalogPath]) {
+      expect(bindingsOf(path, retiredKeys).map(({ revoked }) => revoked), path).toEqual(SOLVER_ROLES.map(() => true));
+    }
   });
 
   it('refuses a run receipt it cannot read, naming it, before anything is minted or anchored', async () => {
