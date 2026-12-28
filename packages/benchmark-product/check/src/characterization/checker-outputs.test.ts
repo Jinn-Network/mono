@@ -31,6 +31,9 @@ import { SIGNATURE_CASES } from "./testing/signature-cases.js";
 
 const EXPECTED_PATH = fileURLToPath(new URL("./testing/checker-outputs.expected.json", import.meta.url));
 const KIT_DIR = fileURLToPath(new URL("../../fixtures/public-bundle-conformance-v1/", import.meta.url));
+const PUBLISHED_V10_BUNDLE = fileURLToPath(
+  new URL("../../fixtures/published-bundle-v10-cli-0.1.1/bundle/", import.meta.url),
+);
 const UPDATE = process.env["CHECKER_CHARACTERIZATION_UPDATE"] === "1";
 
 const kit = JSON.parse(readFileSync(join(KIT_DIR, "manifest.json"), "utf8")) as {
@@ -58,6 +61,12 @@ describe("the public bundle conformance kit", () => {
   for (const { path } of [kit.golden, ...kit.fixtures]) {
     pin(`kit/${path}`, () => observeBundle(join(KIT_DIR, path)));
   }
+});
+
+// Bytes a published CLI wrote, not bytes this source tree can regenerate. A diff in this pin means
+// the checker now reads bundles that are already published differently (issue #5247).
+describe("a /10 bundle written by the published CLI", () => {
+  pin("published/v10-cli-0.1.1", () => observeBundle(PUBLISHED_V10_BUNDLE));
 });
 
 describe("signature and trust refusals the kit does not reach", () => {
