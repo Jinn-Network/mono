@@ -2536,7 +2536,7 @@ const RECORDED_PARSES: readonly RecordedParse[] = [
     module: `${RECORDS}/publication-extension.ts`, within: "runPublicationExtension", call: "RunPublicationExtensionSchema.parse(value)",
     guard: "admitted first",
     by: "`RunRecordSchema` safeParses this extension with this schema, so `parseRun` refuses a Run whose extension it"
-      + " would not admit, and both reached calls, `readRunPublicationExtension(run)` in verify.ts, read that parsed Run.",
+      + " would not admit, and all three reached calls, `readRunPublicationExtension(run)` in verify.ts, read that parsed Run.",
   },
   {
     module: `${RECORDS}/publication-extension.ts`, within: "matrixPublicationExtension", call: "MatrixPublicationExtensionSchema.parse(value)",
@@ -2550,21 +2550,25 @@ const RECORDED_PARSES: readonly RecordedParse[] = [
     by: "`expectedCellSet` passes a Benchmark item's task digest, which `parseBenchmark` admits with"
       + " `LowercaseSha256HexSchema`, the same schema; `MatrixRecordSchema` calls it only after its own `safeParse` of"
       + " the cell's digest; `reduceBinaryInstrumentReplicates` passes a Matrix cell's digest after"
-      + " `validateExactSubject` seals that Matrix through `MatrixRecordSchema`.",
+      + " `validateExactSubject` seals that Matrix through `MatrixRecordSchema`; suite-evidence.ts passes a suite"
+      + " item's `taskSha256`, which `SuiteProtocolSelectionSchema` holds to the same 64 lowercase hex digits.",
   },
   {
     module: `${RECORDS}/run/cells.ts`, within: "cellKey", call: "ArmIdSchema.parse(armId)",
     guard: "admitted first",
     by: "`expectedCellSet` passes a Run arm's id, which `parseRun` admits with this schema; `MatrixRecordSchema` calls"
       + " it only after its own `safeParse` of the cell's arm id; `reduceBinaryInstrumentReplicates` passes a Matrix"
-      + " cell's arm id after `validateExactSubject` seals that Matrix through `MatrixRecordSchema`.",
+      + " cell's arm id after `validateExactSubject` seals that Matrix through `MatrixRecordSchema`; suite-evidence.ts"
+      + " passes the arm ids of the Run `parseRun` admitted.",
   },
   {
     module: `${RECORDS}/run/cells.ts`, within: "cellKey", call: "ReplicateSchema.parse(replicate)",
     guard: "admitted first",
     by: "`expectedCellSet` counts from 1 to the Run's `replicates`, which `parseRun` admits with this schema;"
       + " `MatrixRecordSchema` calls it only after its own `safeParse` of the cell's replicate;"
-      + " `reduceBinaryInstrumentReplicates` counts from 1 to its `k`, which it refuses unless an odd positive safe integer.",
+      + " `reduceBinaryInstrumentReplicates` counts from 1 to its `k`, which it refuses unless an odd positive safe integer;"
+      + " suite-evidence.ts counts from 1 to the suite's `replicates`, which `SuiteProtocolSelectionSchema` holds to a"
+      + " safe integer.",
   },
   {
     module: `${RECORDS}/run/cells.ts`, within: "cellIdempotencyKey", call: "RunDigestSchema.parse(runDigest)",
@@ -2600,6 +2604,13 @@ const RECORDED_PARSES: readonly RecordedParse[] = [
     module: "profile/pinning-evidence.ts", within: "parseRunPinningEvidenceArtifact", call: "RunPinningEvidenceSchema.parse(value)",
     guard: "caught with fixed words",
     by: "Its one reached call, in verify.ts, refuses with `run-pinning evidence … is invalid` on any throw.",
+  },
+  {
+    module: "profile/suite-evidence.ts", within: "suiteSelectionBytes", call: "SuiteProtocolSelectionSchema.parse(suite)",
+    guard: "admitted first",
+    by: "Its one reached caller, `resolveCarriedSuite`, passes the suite `readRegisteredSuiteSelection` returned, which"
+      + " it safeParsed with this schema for a Harbor or Pier selection, and inside the manifest with this union's"
+      + " member for the protocol for the others, and refuses with `… is not a …` when it does not admit it.",
   },
   {
     module: "task-execution/profiles/src/documents/evaluation-task-1.0.ts", within: "deriveEvaluationTask",
