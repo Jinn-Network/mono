@@ -8,7 +8,7 @@ import { allocateAnvilPort } from './port-allocator.js';
 export interface SpawnAnvilOpts {
   /** Fork source (default: BASE_RPC_URL env → mainnet.base.org). */
   forkUrl?: string;
-  /** Pin fork at a specific block; defaults to tip. */
+  /** Pin fork at a specific block; defaults to `FORK_BLOCKS_BEHIND_HEAD` behind the tip. */
   forkBlock?: number;
   /** Suppress anvil stdout. Default: true. */
   silent?: boolean;
@@ -39,6 +39,14 @@ export interface AnvilHarness extends ChainTestHarness {
 }
 
 /**
+ * How far behind the reported head an unpinned fork starts. A public RPC address
+ * is served by several nodes, and one that has not reached the newest block yet
+ * answers `-32001 block not found`, which makes anvil exit (#5468). Five Base
+ * blocks are 10 seconds, so the forked chain's clock stays close to wall clock.
+ */
+const FORK_BLOCKS_BEHIND_HEAD = 5;
+
+/**
  * Shared anvil spawner. Replaces the copy-pasted `jsonRpc`, `spawn(anvilPath, …)`,
  * and hand-coded port constants duplicated across 6 legacy e2e scripts.
  */
@@ -50,7 +58,9 @@ export async function spawnAnvilFork(opts: SpawnAnvilOpts = {}): Promise<AnvilHa
 
   const args = ['--fork-url', forkUrl];
   if (silent) args.push('--silent');
-  if (opts.forkBlock !== undefined) args.push('--fork-block-number', String(opts.forkBlock));
+  // Anvil subtracts a negative fork block from the head it reads. The `=` form
+  // keeps the leading `-` from being parsed as a flag.
+  args.push(`--fork-block-number=${opts.forkBlock ?? -FORK_BLOCKS_BEHIND_HEAD}`);
 
   return startAnvil({ extraArgs: args, silent, readyTimeoutMs, chain });
 }
