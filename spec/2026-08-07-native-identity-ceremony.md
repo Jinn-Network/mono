@@ -1279,7 +1279,8 @@ key there, and `join` cannot add a rotated family to a catalog (`rotated-family`
 is minted or anchored, and in the plan as well, rotate refuses when the agent EOA cannot revoke a
 retiring binding in one of them, and refuses a run receipt that exists but cannot be read
 (`run-receipt-unreadable`), rather than revoke in one catalog and leave the keys bound in the rest.
-A catalog no longer at the path the run receipt records is not read: the plan and the completion
+A file at a recorded path that is not a catalog is refused, saying to repair it or move it aside. A
+catalog no longer at the path the run receipt records is not read: the plan and the completion
 name it (`catalogsNotRead`), since a copy of it that binds the retired keys keeps them bound. To
 revoke them there, the operator puts that catalog back at the recorded path and runs `rotate` with
 the same `--role-sets` and `--retiring-store <family>=<the retired store>` for each family, which
@@ -1305,10 +1306,14 @@ the completion list them (`leftBound`) by the store that holds each key, which r
 the stores in `<dir>/identity` that init, join and rotate mint and those `rotation.json` retires. For
 such a store they print the step, `rotate` with `--retiring-store <family>=<that store>`, which
 revokes the key in every catalog rotate reads that still binds it, and changes neither the config's
-stores nor their bindings. No step is printed when no store found holds the key, or when
-`--retiring-store` would refuse: the config names no store of that family, or the catalog it names
-does not bind that store's keys. The output says which. rotate names these keys and goes on, since
-refusing would hold up a rotation that may be urgent; `another-key-bound` (above) still refuses where
+stores nor their bindings. One run must name every store whose keys the catalog rotate rotates in
+still binds for roles of the same Agent and scope (`another-key-bound`, above), so the step for such
+stores is one command that names each family. No step is printed, and the output says why, when no
+store found holds the key, or when that run would refuse: the config names no store of that family,
+or one that does not open; the catalog rotate rotates in does not bind that store's keys, or does not
+bind the configured store's keys unrevoked and later; it binds another such key that no store found
+holds, or that a second store of the same family holds; or the agent EOA cannot revoke a binding of
+those keys in one of the catalogs rotate reads. rotate names these keys and goes on, since refusing would hold up a rotation that may be urgent; `another-key-bound` (above) still refuses where
 such a key is bound in the catalog a new rotation rotates in, for a role it retires.
 
 rotate knows the other catalogs only by those records. When the run receipt is missing, or records an

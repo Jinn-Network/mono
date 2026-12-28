@@ -120,10 +120,12 @@ interface Submitted {
 interface HarnessOptions {
   /** Throw from the finality wait of this act, once: the run is killed while waiting. */
   readonly interruptWait?: 'rebind' | 'revocation';
+  /** What the home directory's name starts with. */
+  readonly homePrefix?: string;
 }
 
 function harness(options: HarnessOptions = {}) {
-  const home = mkdtempSync(join(tmpdir(), 'ceremony-rotate-'));
+  const home = mkdtempSync(join(tmpdir(), options.homePrefix ?? 'ceremony-rotate-'));
   const dir = join(home, '.jinn-operator');
   mkdirSync(dir, { recursive: true });
   const configPath = join(dir, 'config.json');
@@ -3168,7 +3170,7 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
 
     const text = await runHuman(h, rotateArgv(h, ['--human']));
 
-    expect(text).toContain('--retiring-store solver=<the store that rotation retired>');
+    expect(text).toContain("--retiring-store solver='<the store that rotation retired>'");
     expect(text).not.toContain(`--retiring-store solver=${config(h).identityStores.solver!}`);
   });
 
@@ -3212,6 +3214,7 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
     interface LeftBound {
       readonly storePath: string | null;
       readonly step: string | null;
+      readonly noStep: string | null;
       readonly bindings: readonly { readonly catalogPath: string; readonly keyId: string; readonly roles: readonly string[] }[];
     }
     const leftBoundOf = (result: Record<string, unknown>) => result.leftBound as LeftBound[];
@@ -3338,6 +3341,112 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       expect(revokedIn(second.path, retiredKeys)).toEqual(all(true));
     });
 
+    /** A rotation of the requester and solver families stopped before its revocation, its rotation.json lost. */
+    async function bothFamiliesLeftBound(options: HarnessOptions = {}) {
+      const h = await provisioned({ ...options, interruptWait: 'revocation' });
+      await expect(run(h, ['rotate', '--dir', h.dir, '--role-sets', 'requester,solver', '--execute']))
+        .rejects.toThrow(/killed during the revocation finality wait/u);
+      const retiring = rotationReceipt(h).retiring as Record<string, string>;
+      rmSync(rotationPathOf(h));
+      return { h, retiring };
+    }
+    // A family that shares no role's Agent and scope with those two, so its rotation goes past their keys.
+    const admissionArgv = (h: Harness, extra: readonly string[] = []) => ['rotate', '--dir', h.dir, '--role-sets', 'admission', ...extra];
+
+    it('prints one step that names both families when the catalog it rotates in still binds keys of both', async () => {
+      const { h, retiring } = await bothFamiliesLeftBound();
+
+      const plan = await run(h, admissionArgv(h));
+      const text = await runHuman(h, admissionArgv(h, ['--human']));
+
+      const step = `jinn ceremony rotate --dir ${h.dir} --role-sets requester,solver `
+        + `--retiring-store requester=${retiring.requester} --retiring-store solver=${retiring.solver} --execute`;
+      expect(leftBoundOf(plan).map((group) => [group.storePath, group.step, group.noStep]))
+        .toEqual([[retiring.requester, step, null], [retiring.solver, step, null]]);
+      expect(text.split(step)).toHaveLength(2);
+      expect(text).toContain(`${retiring.solver} holds them. The command above names this store as well`);
+      expect(await run(h, stepArgv(step))).toMatchObject({ kind: 'ceremony_rotate_complete', leftBound: [] });
+    });
+
+    it('quotes the paths of the step it prints, so that a shell reads each as one word', async () => {
+      const { h, retiring } = await bothFamiliesLeftBound({ homePrefix: "ceremony rotate's $HOME " });
+
+      const [named] = leftBoundOf(await run(h, admissionArgv(h)));
+
+      const words = spawnSync('/bin/sh', ['-c', `printf '%s\\n' ${named!.step!}`], { encoding: 'utf-8' }).stdout.trimEnd().split('\n');
+      expect(words).toEqual([
+        'jinn', 'ceremony', 'rotate', '--dir', h.dir, '--role-sets', 'requester,solver',
+        '--retiring-store', `requester=${retiring.requester}`, '--retiring-store', `solver=${retiring.solver}`, '--execute',
+      ]);
+      expect(await run(h, words.slice(2))).toMatchObject({ kind: 'ceremony_rotate_complete', leftBound: [] });
+    });
+
+    it('prints no step, and says why, when one of the two stores a run would have to name is gone', async () => {
+      const { h, retiring } = await bothFamiliesLeftBound();
+      rmSync(retiring.requester!);
+
+      const groups = leftBoundOf(await run(h, admissionArgv(h)));
+
+      expect(groups).toMatchObject([{ storePath: retiring.solver, step: null }, { storePath: null, step: null, noStep: null }]);
+      expect(groups[0]!.noStep).toContain('for a role of the same Agent and scope, and no store rotate could open holds it');
+      const refusal = await run(h, rotateArgv(h, ['--retiring-store', `solver=${retiring.solver}`, '--execute']));
+      expect(refusal.details).toMatchObject({ state: 'another-key-bound' });
+    });
+
+    it('prints no step, and says why, when the config\'s store of that family is not bound there or does not open', async () => {
+      const { h, retiredStore } = await leftByAnEarlierRotation();
+      // The config names the first catalog again, which binds the retired solver keys and not the new ones.
+      const genesis = (JSON.parse(readFileSync(h.catalogPath, 'utf-8')) as { policyGenesisDigest: string }).policyGenesisDigest;
+      writeFileSync(h.configPath, JSON.stringify({ ...config(h), trustRootsPath: h.catalogPath, trustPolicyGenesisDigest: genesis }));
+      const newStore = config(h).identityStores.solver!;
+      const refused = rotateArgv(h, ['--retiring-store', `solver=${retiredStore}`, '--execute']);
+
+      const [unbound] = leftBoundOf(await run(h, admissionArgv(h)));
+      expect(unbound).toMatchObject({ storePath: retiredStore, step: null });
+      expect(unbound!.noStep).toContain(`${h.catalogPath} does not bind, unrevoked and later than that store's keys, the keys of the solver store`);
+      expect(await runHuman(h, admissionArgv(h, ['--human']))).toContain(unbound!.noStep!);
+      expect((await run(h, refused)).details).toMatchObject({ state: 'retiring-store-mismatch' });
+
+      writeFileSync(newStore, 'not a store');
+      const unopened = leftBoundOf(await run(h, admissionArgv(h))).find(({ storePath }) => storePath === retiredStore);
+      expect(unopened).toMatchObject({ step: null });
+      expect(unopened!.noStep).toContain('the solver store');
+      expect(unopened!.noStep).toContain('could not be opened');
+      expect(String((await run(h, refused)).message)).toContain(`the solver store at ${newStore} could not be opened`);
+    });
+
+    it('prints no step, and says why, when the agent EOA cannot revoke the same keys in another catalog', async () => {
+      const h = await provisioned();
+      const first = config(h) as Record<string, unknown>;
+      const second = await secondCatalog(h);
+      // Another EOA vouches for the keys in the second catalog; the config then names the first again.
+      h.useAccount(strangerAccount);
+      expect((await run(h, [
+        'join', '--dir', h.dir, '--role-sets', 'requester,solver', '--catalog', second.path, '--genesis', second.genesis,
+        '--authority-store', h.authorityStore, '--execute',
+      ])).kind).toBe('ceremony_join_complete');
+      h.useAccount(agentAccount);
+      writeFileSync(h.configPath, JSON.stringify({
+        ...config(h), trustRootsPath: h.catalogPath, trustPolicyGenesisDigest: first.trustPolicyGenesisDigest,
+      }));
+      const moved = join(h.home, 'moved-trust.json');
+      renameSync(second.path, moved);
+      const both = ['rotate', '--dir', h.dir, '--role-sets', 'requester,solver', '--execute'];
+      await expect(run(killedInWait(h, 2), both)).rejects.toThrow('killed during a finality wait');
+      const retiring = rotationReceipt(h).retiring as Record<string, string>;
+      rmSync(rotationPathOf(h));
+      renameSync(moved, second.path);
+
+      const groups = leftBoundOf(await run(h, admissionArgv(h)));
+
+      expect(groups).toMatchObject([{ storePath: retiring.requester, step: null }, { storePath: retiring.solver, step: null }]);
+      for (const { noStep } of groups) expect(noStep).toContain(`cannot revoke every binding of those keys in ${second.path}`);
+      const refusal = await run(h, [
+        ...both, '--retiring-store', `requester=${retiring.requester}`, '--retiring-store', `solver=${retiring.solver}`,
+      ]);
+      expect(String(refusal.message)).toContain(`cannot revoke the retiring bindings in ${second.path}`);
+    });
+
     it('does not take the keys of a configured store it cannot open for ones a rotation left', async () => {
       const h = await provisioned();
       writeFileSync(config(h).identityStores.requester!, 'not a store');
@@ -3384,6 +3493,23 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       for (const path of [h.catalogPath, copy]) {
         expect(bindingsOf(path, retiredKeys).map(({ revoked }) => revoked), path).toEqual(SOLVER_ROLES.map(() => true));
       }
+    });
+
+    it('says, when it is there but is not a catalog, that moving it aside lets the rotation go on', async () => {
+      const { h, copy } = await configNamesACopy();
+      const argv = rotateArgv(h, ['--catalog', h.catalogPath]);
+
+      for (const contents of ['not JSON', '{}']) {
+        writeFileSync(copy, contents);
+        // eslint-disable-next-line no-await-in-loop -- one file after the other.
+        const refusal = await run(h, argv);
+        expect(refusal.code).toBe('invalid_invocation');
+        expect(String(refusal.message)).toContain(`trust catalog at ${copy} is not`);
+        expect(String(refusal.hint)).toContain('Repair it, or move it aside');
+      }
+
+      renameSync(copy, join(h.home, 'moved-copy.json'));
+      expect(await run(h, argv)).toMatchObject({ kind: 'ceremony_rotate_plan', catalogsNotRead: [copy] });
     });
 
     it('names it when it is not at its path, and the step it prints revokes there once it is back', async () => {
