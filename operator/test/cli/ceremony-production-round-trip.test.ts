@@ -103,6 +103,7 @@ function twoOperatorDeps(operators: readonly Operator[]): {
           safeAddress: operator.safe,
         };
       },
+      async listChainCustodies() { throw new Error('only rotate lists every service'); },
       /** The CLI preflight, answered by the same per-operator geometry the opener later re-reads. */
       async verifySafeOwnership({ safeAddress, agentEoa }) {
         return operators.some((operator) => operator.safe.toLowerCase() === safeAddress.toLowerCase()

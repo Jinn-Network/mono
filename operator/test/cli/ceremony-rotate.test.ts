@@ -110,11 +110,15 @@ const PASSWORD = 'ceremony-rotate-test-password';
 const SOLVER_ROLES: readonly NativeRoleIdentityRole[] = ['solver-delivery', 'solver-settlement', 'solver-discovery'];
 const agentAccount = privateKeyToAccount(`0x${'61'.repeat(32)}`);
 const strangerAccount = privateKeyToAccount(`0x${'62'.repeat(32)}`);
+/** The agent EOA of the operator's second earning service, index 73, in a test that calls `useServices`. */
+const otherServiceAccount = privateKeyToAccount(`0x${'63'.repeat(32)}`);
 
 interface Submitted {
   readonly digest: `sha256:${string}`;
   readonly anchorTime: string;
   readonly transactionHash: `0x${string}`;
+  /** The account that sent the anchor transaction. */
+  readonly from: `0x${string}`;
 }
 
 interface HarnessOptions {
@@ -135,19 +139,26 @@ function harness(options: HarnessOptions = {}) {
   const storesAtSubmit: (Record<string, string> | undefined)[] = [];
   /** Anchor transactions that mined and were then dropped: no finality read ever finds them. */
   const dropped = new Set<string>();
-  let account = agentAccount;
+  // The earning services, in the order the earning state lists them, from index 72.
+  let services = [agentAccount];
+  const custodyOf = (index: number) => {
+    const account = services[index - 72];
+    if (account === undefined) throw new Error(`no service with index ${index} in the earning state`);
+    return { serviceIndex: index, agentEoa: account.address, safeAddress: SAFE };
+  };
   let finalityWaits = 0;
   // Waits run genesis, then the rebind, then the revocation.
   const interruptAt = options.interruptWait === undefined ? undefined : { rebind: 2, revocation: 3 }[options.interruptWait];
   const deps: CeremonyCommandDeps = {
-    async readChainCustody() {
+    async readChainCustody({ serviceIndex }) {
       calls.push('readChainCustody');
-      return { serviceIndex: 72, agentEoa: account.address, safeAddress: SAFE };
+      return custodyOf(serviceIndex ?? 72);
     },
+    async listChainCustodies() { return services.map((_, offset) => custodyOf(72 + offset)); },
     async verifySafeOwnership() { return true; },
-    async openAnchorSession() {
+    async openAnchorSession({ serviceIndex }) {
       calls.push('openAnchorSession');
-      const signer = account;
+      const signer = services[serviceIndex - 72]!;
       return {
         async signMessage(input) { return signer.signMessage({ message: { raw: input.message.raw } }); },
         async submit(digest) {
@@ -161,6 +172,7 @@ function harness(options: HarnessOptions = {}) {
             digest,
             anchorTime: new Date(seconds * 1_000).toISOString(),
             transactionHash: `0x${seconds.toString(16).padStart(64, '0')}` as `0x${string}`,
+            from: signer.address,
           };
           submitted.push(anchor);
           return {
@@ -209,7 +221,8 @@ function harness(options: HarnessOptions = {}) {
     submitted,
     storesAtSubmit,
     dropped,
-    useAccount(next: typeof agentAccount) { account = next; },
+    useAccount(next: typeof agentAccount) { services = [next]; },
+    useServices(...next: (typeof agentAccount)[]) { services = next; },
   };
 }
 
@@ -2521,7 +2534,8 @@ describe('ceremony rotate, one run at a time on an operator directory (#5366)', 
       code: 'invalid_invocation',
       details: { state: 'new-store-exists', sideEffects: false, family: 'solver', path: appeared },
     });
-    expect(h.calls.filter((call) => call === 'openAnchorSession')).toHaveLength(sessions);
+    // It opened the key it signs with before it wrote anything (#5425), and sent nothing with it.
+    expect(h.calls.filter((call) => call === 'openAnchorSession')).toHaveLength(sessions + 1);
     expect(h.submitted).toHaveLength(submissions);
     expect(readFileSync(h.catalogPath)).toEqual(catalog);
     expect(readFileSync(h.configPath)).toEqual(configBytes);
@@ -2883,7 +2897,8 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       },
       settlementOwnershipClient: {
         async isOwner(safe, owner) {
-          return safe.toLowerCase() === SAFE.toLowerCase() && owner.toLowerCase() === agentAccount.address.toLowerCase();
+          return safe.toLowerCase() === SAFE.toLowerCase()
+            && [agentAccount, otherServiceAccount].some(({ address }) => owner.toLowerCase() === address.toLowerCase());
         },
       },
       now: new Date(at),
@@ -3015,11 +3030,11 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
     expect(help).toContain('When the keys are bound in more than one catalog');
   });
 
-  it('refuses, before anything is minted or anchored, when the agent EOA cannot revoke the retiring bindings in another catalog', async () => {
+  it('refuses, before anything is minted or anchored, when no earning service vouched for the retiring bindings in another catalog', async () => {
     const h = await provisioned();
     const second = await secondCatalog(h);
-    // The join runs under another EOA, which vouches for the keys in the second catalog. Only the
-    // first one can revoke the bindings init authored in the first catalog.
+    // The join runs under another EOA, which vouches for the keys in the second catalog, and the earning
+    // state no longer lists the first one, which alone can revoke the bindings init authored in the first.
     h.useAccount(strangerAccount);
     const joined = await run(h, [
       'join', '--dir', h.dir, '--role-sets', 'requester,solver', '--catalog', second.path, '--genesis', second.genesis,
@@ -3034,8 +3049,10 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       expect(refusal.code).toBe('invalid_invocation');
       expect(String(refusal.message)).toContain(`cannot revoke the retiring bindings in ${h.catalogPath}`);
       expect(String(refusal.hint)).toContain('refuses before anything is minted or anchored');
-      // No service satisfies the hint here, since the two EOAs differ, and it says so.
-      expect(String(refusal.hint)).toContain('If different EOAs vouched for the keys in different catalogs, no single rotate run');
+      expect(String(refusal.message)).toContain(`${didPkh(84532, agentAccount.address)} vouched for ${SOLVER_ROLES.length} of them, and no earning service in`);
+      expect(String(refusal.hint)).toContain(`restore a ${join(h.dir, 'earning', 'earning_state.json')} that lists the service`);
+      expect(String(refusal.hint)).toContain(`move ${h.catalogPath} aside`);
+      expect(refusal.details).toMatchObject({ state: 'voucher-not-here', bindings: [{ catalogPath: h.catalogPath }] });
     }
     unchanged();
   });
@@ -3210,6 +3227,250 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
    * Keys an earlier rotation left bound in a catalog it did not revoke in (#5426). The next rotation
    * retires newer keys, so nothing it retires leads it to them.
    */
+  describe('and different earning services vouched for them (#5425)', () => {
+    const revokedIn = (path: string, keys: readonly string[]) => bindingsOf(path, keys).map(({ revoked }) => revoked);
+    const all = (value: boolean, count = SOLVER_ROLES.length) => Array.from({ length: count }, () => value);
+    const as73 = ['--service-index', '73'];
+    const stepArgv = (step: string) => step.split(' ').slice(2);
+
+    /** Who the revocations in the catalog at `path` name as their signer, each once. */
+    const revokersIn = (path: string): string[] => {
+      const file = JSON.parse(readFileSync(path, 'utf-8')) as { revocations: { envelope: string }[] };
+      return [...new Set(file.revocations.map(({ envelope }) =>
+        String(validateRevocation(new Uint8Array(Buffer.from(envelope, 'base64'))).value!.revokedBy)))].sort();
+    };
+    const didOf = (account: typeof agentAccount) => didPkh(84532, account.address);
+
+    /** init ran under service 72 and a join into a second catalog under service 73, both still listed. */
+    async function joinedUnderAnotherService() {
+      const h = await provisioned();
+      const second = await secondCatalog(h);
+      h.useServices(agentAccount, otherServiceAccount);
+      const joined = await run(h, [
+        'join', '--dir', h.dir, '--role-sets', 'requester,solver', '--catalog', second.path, '--genesis', second.genesis,
+        '--authority-store', h.authorityStore, ...as73, '--execute',
+      ]);
+      expect(joined.kind).toBe('ceremony_join_complete');
+      const retiredStore = config(h).identityStores.solver!;
+      return { h, second, retiredStore, retiredKeys: await solverKeysIn(retiredStore) };
+    }
+
+    it('revokes in each catalog with the service that vouched there, and sends every anchor from the one the run names', async () => {
+      const { h, second, retiredStore, retiredKeys } = await joinedUnderAnotherService();
+      const submissions = h.submitted.length;
+
+      const result = await run(h, rotateArgv(h, [...as73, '--execute']));
+
+      expect(result).toMatchObject({
+        kind: 'ceremony_rotate_complete',
+        catalogPath: second.path,
+        revocationAgentEoa: otherServiceAccount.address,
+        otherCatalogs: [{ catalogPath: h.catalogPath, agentEoa: agentAccount.address }],
+      });
+      expect(revokedIn(second.path, retiredKeys)).toEqual(all(true));
+      expect(revokedIn(h.catalogPath, retiredKeys)).toEqual(all(true));
+      expect(revokersIn(second.path)).toEqual([didOf(otherServiceAccount)]);
+      expect(revokersIn(h.catalogPath)).toEqual([didOf(agentAccount)]);
+      // The rebind and the two revocations: service 72's agent EOA signed one of them and sent nothing.
+      expect(h.submitted.slice(submissions).map(({ from }) => from)).toEqual(all(true).map(() => otherServiceAccount.address));
+      const revokedAt = h.submitted[h.submitted.length - 1]!.anchorTime;
+      for (const path of [second.path, h.catalogPath]) {
+        // eslint-disable-next-line no-await-in-loop -- one catalog after the other.
+        await expect(bootIn(h, path, retiredStore, revokedAt), path).rejects.toThrow(/binding is revoked at boot/u);
+      }
+      await expect(bootIn(h, second.path, config(h).identityStores.solver!, revokedAt)).resolves.toBeDefined();
+    });
+
+    it('plans it without side effects, naming the service that signs in the other catalog', async () => {
+      const { h, second } = await joinedUnderAnotherService();
+      const unchanged = unchangedBy(h, [h.catalogPath, second.path]);
+
+      const plan = await run(h, rotateArgv(h, as73));
+      const text = await runHuman(h, rotateArgv(h, [...as73, '--human']));
+
+      expect(plan).toMatchObject({
+        kind: 'ceremony_rotate_plan',
+        agentEoa: otherServiceAccount.address,
+        revocationAgentEoa: otherServiceAccount.address,
+        otherCatalogs: [{ catalogPath: h.catalogPath, agentEoa: agentAccount.address, serviceIndex: 72 }],
+        remaining: { anchors: 3, finalityWaits: 3 },
+      });
+      expect(text).toContain(`also signs          ${agentAccount.address} (service 72), the revocation in ${h.catalogPath}`);
+      unchanged();
+      expect(createCeremonyCommand(h.deps).helpText.replace(/\s+/gu, ' '))
+        .toContain('different agent EOAs can have vouched in different catalogs');
+    });
+
+    it('refuses a service that cannot bind the replacement keys, naming the one that can', async () => {
+      const { h, second } = await joinedUnderAnotherService();
+      const unchanged = unchangedBy(h, [h.catalogPath, second.path]);
+
+      for (const argv of [rotateArgv(h), rotateArgv(h, ['--execute'])]) {
+        // eslint-disable-next-line no-await-in-loop -- the plan, then the run.
+        const refusal = await run(h, argv);
+        expect(refusal.details).toMatchObject({ state: 'rebind-voucher-mismatch', sideEffects: false });
+        expect(String(refusal.message)).toContain(`cannot bind replacement keys in ${second.path}`);
+        expect(String(refusal.hint)).toContain('Re-run with --service-index 73');
+      }
+      unchanged();
+    });
+
+    it('leaves every file as it was when the keystore of the other service does not open', async () => {
+      const { h, second } = await joinedUnderAnotherService();
+      const submissions = h.submitted.length;
+      const before = [h.catalogPath, second.path, h.configPath].map((path) => readFileSync(path));
+      const stores = readdirSync(join(h.dir, 'identity')).sort();
+      let closed = 0;
+      const locked: Harness = {
+        ...h,
+        deps: {
+          ...h.deps,
+          async openAnchorSession(input) {
+            if (input.serviceIndex === 72) throw new Error('keystore-derived EOA does not match');
+            return { ...await h.deps.openAnchorSession(input), async close() { closed += 1; } };
+          },
+        },
+      };
+
+      await expect(run(locked, rotateArgv(h, [...as73, '--execute']))).rejects.toThrow('keystore-derived EOA does not match');
+
+      expect(h.submitted).toHaveLength(submissions);
+      expect([h.catalogPath, second.path, h.configPath].map((path) => readFileSync(path))).toEqual(before);
+      expect(readdirSync(join(h.dir, 'identity')).sort()).toEqual(stores);
+      expect(existsSync(join(h.dir, 'ceremony', 'rotation.json'))).toBe(false);
+      expect(closed).toBe(1);
+    });
+
+    it.each([['the same service', as73], ['the other service', []]] as const)(
+      'resumes the other catalog\'s revocation onto its recorded anchor, run with %s',
+      async (_, service) => {
+        const { h, retiredKeys } = await joinedUnderAnotherService();
+        await expect(run(killedInWait(h, 3), rotateArgv(h, [...as73, '--execute']))).rejects.toThrow('killed during a finality wait');
+        const recorded = h.submitted[h.submitted.length - 1]!;
+        expect(rotationReceipt(h)).toMatchObject({
+          otherRevocationAnchors: { [`${h.catalogPath} ${didOf(agentAccount)}`]: { digest: recorded.digest } },
+        });
+        expect(revokedIn(h.catalogPath, retiredKeys)).toEqual(all(false));
+        const submissions = h.submitted.length;
+
+        const plan = await run(h, rotateArgv(h, service));
+        const result = await run(h, rotateArgv(h, [...service, '--execute']));
+
+        expect(plan).toMatchObject({
+          remaining: { otherRevocations: [{ anchor: 'recorded', transactionHash: recorded.transactionHash }], anchors: 0, finalityWaits: 1 },
+        });
+        expect(result).toMatchObject({
+          kind: 'ceremony_rotate_complete', resumed: true,
+          otherCatalogs: [{ agentEoa: agentAccount.address, revocationAnchor: { transactionHash: recorded.transactionHash } }],
+        });
+        expect(h.submitted).toHaveLength(submissions);
+        expect(revokedIn(h.catalogPath, retiredKeys)).toEqual(all(true));
+      },
+    );
+
+    it('resumes, run with another service, onto an anchor recorded by its catalog\'s path alone', async () => {
+      const { h } = await joinedElsewhere();
+      const retiredKeys = await solverKeysIn(config(h).identityStores.solver!);
+      h.useServices(agentAccount, otherServiceAccount);
+      await expect(run(killedInWait(h, 3), rotateArgv(h, ['--execute']))).rejects.toThrow('killed during a finality wait');
+      expect(Object.keys(rotationReceipt(h).otherRevocationAnchors as object)).toEqual([h.catalogPath]);
+      const submissions = h.submitted.length;
+
+      expect((await run(h, rotateArgv(h, [...as73, '--execute']))).kind).toBe('ceremony_rotate_complete');
+
+      expect(h.submitted).toHaveLength(submissions);
+      expect(revokedIn(h.catalogPath, retiredKeys)).toEqual(all(true));
+    });
+
+    it('goes on without a catalog no listed service vouched in once it is moved aside, and its printed command revokes there later', async () => {
+      const { h, retiredKeys } = await joinedUnderAnotherService();
+      // The earning state no longer lists the service init ran under.
+      h.useServices(otherServiceAccount);
+      expect((await run(h, rotateArgv(h, ['--execute']))).details).toMatchObject({ state: 'voucher-not-here' });
+      const moved = join(h.home, 'moved-trust.json');
+      renameSync(h.catalogPath, moved);
+
+      const result = await run(h, rotateArgv(h, ['--execute']));
+
+      expect(result).toMatchObject({ kind: 'ceremony_rotate_complete', catalogsNotRead: [h.catalogPath] });
+      renameSync(moved, h.catalogPath);
+      h.useServices(agentAccount, otherServiceAccount);
+      const step = (result.nextSteps as string[]).find((entry) => entry.includes('--retiring-store'))!;
+      const command = /jinn ceremony rotate .*? --execute/u.exec(step)![0];
+      // It binds no key, so any service can run it: this one is service 72, the default.
+      expect(await run(h, stepArgv(command))).toMatchObject({
+        kind: 'ceremony_rotate_complete', rebindAnchor: null, revocationAnchor: null,
+        otherCatalogs: [{ catalogPath: h.catalogPath, agentEoa: agentAccount.address }],
+      });
+      expect(revokedIn(h.catalogPath, retiredKeys)).toEqual(all(true));
+    });
+
+    it('names a key left bound under another service\'s agent EOA, and the printed step revokes it', async () => {
+      const { h, retiredKeys, retiredStore } = await joinedUnderAnotherService();
+      const moved = join(h.home, 'moved-trust.json');
+      renameSync(h.catalogPath, moved);
+      expect((await run(h, rotateArgv(h, [...as73, '--execute']))).kind).toBe('ceremony_rotate_complete');
+      renameSync(moved, h.catalogPath);
+
+      const plan = await run(h, ['rotate', '--dir', h.dir, '--role-sets', 'requester', ...as73]);
+
+      const leftBound = plan.leftBound as { storePath: string; step: string; bindings: { catalogPath: string; keyId: string }[] }[];
+      expect(leftBound).toMatchObject([{ storePath: retiredStore, noStep: null }]);
+      expect(leftBound[0]!.bindings.map(({ keyId }) => keyId).sort()).toEqual(retiredKeys);
+      expect((await run(h, [...stepArgv(leftBound[0]!.step), ...as73])).kind).toBe('ceremony_rotate_complete');
+      expect(revokedIn(h.catalogPath, retiredKeys)).toEqual(all(true));
+    });
+
+    /** `families` joined under service 73 into the catalog init sealed under service 72. */
+    async function joinedSameCatalog(families: string) {
+      const h = await provisioned();
+      h.useServices(agentAccount, otherServiceAccount);
+      const joined = await run(h, [
+        'join', '--dir', h.dir, '--role-sets', families, '--catalog', h.catalogPath,
+        '--genesis', config(h).trustPolicyGenesisDigest, '--authority-store', h.authorityStore, ...as73, '--execute',
+      ]);
+      expect(joined.kind).toBe('ceremony_join_complete');
+      return h;
+    }
+
+    it('revokes both services\' bindings of one key in one catalog, and resumes between the two', async () => {
+      // With another family, since both services have one Safe here and the same keys would anchor alike.
+      const h = await joinedSameCatalog('requester,solver,evaluator');
+      const retiredKeys = await solverKeysIn(config(h).identityStores.solver!);
+      expect(revokedIn(h.catalogPath, retiredKeys)).toEqual(all(false, 6));
+
+      // The third wait: after the rebind and service 72's own revocation.
+      await expect(run(killedInWait(h, 3), rotateArgv(h, ['--execute']))).rejects.toThrow('killed during a finality wait');
+      expect(revokedIn(h.catalogPath, retiredKeys).filter((revoked) => revoked)).toHaveLength(3);
+      const submissions = h.submitted.length;
+      const result = await run(h, rotateArgv(h, ['--execute']));
+
+      expect(result).toMatchObject({ kind: 'ceremony_rotate_complete', revocationAgentEoa: otherServiceAccount.address });
+      expect(h.submitted).toHaveLength(submissions);
+      expect(revokedIn(h.catalogPath, retiredKeys)).toEqual(all(true, 6));
+      expect(revokersIn(h.catalogPath)).toEqual([didOf(agentAccount), didOf(otherServiceAccount)].sort());
+    });
+
+    it('refuses families different services vouched for in one catalog, naming a run for each, and those runs work', async () => {
+      const h = await joinedSameCatalog('requester,evaluator');
+      const stores = config(h).identityStores;
+      // A join names only the families it binds; the config keeps the admission and solver stores.
+      expect(Object.keys(stores).sort()).toEqual(['admission', 'evaluator', 'requester', 'solver']);
+      const unchanged = unchangedBy(h, [h.catalogPath]);
+
+      const refusal = await run(h, ['rotate', '--dir', h.dir, '--role-sets', 'solver,evaluator', '--execute']);
+
+      expect(refusal.details).toMatchObject({ state: 'rebind-voucher-mismatch' });
+      expect(String(refusal.hint)).toContain('--role-sets solver --service-index 72; --role-sets evaluator --service-index 73');
+      unchanged();
+      for (const [family, index] of [['solver', '72'], ['evaluator', '73']] as const) {
+        // eslint-disable-next-line no-await-in-loop -- the second rotation runs after the first.
+        const result = await run(h, ['rotate', '--dir', h.dir, '--role-sets', family, '--service-index', index, '--execute']);
+        expect(result.kind, family).toBe('ceremony_rotate_complete');
+      }
+    });
+  });
+
   describe('and a catalog still binds a key an earlier rotation retired (#5426)', () => {
     interface LeftBound {
       readonly storePath: string | null;
