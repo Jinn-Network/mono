@@ -3050,7 +3050,8 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       expect(String(refusal.message)).toContain(`cannot revoke the retiring bindings in ${h.catalogPath}`);
       expect(String(refusal.hint)).toContain('refuses before anything is minted or anchored');
       expect(String(refusal.message)).toContain(`${didPkh(84532, agentAccount.address)} vouched for ${SOLVER_ROLES.length} of them, and no earning service in`);
-      expect(String(refusal.hint)).toContain(`restore a ${join(h.dir, 'earning', 'earning_state.json')} that lists the service`);
+      expect(String(refusal.hint)).toContain(`keep a copy of ${join(h.dir, 'earning', 'earning_state.json')} as it is now`);
+      expect(String(refusal.hint)).toContain('put the copy you kept back before you start the daemon');
       expect(String(refusal.hint)).toContain(`move ${h.catalogPath} aside`);
       expect(refusal.details).toMatchObject({ state: 'voucher-not-here', bindings: [{ catalogPath: h.catalogPath }] });
     }
@@ -3341,6 +3342,34 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       expect(closed).toBe(1);
     });
 
+    it.each([
+      ['a finished run', null, 'service 73 did not close'],
+      ['a run that failed, whose own error it keeps', 3, 'killed during a finality wait'],
+    ] as const)('closes every session after %s, also when the first does not close', async (_, killedAt, error) => {
+      const { h } = await joinedUnderAnotherService();
+      const inner = killedAt === null ? h : killedInWait(h, killedAt);
+      const closed: number[] = [];
+      const stuck: Harness = {
+        ...h,
+        deps: {
+          ...inner.deps,
+          async openAnchorSession(input) {
+            return {
+              ...await inner.deps.openAnchorSession(input),
+              async close() {
+                closed.push(input.serviceIndex);
+                if (input.serviceIndex === 73) throw new Error('service 73 did not close');
+              },
+            };
+          },
+        },
+      };
+
+      await expect(run(stuck, rotateArgv(h, [...as73, '--execute']))).rejects.toThrow(error);
+
+      expect(closed).toEqual([73, 72]);
+    });
+
     it.each([['the same service', as73], ['the other service', []]] as const)(
       'resumes the other catalog\'s revocation onto its recorded anchor, run with %s',
       async (_, service) => {
@@ -3449,6 +3478,37 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       expect(h.submitted).toHaveLength(submissions);
       expect(revokedIn(h.catalogPath, retiredKeys)).toEqual(all(true, 6));
       expect(revokersIn(h.catalogPath)).toEqual([didOf(agentAccount), didOf(otherServiceAccount)].sort());
+    });
+
+    it('refuses a family no single service vouched for, and the way on it names works', async () => {
+      const h = await joinedSameCatalog('requester,solver,evaluator');
+      const retiredKeys = await solverKeysIn(config(h).identityStores.solver!);
+      // Each service vouches for some of the solver keys here and neither for all three, which no ceremony writes.
+      const file = JSON.parse(readFileSync(h.catalogPath, 'utf-8')) as { bindings: { envelope: string }[] };
+      const kept = file.bindings.filter(({ envelope }) => {
+        const binding = validateKeyBinding(new Uint8Array(Buffer.from(envelope, 'base64'))).value!;
+        const at = retiredKeys.indexOf(binding.key.didKey);
+        const by72 = JSON.stringify(binding).includes(didOf(agentAccount));
+        return at === -1 || by72 === (at === 0);
+      });
+      expect(kept).toHaveLength(file.bindings.length - SOLVER_ROLES.length);
+      writeFileSync(h.catalogPath, JSON.stringify({ ...file, bindings: kept }));
+      const unchanged = unchangedBy(h, [h.catalogPath]);
+
+      const refusal = await run(h, ['rotate', '--dir', h.dir, '--role-sets', 'solver,evaluator', '--execute']);
+
+      expect(refusal.details).toMatchObject({ state: 'rebind-voucher-mismatch' });
+      expect(String(refusal.hint)).toContain('did for every key of solver.');
+      expect(String(refusal.hint)).toContain('To rotate evaluator, leave solver out of --role-sets.');
+      expect(String(refusal.hint)).toContain(`To rotate solver, first run \`jinn ceremony join --catalog ${h.catalogPath}\``);
+      unchanged();
+      expect((await run(h, ['rotate', '--dir', h.dir, '--role-sets', 'evaluator', ...as73, '--execute'])).kind).toBe('ceremony_rotate_complete');
+      expect((await run(h, [
+        'join', '--dir', h.dir, '--role-sets', 'requester,solver', '--catalog', h.catalogPath,
+        '--genesis', config(h).trustPolicyGenesisDigest, '--authority-store', h.authorityStore, ...as73, '--execute',
+      ])).kind).toBe('ceremony_join_complete');
+      expect((await run(h, rotateArgv(h, [...as73, '--execute']))).kind).toBe('ceremony_rotate_complete');
+      expect(revokedIn(h.catalogPath, retiredKeys).every((revoked) => revoked)).toBe(true);
     });
 
     it('refuses families different services vouched for in one catalog, naming a run for each, and those runs work', async () => {

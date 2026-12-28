@@ -1315,9 +1315,11 @@ being retired in the catalog rotate rotates in, rotate refuses (`rebind-voucher-
 `--service-index` that did, or, when different services vouched for different families there, a run for
 each. It refuses (`voucher-not-here`) when no service in the earning state vouched for a retiring
 binding in one of the catalogs, as after `jinn fleet retire` dropped that service, naming each such
-catalog, its voucher, and the way on: restore an earning state that lists the service, or move that
-catalog aside, rotate in the rest, and run the command rotate prints once it is back. Both refusals come
-before anything is minted or anchored, and in the plan as well.
+catalog, its voucher, and the way on: with the daemon stopped, add that service's entry to
+`earning_state.json` from an earlier copy, rotate, and put the file back as it was before the daemon
+starts, since the daemon would stake a retired service it finds there; or move that catalog aside,
+rotate in the rest, and run the command rotate prints once it is back, which needs the same service.
+Both refusals come before anything is minted or anchored, and in the plan as well.
 
 **The config's catalog, when `--catalog` names another (v0.17).** The run receipt may not record the
 catalog `trustRootsPath` names, for example a copy at another path, and step 5 points the config

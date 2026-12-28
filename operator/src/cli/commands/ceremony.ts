@@ -3247,12 +3247,17 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
       message,
       hint: 'A role binding is revoked only by the account that vouched for it. rotate signs each revocation with the earning '
         + 'service whose agent EOA did, and refuses before anything is minted or anchored rather than leave the keys bound '
-        + `in one catalog. To retire them there, restore a ${join(dir, 'earning', 'earning_state.json')} that lists the service `
-        + 'with that agent EOA (`jinn fleet retire` drops the service it retires) and re-run.'
+        + 'in one catalog. Where no earning service has that agent EOA (`jinn fleet retire` drops the service it retires), stop '
+        + `the daemon, keep a copy of ${join(dir, 'earning', 'earning_state.json')} as it is now, and add to its services the entry `
+        + 'of that service from an earlier copy of the file. Re-run rotate until it completes, then put the copy you kept back '
+        + 'before you start the daemon or run any other jinn command: with that entry in the file, the daemon would stake the '
+        + 'retired service again. Where the reason is another one, it names what is wrong with that catalog: repair it, or '
+        + 'replace it with a sound copy.'
         + (aside.length === 0
           ? ''
           : ` To rotate in the other catalogs first, move ${aside.join(' and ')} aside: rotate then goes on without it, `
-            + 'and prints the command that revokes the keys there once it is back.'),
+            + 'which leaves the keys bound there, and prints the command that revokes them once it is back. That command '
+            + 'needs the same service.'),
       exampleCli: EXAMPLE_CLI,
       details: { feature: 'ceremony', state: 'voucher-not-here', sideEffects: false, bindings: unrevocable },
     }, { writer: ctx.writer, exit: ctx.exit });
@@ -3281,6 +3286,8 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
   if (rebindLeft && !roleSets.every((family) => canRebind(custody, family))) {
     const forAll = services.find((service) => roleSets.every((family) => canRebind(service, family)));
     const perFamily = roleSets.map((family) => ({ family, service: services.find((service) => canRebind(service, family)) }));
+    const without = perFamily.filter(({ service }) => service === undefined).map(({ family }) => family).join(', ');
+    const others = perFamily.filter(({ service }) => service !== undefined).map(({ family }) => family).join(', ');
     const message = `the agent EOA ${custody.agentEoa} (service ${custody.serviceIndex}) cannot bind replacement keys in ${catalogPath}: `
       + 'it did not vouch there for every key being retired, or it has revoked what it vouched for';
     emitEnvelope({
@@ -3289,9 +3296,12 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
       hint: 'A replacement key is bound by the account that vouched for the key it replaces. '
         + (forAll !== undefined
           ? `Re-run with --service-index ${forAll.serviceIndex}, the service whose agent EOA ${forAll.agentEoa} did.`
-          : perFamily.some(({ service }) => service === undefined)
-            ? `No earning service in ${join(dir, 'earning')} did for ${perFamily.filter(({ service }) => service === undefined)
-              .map(({ family }) => family).join(', ')}.`
+          : without.length > 0
+            ? `No one earning service in ${join(dir, 'earning')} did for every key of ${without}.`
+              + (others.length === 0 ? '' : ` To rotate ${others}, leave ${without} out of --role-sets.`)
+              + ` To rotate ${without}, first run \`jinn ceremony join --catalog ${catalogPath}\` with one --service-index, whose `
+              + 'agent EOA then vouches for all of them, and rotate with that service. join refuses a family rotated before and '
+              + 'a key the catalog revokes.'
             : `Different services did for different families, so rotate them in separate runs: ${perFamily.map(({ family, service }) =>
               `--role-sets ${family} --service-index ${service!.serviceIndex}`).join('; ')}.`),
       exampleCli: EXAMPLE_CLI,
@@ -3746,10 +3756,19 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
         noColor: Boolean(ctx.env.NO_COLOR),
       },
     );
-  } finally {
-    // eslint-disable-next-line no-await-in-loop -- one session after the other.
-    for (const opened of sessions.values()) await opened.close?.();
+  } catch (cause) {
+    // The run's own failure is the one to report, over a session that did not close either.
+    await closeAnchorSessions(sessions.values()).catch(() => undefined);
+    throw cause;
   }
+  await closeAnchorSessions(sessions.values());
+}
+
+/** Closes each session, also after one that does not close, and then throws the first such failure. */
+async function closeAnchorSessions(sessions: Iterable<CeremonyAnchorSession>): Promise<void> {
+  const closed = await Promise.allSettled([...sessions].map(async (session) => session.close?.()));
+  const failed = closed.find((result) => result.status === 'rejected');
+  if (failed !== undefined) throw failed.reason;
 }
 
 // ── show ───────────────────────────────────────────────────────────────────────────────────────
