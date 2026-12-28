@@ -12,11 +12,34 @@
  * digest as transaction calldata, because what a restart must reconcile is transaction identity,
  * receipt, replacement, and finality -- none of which needs a contract to be real.
  */
-import { createPublicClient, createTestClient, createWalletClient, http, type Hex } from 'viem';
+import { setTimeout as sleep } from 'node:timers/promises';
+import {
+  createPublicClient,
+  createTestClient,
+  createWalletClient,
+  http,
+  parseGwei,
+  type Hex,
+} from 'viem';
 import { baseSepolia } from 'viem/chains';
 
 /** Anvil's `finalized` tag trails `latest` by this many blocks. */
 export const ANVIL_FINALITY_DEPTH = 64;
+
+/** Automine includes a transaction in milliseconds; past this the node is not mining at all. */
+const INCLUSION_TIMEOUT_MS = 30_000;
+
+/**
+ * Every drill transaction names its own fees. Left out, the node fills them from its current base
+ * fee, which moves with the number of blocks mined and, on Anvil 1.10 and later with a Base chain
+ * id, with the gas its per-block system deposits use. The fee is signed into the transaction, so a
+ * node-chosen one gives the same operation a different hash on each run. The cap only has to stay
+ * above any base fee the drill meets, on a fork included.
+ */
+const DRILL_FEES = {
+  maxFeePerGas: parseGwei('100'),
+  maxPriorityFeePerGas: parseGwei('1'),
+} as const;
 
 export interface DrillTransaction {
   readonly hash: `0x${string}`;
@@ -29,7 +52,10 @@ export type DrillCanonicalRead =
   | ({ readonly kind: 'mined'; readonly finalized: boolean } & DrillTransaction);
 
 export interface DrillChain {
-  /** Broadcast a real transaction carrying `digest` as calldata and return its hash. */
+  /**
+   * Broadcast a real transaction carrying `digest` as calldata and return its hash once a block
+   * includes it, so a canonical read that follows always sees it.
+   */
   broadcast(digest: string): Promise<`0x${string}`>;
   /**
    * Reconcile canonical history for one operation: every transaction the drill sender broadcast
@@ -83,8 +109,8 @@ export async function createAnvilDrillChain(rpcUrl: string): Promise<DrillChain>
 
   // Custody stays on the node. Anvil's development accounts are unlocked, so the drill signs
   // through `eth_sendTransaction` and carries no private key of its own — nothing key-shaped ends
-  // up in the operator package this module compiles into. Signing is still deterministic, so two
-  // lanes broadcasting the same operation produce the same transaction hash.
+  // up in the operator package this module compiles into. Signing is still deterministic, so with
+  // `DRILL_FEES` two lanes broadcasting the same operation produce the same transaction hash.
   const walletClient = createWalletClient({ chain: baseSepolia, transport: http(rpcUrl) });
   const accounts = await walletClient.getAddresses();
   const sender = accounts[0];
@@ -117,13 +143,27 @@ export async function createAnvilDrillChain(rpcUrl: string): Promise<DrillChain>
 
   return {
     async broadcast(digest) {
-      return walletClient.sendTransaction({
+      const hash = await walletClient.sendTransaction({
         account: sender,
         chain: baseSepolia,
         to: sink,
         value: 0n,
         data: digestToCalldata(digest),
+        ...DRILL_FEES,
       });
+      // Anvil answers `eth_sendTransaction` from the pool and mines on a separate task. Returning
+      // at the answer lets the next read race that block: the claim lane then reads "absent" and
+      // reads again, and `awaitFinalized` mines one block more or fewer. The receipt is polled
+      // directly because viem's `waitForTransactionReceipt` re-checks only on a new block, and an
+      // automining node produces no further block to wake it if it misses this one.
+      const deadline = Date.now() + INCLUSION_TIMEOUT_MS;
+      while ((await readHash(hash)).kind !== 'mined') {
+        if (Date.now() > deadline) {
+          throw new Error(`restart drill transaction ${hash} was not mined within ${INCLUSION_TIMEOUT_MS}ms`);
+        }
+        await sleep(10);
+      }
+      return hash;
     },
     async findByDigest(digest) {
       const calldata = digestToCalldata(digest).toLowerCase();
