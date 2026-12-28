@@ -535,7 +535,17 @@ describe("runLaunch — a prospective capture after the source head passed its t
     const outcome = await runLaunch(contextFor(clock), { draftId: "draft-1" }, { createVenue: () => fakeVenue(backend) });
     expect(outcome.ok, JSON.stringify(outcome)).toBe(true);
     expect(captures().length).toBeGreaterThan(1);
-    expect(captures().every((entry) => entry.publicationSourceSequence !== undefined)).toBe(true);
+    // The relation resume's recovery relies on: a capture is journaled at its signed entry's time.
+    const source = createWorkspacePublicationSource(workspaceDir, SOURCE_NAME);
+    const announcements = (await source.writer.readState())!.announcements;
+    for (const entry of captures()) {
+      const { receipt } = announcements[`submission:sha256:${entry.submissionSha256}`]!;
+      const page = JSON.parse(new TextDecoder().decode(await source.archiveStore.getExact(receipt.page))) as {
+        entries: { entry: { sequence: string; timestamp: string } }[];
+      };
+      const signed = page.entries.find((row) => row.entry.sequence === entry.publicationSourceSequence);
+      expect(signed?.entry.timestamp).toBe(entry.at);
+    }
   }
 
   test("captures a Submission when the heartbeat re-signs the head after the capture read its time", async () => {
