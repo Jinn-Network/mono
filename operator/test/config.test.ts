@@ -1183,6 +1183,8 @@ describe('capture config', () => {
   const ENV_KEYS = [
     'JINN_CAPTURES_LLM_PROXY_ENABLED',
     'JINN_CAPTURES_LLM_PROXY_PORT',
+    'JINN_CAPTURES_PII_DETECTION_ENABLED',
+    'JINN_CAPTURES_PII_DETECTION_MODEL',
   ] as const;
   const saved: Record<string, string | undefined> = {};
 
@@ -1228,6 +1230,56 @@ describe('capture config', () => {
     process.env['JINN_CAPTURES_LLM_PROXY_PORT'] = '7451';
     const cfg = loadConfig(configPath);
     expect(cfg.captures.llmProxy).toEqual({ enabled: true, port: 7451 });
+  });
+
+  // #5484: ML PII detection is a privacy setting, so an unclear value must
+  // never turn it off.
+  describe('ML PII detection', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    async function loadPii(file: Record<string, unknown> | undefined, env: string | undefined) {
+      for (const k of ENV_KEYS) delete process.env[k];
+      const configPath = await writeCaptureConfigFile(file ? { captures: { piiDetection: file } } : {});
+      if (env !== undefined) process.env['JINN_CAPTURES_PII_DETECTION_ENABLED'] = env;
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { enabled } = loadConfig(configPath).captures.piiDetection;
+      const warnings = warn.mock.calls
+        .map(([message]) => String(message))
+        .filter((message) => message.includes('JINN_CAPTURES_PII_DETECTION_ENABLED'));
+      return { enabled, warnings: warnings.length };
+    }
+
+    it('is on by default', async () => {
+      expect(await loadPii(undefined, undefined)).toEqual({ enabled: true, warnings: 0 });
+    });
+
+    it.each(['0', 'false', 'no', ' FALSE '])('env %j turns it off', async (value) => {
+      expect(await loadPii({ enabled: true }, value)).toEqual({ enabled: false, warnings: 0 });
+    });
+
+    it.each(['1', 'true', 'yes', ' YES '])('env %j turns it on', async (value) => {
+      expect(await loadPii({ enabled: false }, value)).toEqual({ enabled: true, warnings: 0 });
+    });
+
+    it.each(['', '   '])('env %j counts as unset', async (value) => {
+      expect(await loadPii(undefined, value)).toEqual({ enabled: true, warnings: 0 });
+      expect(await loadPii({ enabled: false }, value)).toEqual({ enabled: false, warnings: 0 });
+    });
+
+    it.each(['on', 'enabled', 'treu', 'off'])('unrecognized env %j keeps it on and warns', async (value) => {
+      expect(await loadPii(undefined, value)).toEqual({ enabled: true, warnings: 1 });
+      vi.restoreAllMocks();
+      expect(await loadPii({ enabled: false }, value)).toEqual({ enabled: true, warnings: 1 });
+    });
+
+    it.each(['', 'off', 'false', 0, null])('config file value %j is refused at startup', async (value) => {
+      await expect(loadPii({ enabled: value }, undefined)).rejects.toMatchObject({
+        code: 'config_invalid',
+        details: { issues: [expect.objectContaining({ path: 'captures.piiDetection.enabled' })] },
+      });
+    });
   });
 });
 

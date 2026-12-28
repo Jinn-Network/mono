@@ -711,7 +711,9 @@ export const JinnConfigSchema = z.object({
        * published — while the daemon's other loops keep running. Unresolved
        * flag dispositions also hold unattended publishes until
        * `jinn scrub review` resolves them.
-       * Env: JINN_CAPTURES_PII_DETECTION_ENABLED=0|false|no to disable,
+       * Env: JINN_CAPTURES_PII_DETECTION_ENABLED=0|false|no to disable
+       *        (1|true|yes to enable; empty counts as unset; any other value
+       *        keeps detection on and logs a warning),
        *      JINN_CAPTURES_PII_DETECTION_MODEL=<hf-model-id>
        * Default model: urchade/gliner_multi_pii-v1 (ONNX via onnx-community).
        */
@@ -946,6 +948,23 @@ export class ConfigLoadError extends Error {
 }
 
 // ── Loader ──────────────────────────────────────────────────────────────────
+
+/**
+ * ML PII detection is a privacy protection, so an unclear value never turns it
+ * off (#5484). `undefined` means unset: the config file or the default decides.
+ */
+function parsePiiDetectionEnabled(raw: string | undefined): boolean | undefined {
+  const value = raw?.trim().toLowerCase();
+  if (!value) return undefined;
+  if (['0', 'false', 'no'].includes(value)) return false;
+  if (!['1', 'true', 'yes'].includes(value)) {
+    console.warn(
+      '[config] JINN_CAPTURES_PII_DETECTION_ENABLED has an unrecognized value; ML PII detection stays on. ' +
+        'Use 0, false or no to turn it off.',
+    );
+  }
+  return true;
+}
 
 export { pruneMigrationBackups } from './config/atomic-write.js';
 
@@ -1234,9 +1253,7 @@ export function loadConfig(configPath?: string): JinnConfig {
     const enabled = env['JINN_CAPTURES_LLM_PROXY_ENABLED'] !== undefined
       ? ['1', 'true', 'yes'].includes(env['JINN_CAPTURES_LLM_PROXY_ENABLED'].trim().toLowerCase())
       : undefined;
-    const piiEnabled = env['JINN_CAPTURES_PII_DETECTION_ENABLED'] !== undefined
-      ? ['1', 'true', 'yes'].includes(env['JINN_CAPTURES_PII_DETECTION_ENABLED'].trim().toLowerCase())
-      : undefined;
+    const piiEnabled = parsePiiDetectionEnabled(env['JINN_CAPTURES_PII_DETECTION_ENABLED']);
     merged['captures'] = {
       ...prevCaptures,
       llmProxy: {
