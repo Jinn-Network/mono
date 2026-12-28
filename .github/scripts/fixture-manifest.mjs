@@ -9,9 +9,17 @@ import { loadCatalogPackages, loadStackPublishedCatalogPackages } from './platfo
 
 export const FIXTURE_MANIFEST_NAME = 'manifest.sha256.json';
 
-// Guarded although they are not stack-published: the checker ships on its own version, and
-// its public conformance kit is as frozen as any stack package's fixtures (#5465).
-const GUARDED_OUTSIDE_THE_STACK = ['@colophon-claims/check'];
+// Guarded although they are not stack-published: the checker ships on its own version and the
+// benchmarking packages are canary-only, but their fixtures are as frozen as any stack
+// package's (#5465, #5490).
+const GUARDED_OUTSIDE_THE_STACK = [
+  '@colophon-claims/check',
+  '@jinn-network/benchmarking-evidence',
+  '@jinn-network/benchmarking-interop',
+  '@jinn-network/benchmarking-protocol',
+  '@jinn-network/benchmarking-records',
+  '@jinn-network/benchmarking-testing',
+];
 
 // The packages whose fixtures are append-only. This is not a publish list: the npm lanes and
 // the stable lane's registry baseline keep reading loadStackPublishedCatalogPackages.

@@ -6,7 +6,7 @@ import { delimiter, join, resolve } from 'node:path';
 import { test } from 'node:test';
 
 import * as fixtureImmutability from './fixture-immutability.mjs';
-import { assertMinorBump, compareFixtureManifests } from './fixture-immutability.mjs';
+import { assertMinorBump, compareFixtureManifests, readManifestAtRef } from './fixture-immutability.mjs';
 import { FIXTURE_MANIFEST_NAME, readFixtureManifest } from './fixture-manifest.mjs';
 import { loadLanePublishableCatalogPackages, loadStackPublishedCatalogPackages } from './platform-catalog.mjs';
 
@@ -165,10 +165,12 @@ const immutabilityScript = join(repoRoot, '.github/scripts/fixture-immutability.
 const checkerDirectory = 'packages/benchmark-product/check';
 const checkerName = '@colophon-claims/check';
 
-// Runs `--base` over this checkout against a base commit that holds only the given
-// manifest. The commit lives in a throwaway repository, so nothing is written to this one:
-// the command reads the base from its working directory and the candidate from `--root`.
-function runAgainstBase(packageDirectory, manifest) {
+const catalogPath = 'architecture/platform-packages.v1.json';
+
+// Runs `--base` over this checkout against a base commit that holds only the given files.
+// The commit lives in a throwaway repository, so nothing is written to this one: the
+// command reads the base from its working directory and the candidate from `--root`.
+function runAgainstBase(files) {
   const cwd = mkdtempSync(join(tmpdir(), 'jinn-fixture-base-'));
   const git = (args, input) => {
     const result = spawnSync('git', args, { cwd, encoding: 'utf8', input });
@@ -177,9 +179,10 @@ function runAgainstBase(packageDirectory, manifest) {
   };
   try {
     git(['init', '--quiet']);
-    const blob = git(['hash-object', '-w', '--stdin'], JSON.stringify(manifest));
-    const path = `${packageDirectory}/fixtures/${FIXTURE_MANIFEST_NAME}`;
-    git(['update-index', '--add', '--cacheinfo', `100644,${blob},${path}`]);
+    for (const [path, contents] of Object.entries(files)) {
+      const blob = git(['hash-object', '-w', '--stdin'], typeof contents === 'string' ? contents : JSON.stringify(contents));
+      git(['update-index', '--add', '--cacheinfo', `100644,${blob},${path}`]);
+    }
     const base = git([
       '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
       'commit-tree', git(['write-tree']), '-m', 'base',
@@ -193,52 +196,123 @@ function runAgainstBase(packageDirectory, manifest) {
   }
 }
 
-test('editing an existing checker fixture fails the gate (#5465)', () => {
-  const current = readFixtureManifest(join(repoRoot, checkerDirectory));
-  const [first, ...rest] = current.entries;
-  const result = runAgainstBase(checkerDirectory, { ...current, entries: [{ ...first, sha256: '0'.repeat(64) }, ...rest] });
-  assert.equal(result.status, 1, result.stdout);
-  assert.ok(result.stderr.includes(`${checkerDirectory}: ${first.id} changed from`), result.stderr);
-});
+const manifestPath = (directory) => `${directory}/fixtures/${FIXTURE_MANIFEST_NAME}`;
+const currentManifest = (directory) => readFixtureManifest(join(repoRoot, directory));
+const withFirstEntryEdited = ({ entries: [first, ...rest], ...manifest }) => (
+  { ...manifest, entries: [{ ...first, sha256: '0'.repeat(64) }, ...rest] }
+);
 
-test('removing an existing checker fixture fails the gate (#5465)', () => {
-  const current = readFixtureManifest(join(repoRoot, checkerDirectory));
-  const removed = { id: 'published-then-removed.json', sha256: '0'.repeat(64) };
-  const result = runAgainstBase(checkerDirectory, { ...current, entries: [...current.entries, removed] });
-  assert.equal(result.status, 1, result.stdout);
-  assert.ok(result.stderr.includes(`${checkerDirectory}: ${removed.id} was removed`), result.stderr);
-});
+// Guarded without being stack-published (#5465, #5490).
+for (const directory of [
+  checkerDirectory,
+  'packages/benchmarking/evidence',
+  'packages/benchmarking/interop',
+  'packages/benchmarking/protocol',
+  'packages/benchmarking/records',
+  'packages/benchmarking/testing',
+]) {
+  test(`editing an existing fixture of ${directory} fails the gate`, () => {
+    const current = currentManifest(directory);
+    const result = runAgainstBase({ [manifestPath(directory)]: withFirstEntryEdited(current) });
+    assert.equal(result.status, 1, result.stdout);
+    assert.ok(result.stderr.includes(`${directory}: ${current.entries[0].id} changed from`), result.stderr);
+  });
 
-test('adding a checker fixture passes the gate and is reported (#5465)', () => {
-  const current = readFixtureManifest(join(repoRoot, checkerDirectory));
-  const [added, ...rest] = current.entries;
-  const result = runAgainstBase(checkerDirectory, { ...current, entries: rest });
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /holds across 1 packages/u);
-  assert.ok(result.stdout.includes(`${checkerDirectory}: +${added.id}`), result.stdout);
-});
+  test(`removing an existing fixture of ${directory} fails the gate`, () => {
+    const current = currentManifest(directory);
+    const removed = { id: 'published-then-removed.json', sha256: '0'.repeat(64) };
+    const result = runAgainstBase({ [manifestPath(directory)]: { ...current, entries: [...current.entries, removed] } });
+    assert.equal(result.status, 1, result.stdout);
+    assert.ok(result.stderr.includes(`${directory}: ${removed.id} was removed`), result.stderr);
+  });
+
+  test(`adding a fixture to ${directory} passes the gate and is reported`, () => {
+    const current = currentManifest(directory);
+    const [added, ...rest] = current.entries;
+    const result = runAgainstBase({ [manifestPath(directory)]: { ...current, entries: rest } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /holds across 1 packages/u);
+    assert.ok(result.stdout.includes(`${directory}: +${added.id}`), result.stdout);
+  });
+}
 
 test('deleting a whole fixtures directory is a removal, not a package with nothing to compare', () => {
   const bare = loadStackPublishedCatalogPackages(repoRoot)
     .find(({ directory }) => !existsSync(join(repoRoot, directory, 'fixtures')));
   assert.ok(bare, 'needs a guarded package without fixtures');
-  const result = runAgainstBase(bare.directory, baseline);
+  const result = runAgainstBase({ [manifestPath(bare.directory)]: baseline });
   assert.equal(result.status, 1, result.stdout);
   assert.ok(result.stderr.includes(`${bare.directory}: golden/a.json was removed`), result.stderr);
 });
 
-// The checker is guarded without being stack-published. It ships on its own version, so the
-// stack's publish lanes, and the registry baseline the stable lane runs, must not pick it up.
-test('guarding the checker does not add it to an npm publish lane (#5465)', () => {
+// --- A baseline the command cannot find or read (#5488) ---
+
+const formerDirectory = 'packages/former/check';
+const catalogWithCheckerAt = (path) => ({ packages: [{ name: checkerName, path }] });
+
+test('a package that moved is compared with its manifest at the old directory (#5488)', () => {
+  const current = currentManifest(checkerDirectory);
+  const result = runAgainstBase({
+    [catalogPath]: catalogWithCheckerAt(formerDirectory),
+    [manifestPath(formerDirectory)]: withFirstEntryEdited(current),
+  });
+  assert.equal(result.status, 1, result.stdout);
+  assert.ok(result.stderr.includes(`${checkerDirectory}: ${current.entries[0].id} changed from`), result.stderr);
+});
+
+test('a package that moved with its fixtures unchanged passes (#5488)', () => {
+  const result = runAgainstBase({
+    [catalogPath]: catalogWithCheckerAt(formerDirectory),
+    [manifestPath(formerDirectory)]: currentManifest(checkerDirectory),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /holds across 1 packages/u);
+  assert.doesNotMatch(result.stdout, /fixture additions/u);
+});
+
+test('a package that is new, and one that was retired, have nothing to compare (#5488)', () => {
+  const result = runAgainstBase({
+    [catalogPath]: { packages: [{ name: '@jinn-network/retired', path: 'packages/retired' }] },
+    [manifestPath('packages/retired')]: baseline,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /holds across 0 packages/u);
+});
+
+test('a base manifest over 1 MiB is compared, not skipped (#5488)', () => {
+  const padded = (manifest) => `${JSON.stringify(manifest)}${' '.repeat(2 * 1024 * 1024)}`;
+  const current = currentManifest(checkerDirectory);
+  const edited = runAgainstBase({ [manifestPath(checkerDirectory)]: padded(withFirstEntryEdited(current)) });
+  assert.equal(edited.status, 1, edited.stdout);
+  assert.ok(edited.stderr.includes(`${checkerDirectory}: ${current.entries[0].id} changed from`), edited.stderr);
+  const unchanged = runAgainstBase({ [manifestPath(checkerDirectory)]: padded(current) });
+  assert.equal(unchanged.status, 0, unchanged.stderr);
+  assert.match(unchanged.stdout, /holds across 1 packages/u);
+});
+
+test('only a manifest absent from the base reads as no baseline (#5488)', () => {
+  const read = (exec) => readManifestAtRef('base', checkerDirectory, { exec });
+  const ok = (stdout) => ({ status: 0, stdout, stderr: '' });
+  const failed = { status: 128, stdout: '', stderr: 'fatal: broken object' };
+  const listed = ok(`${manifestPath(checkerDirectory)}\n`);
+  assert.equal(read(() => ok('')), null);
+  assert.deepEqual(read(([command]) => (command === 'ls-tree' ? listed : ok(JSON.stringify(baseline)))), baseline);
+  assert.throws(() => read(() => failed), /cannot read .*check\/fixtures\/manifest\.sha256\.json at base: fatal: broken object/u);
+  assert.throws(() => read(([command]) => (command === 'ls-tree' ? listed : failed)), /cannot read .*: fatal: broken object/u);
+  // A real unreachable ref, through the real git.
+  assert.throws(() => readManifestAtRef('0'.repeat(40), checkerDirectory), /cannot read /u);
+});
+
+// Being guarded is not being published. The checker is on neither lane; the benchmarking
+// packages publish canaries but are never in a stable cut, so neither the stable lane nor the
+// registry baseline it runs may pick any of them up.
+test('guarding a package does not add it to an npm publish lane (#5465, #5490)', () => {
   const stackPublished = loadStackPublishedCatalogPackages(repoRoot);
-  for (const packages of [
-    stackPublished,
-    loadLanePublishableCatalogPackages(repoRoot, 'canary'),
-    loadLanePublishableCatalogPackages(repoRoot, 'stable'),
-  ]) {
-    assert.ok(packages.length > 0);
-    assert.ok(!packages.some(({ name }) => name === checkerName));
-  }
+  const groups = (packages) => [...new Set(packages.map(({ catalog }) => catalog.releaseGroup))].sort();
+  const stable = ['implementations-v1', 'sealed-platform-v1'];
+  assert.deepEqual(groups(stackPublished), stable);
+  assert.deepEqual(groups(loadLanePublishableCatalogPackages(repoRoot, 'stable')), stable);
+  assert.deepEqual(groups(loadLanePublishableCatalogPackages(repoRoot, 'canary')), ['benchmarking-product-v1', ...stable]);
 
   const dir = mkdtempSync(join(tmpdir(), 'jinn-fixture-npm-'));
   try {
