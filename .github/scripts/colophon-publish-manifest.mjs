@@ -1,8 +1,10 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { RUNTIME_DEPENDENCY_SECTIONS, loadCatalogPackages } from './platform-catalog.mjs';
 import { DEPENDENCY_SECTIONS } from './stack-package-graph.mjs';
 
 export const COLOPHON_PUBLISH_WORKFLOW = 'colophon-npm-publish.yml';
@@ -31,13 +33,16 @@ export const CLAIM_PIN_SOURCES = [
 ];
 
 /**
- * Every markdown file in the product tree that tells a reader which published reader version to
- * run, under either published name. These are corrigible after publication, so they never gate a
- * publish -- but a version npm has never served is still an instruction to fail, and CI refuses one
- * (issue #3647).
+ * Every document that tells a reader which published reader version to run, under either published
+ * name: the markdown files of the product tree, the repository's root README, and the public
+ * checking guide, which are the two copies of the command outside it (issue #4888). These are
+ * corrigible after publication, so they never gate a publish -- but a version npm has never served
+ * is still an instruction to fail, and CI refuses one (issue #3647).
  * Dated plans and decision records elsewhere in the repository are historical and out of scope.
  */
 export const READER_INSTRUCTION_DOCS = [
+  'README.md',
+  'apps/website/content/docs/check-a-claim.mdx',
   // The claimant walkthrough ends with the reader's check, so it prints the checker's line too.
   'packages/benchmark-product/CLAIMANT-WALKTHROUGH.md',
   'packages/benchmark-product/EXTERNAL-VERIFICATION.md',
@@ -401,6 +406,252 @@ export function validateProductReleasePlatformPins(pins, manifest) {
 export function loadProductReleasePlatformPin(repoRoot, manifest) {
   const pins = loadProductReleasePlatformPins(repoRoot);
   return validateProductReleasePlatformPins(pins, manifest);
+}
+
+/**
+ * Refuses a receipt row that is not what npm serves for that package and version.
+ *
+ * The validator above compares the receipts file with `PRODUCT_RELEASES`, and both are files in the
+ * dispatched commit, so a row edited together with its digest passes it. The registry is not in the
+ * commit. Every row of every receipt is read, not only the one being published: a `cli` install
+ * brings in `core` and the checker, whose receipts record what it gets (issue #5044).
+ *
+ * Fails closed: a version npm does not serve, or a registry that cannot be read, refuses.
+ */
+export async function assertReceiptRowsServed(receipts, fetchImpl = fetch) {
+  const served = new Map();
+  for (const receipt of receipts) {
+    const releaseId = `${receipt.product.packageName}@${receipt.product.version}`;
+    for (const row of receipt.platformPackages) {
+      const id = `${row.name}@${row.version}`;
+      if (!served.has(id)) {
+        const response = await fetchImpl(`https://registry.npmjs.org/${row.name.replace('/', '%2f')}/${encodeURIComponent(row.version)}`);
+        if (response.status === 404) throw new Error(`the ${releaseId} receipt row ${id} names a version npm does not serve`);
+        if (!response.ok) throw new Error(`cannot check the ${releaseId} receipt row ${id} against npm: HTTP ${response.status}`);
+        served.set(id, await response.json());
+      }
+      const document = served.get(id);
+      for (const [field, recorded, actual] of [
+        ['integrity', row.integrity, document?.dist?.integrity],
+        ['gitHead', row.gitHead, document?.gitHead],
+      ]) {
+        if (recorded !== actual) {
+          throw new Error(`the ${releaseId} receipt row ${id} records ${field} ${recorded}, but npm serves ${actual ?? 'none'} for that version`);
+        }
+      }
+    }
+  }
+}
+
+/**
+ * The in-tree products a product's build compiles although its manifest does not name them. The
+ * `cli` build compiles the private web application and copies its output into the tarball (#5214).
+ */
+const BUILD_COMPILED_PRODUCTS = new Map([['@colophon-claims/cli', ['@colophon-claims/web']]]);
+
+/**
+ * The tree directory of every platform package a publish of `manifest` installs, sorted by name:
+ * the `@jinn-network` dependencies the manifest names in any section, and those of each in-tree
+ * `@colophon-claims` package it depends on or its build compiles, followed through the runtime
+ * dependencies of each. A `cli` install brings in `core` and the checker, and the `cli` build
+ * compiles the private web application from these directories through portals (#5045), so a `cli`
+ * publish also takes every platform package web installs (#5214). Each carries the manifest fields
+ * that decide what npm packs from it, and the `.npmignore` and `.gitignore` files under it that npm
+ * also reads, from git (#5306).
+ */
+export function platformSourceDirectories(repoRoot, manifest, packages = loadCatalogPackages(repoRoot)) {
+  const catalog = new Map(packages.map((pkg) => [pkg.name, pkg]));
+  const platform = new Set();
+  const products = new Set();
+  const visitProduct = (product) => {
+    if (products.has(product.name)) return;
+    products.add(product.name);
+    for (const section of DEPENDENCY_SECTIONS) {
+      for (const dependency of Object.keys(product[section] ?? {})) {
+        if (dependency.startsWith('@jinn-network/')) platform.add(dependency);
+        else if (dependency.startsWith('@colophon-claims/') && catalog.has(dependency)) visitProduct(catalog.get(dependency).manifest);
+      }
+    }
+  };
+  visitProduct(manifest);
+  for (const compiled of BUILD_COMPILED_PRODUCTS.get(manifest.name) ?? []) {
+    const product = catalog.get(compiled);
+    if (product === undefined) throw new Error(`cannot find the source of ${compiled} in this tree`);
+    visitProduct(product.manifest);
+  }
+  const pending = [...platform];
+  while (pending.length > 0) {
+    const name = pending.pop();
+    const pkg = catalog.get(name);
+    if (pkg === undefined) throw new Error(`cannot find the source of ${name} in this tree`);
+    for (const section of RUNTIME_DEPENDENCY_SECTIONS) {
+      for (const dependency of Object.keys(pkg.manifest[section] ?? {})) {
+        if (dependency.startsWith('@jinn-network/') && !platform.has(dependency)) {
+          platform.add(dependency);
+          pending.push(dependency);
+        }
+      }
+    }
+  }
+  const names = [...platform].sort();
+  const ignoreFiles = gitIgnoreFiles(repoRoot, names.map((name) => catalog.get(name).directory));
+  return names.map((name) => {
+    const { directory, manifest: { files, main, browser, bin, directories } } = catalog.get(name);
+    const own = ignoreFiles.filter((path) => path.startsWith(`${directory}/`)).map((path) => path.slice(directory.length + 1));
+    return { name, directory, files, main, browser, bin, directories, ignoreFiles: own };
+  });
+}
+
+/**
+ * The `.npmignore` and `.gitignore` files in git's tree at `HEAD` under `directories`. That is the
+ * tree the receipt's commit is compared with, so an ignore file that differs from the receipt's
+ * commit is itself a compared file and refuses. Fails closed: a tree git cannot list refuses.
+ */
+export function gitIgnoreFiles(repoRoot, directories) {
+  const listed = spawnSync('git', ['ls-tree', '-r', '-z', '--name-only', 'HEAD', '--', ...directories], { cwd: repoRoot, encoding: 'utf8' });
+  if (listed.status !== 0) {
+    throw new Error(`cannot list the platform source at HEAD: ${(listed.stderr ?? '').trim() || listed.error?.message || `exit ${listed.status}`}`);
+  }
+  return listed.stdout.split('\0').filter((path) => /(?:^|\/)\.(?:npm|git)ignore$/u.test(path));
+}
+
+/**
+ * The files under `directories` that differ between `platformSourceSha` and `HEAD`, from git.
+ *
+ * The publish job checks out one commit, so the receipt's commit is fetched by sha when it is not
+ * there. Fails closed: a commit that cannot be fetched or compared refuses, and a value that is not
+ * a commit sha never reaches git.
+ */
+export function gitChangedFiles(repoRoot, platformSourceSha, directories) {
+  if (!COMMIT_SHA.test(String(platformSourceSha))) {
+    throw new Error(`a receipt's platform commit must be a 40-character commit sha, got ${platformSourceSha ?? '<missing>'}`);
+  }
+  const git = (...args) => spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8' });
+  const failure = (result) => (result.stderr ?? '').trim() || result.error?.message || `exit ${result.status}`;
+  if (git('cat-file', '-e', `${platformSourceSha}^{commit}`).status !== 0) {
+    const fetched = git('fetch', '--quiet', '--no-tags', '--depth=1', 'origin', platformSourceSha);
+    if (fetched.status !== 0) {
+      throw new Error(`cannot fetch platform commit ${platformSourceSha} from origin: ${failure(fetched)}`);
+    }
+  }
+  const diff = git('diff', '--name-only', '--no-renames', platformSourceSha, 'HEAD', '--', ...directories);
+  if (diff.status !== 0) {
+    throw new Error(`cannot compare platform commit ${platformSourceSha} with HEAD: ${failure(diff)}`);
+  }
+  return diff.stdout.split('\n').filter(Boolean);
+}
+
+// npm packs these at a package's root whatever its `files` says.
+const ALWAYS_PACKED_ROOT_FILE = /^(?:readme|license|licence|copying)(?:\.[^/]*)?$/iu;
+
+// A path segment npm reads as a literal name: no glob, escape, negation, comment, space or newline.
+const PLAIN_SEGMENT = /^[A-Za-z0-9_@+.-]+$/u;
+
+/**
+ * `value` as a lowercased path inside a package, with one leading `./` and any leading and trailing
+ * slashes removed, or `undefined` unless every segment is a plain name other than `.` and `..`.
+ * npm 11.19.0 matches `files` entries and manifest targets case-insensitively, so on Linux `dist/`
+ * also ships `DIST/a.test.ts`.
+ */
+function plainPath(value) {
+  const path = String(value).replace(/^\.\//u, '').replace(/^\/+|\/+$/gu, '');
+  const plain = path.split('/').every((segment) => PLAIN_SEGMENT.test(segment) && segment !== '.' && segment !== '..');
+  return plain ? path.toLowerCase() : undefined;
+}
+
+/**
+ * Whether `path`, from `plainPath`, is or contains `relative`, a lowercased path inside the package.
+ * This check models no other form npm reads, so a value that is not a plain path covers every path,
+ * and a file it might ship is never exempt (#5296).
+ */
+function pathCovers(path, relative) {
+  return path === undefined || relative === path || relative.startsWith(`${path}/`);
+}
+
+/**
+ * Whether a `files` entry of a package may ship `relative`, a lowercased path inside the package,
+ * when npm packs it. A plain entry covers itself and everything under it, and one of a single segment
+ * also covers a file of that name in any directory, since npm matches an entry with no slash against
+ * base names. A negated plain entry only removes files, so it covers nothing, and a file it removes
+ * is still compared. Any other entry covers every path: npm splits an entry into rules at a newline,
+ * reads `!!fixtures` as an inclusion, and reads `./!fixtures` as a directory named `!fixtures`.
+ */
+function filesEntryCovers(entry, relative) {
+  const text = String(entry);
+  if (text.startsWith('!')) return plainPath(text.slice(1)) === undefined;
+  const path = plainPath(text);
+  return pathCovers(path, relative) || (!path.includes('/') && relative.endsWith(`/${path}`));
+}
+
+/**
+ * The manifest targets npm packs whatever a package's `files` says: `main`, `browser`, and each
+ * `bin` target, which the files of a `directories.bin` directory supply when `bin` is absent.
+ */
+function alwaysPackedTargets({ main, browser, bin, directories }) {
+  const bins = typeof bin === 'object' && bin !== null ? Object.values(bin) : [bin];
+  return [main, browser, ...bins, directories?.bin].filter(Boolean);
+}
+
+/**
+ * A file no published platform package is built or packed from: a test, or its vitest config, that
+ * no `files` entry of the package it sits in covers, that is none of its manifest's `main`,
+ * `browser` or `bin` targets, and that has no `.npmignore` or `.gitignore` in any directory between
+ * the package root and the file. Every package in a Colophon closure builds with a
+ * `tsconfig.build.json` that excludes each `*.test.ts` under `src` (#5045), but a test-named file
+ * under a listed directory, such as a fixture repository, is packed and published (#5214). npm
+ * reads an ignore file in every directory it walks below the root, and where an inclusion rule
+ * matches that directory's own path, a negation in it puts back a file the rules above excluded.
+ * This check models none of that (#5306). npm drops a root ignore file when `files` is set.
+ */
+function isUnshippedTestFile(path, sources) {
+  if (!/\.test\.ts$/u.test(path) && !/(?:^|\/)vitest\.config\.ts$/u.test(path)) return false;
+  const owner = sources
+    .filter(({ directory }) => path.startsWith(`${directory}/`))
+    .sort((a, b) => b.directory.length - a.directory.length)[0];
+  if (owner === undefined) return false;
+  const relative = path.slice(owner.directory.length + 1);
+  if (!Array.isArray(owner.files) || !Array.isArray(owner.ignoreFiles) || ALWAYS_PACKED_ROOT_FILE.test(relative)) return false;
+  if (owner.ignoreFiles.some((file) => file.includes('/') && relative.startsWith(file.slice(0, file.lastIndexOf('/') + 1)))) return false;
+  const name = relative.toLowerCase();
+  return !owner.files.some((entry) => filesEntryCovers(entry, name))
+    && !alwaysPackedTargets(owner).some((target) => pathCovers(plainPath(target), name));
+}
+
+/**
+ * Refuses a receipt whose platform commit is not the platform source of the dispatched commit.
+ *
+ * A publish installs the canary the receipt names, while this tree's products are built and tested
+ * against this tree's platform source, and the `cli` build compiles the web application from it. A
+ * receipt that names an older canary passes every other check here, and a reader built against it
+ * can refuse what the tree's own bundles use: the checker receipt before #5030 named a canary
+ * without the `external-verifier` family (issue #5044). Only tests no package ships are exempt.
+ */
+export function assertPlatformSourceMatchesReceipt(pin, sources, changedFiles) {
+  const releaseId = `${pin.product.packageName}@${pin.product.version}`;
+  const differing = changedFiles(pin.platformSourceSha, sources.map(({ directory }) => directory))
+    .filter((path) => !isUnshippedTestFile(path, sources));
+  if (differing.length > 0) {
+    throw new Error([
+      `the ${releaseId} receipt pins the platform canary built from ${pin.platformSourceSha}, but this commit's platform source differs from that commit in ${differing.length} ${differing.length === 1 ? 'file' : 'files'}:`,
+      ...differing.map((path) => `  ${path}`),
+      `If npm already serves ${releaseId}, its receipt cannot change: publish a new version with its own receipt, or, for an alias-only publish, retry the dispatch from the commit of the first run. If npm does not serve ${releaseId} yet, record its receipt against a canary built from this commit's platform source.`,
+    ].join('\n'));
+  }
+}
+
+/**
+ * The `--check-receipt` step: the registered receipt for `manifest`, refused unless npm serves every
+ * row of every receipt as recorded and the dispatched commit's platform source is the receipt's.
+ */
+export async function checkProductReleaseReceipt(repoRoot, manifest, {
+  fetchImpl = fetch,
+  changedFiles = (sha, directories) => gitChangedFiles(repoRoot, sha, directories),
+} = {}) {
+  const pins = loadProductReleasePlatformPins(repoRoot);
+  const pin = validateProductReleasePlatformPins(pins, manifest);
+  await assertReceiptRowsServed(pins.receipts, fetchImpl);
+  assertPlatformSourceMatchesReceipt(pin, platformSourceDirectories(repoRoot, manifest), changedFiles);
+  return pin;
 }
 
 export function transformColophonManifestForPublish(manifest, pin, { gitHead } = {}) {
@@ -872,7 +1123,7 @@ export async function checkClaimPins(repoRoot, manifest, published, fetchImpl = 
   );
 }
 
-const MODES = ['--apply', '--check-claim-pins'];
+const MODES = ['--apply', '--check-claim-pins', '--check-receipt'];
 
 function parseArgs(argv) {
   if (!MODES.includes(argv[0]) || !argv[1]) {
@@ -893,6 +1144,11 @@ if (
     if (mode === '--check-claim-pins') {
       await checkClaimPins(repoRoot, manifest);
       process.stdout.write(`claim pins agree with ${manifest.name}@${manifest.version}\n`);
+    } else if (mode === '--check-receipt') {
+      const pin = await checkProductReleaseReceipt(repoRoot, manifest);
+      process.stdout.write(
+        `the ${manifest.name}@${manifest.version} receipt matches npm, and this commit's platform source matches ${pin.platformSourceSha} (tests aside)\n`,
+      );
     } else {
       const pin = loadProductReleasePlatformPin(repoRoot, manifest);
       const gitHead = COMMIT_SHA.test(process.env.GITHUB_SHA ?? '') ? process.env.GITHUB_SHA : undefined;

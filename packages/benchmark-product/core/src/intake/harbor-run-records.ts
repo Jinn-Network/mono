@@ -29,8 +29,19 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, join, relative as relativePath, sep } from "node:path";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import {
+  basename,
+  isAbsolute,
+  join,
+  parse as parsePath,
+  relative as relativePath,
+  resolve as resolvePath,
+  sep,
+  win32,
+} from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   cellKey,
   expectedCellSet,
@@ -65,7 +76,11 @@ import {
   suiteSelectionFromHarbor,
   taskNameByDigestFromSuite,
 } from "../runtime/suite-protocol/from-harbor.js";
-import { EXTERNAL_IMPORT_MAX_AGGREGATE_BYTES, type ExternalRunImportSource } from "../run/external-import.js";
+import {
+  EXTERNAL_IMPORT_MAX_AGGREGATE_BYTES,
+  type CarriedEvidence,
+  type ExternalRunImportSource,
+} from "../run/external-import.js";
 import { requireRunState } from "../run/state.js";
 import { getSealedBytes } from "../workspace/sealed-store.js";
 import type { ExternalRunEvidenceRef, ExternalRunRecord } from "./external-run-records.js";
@@ -391,6 +406,512 @@ function trialEvidence(jobsDir: string, trialDir: string): readonly ExternalRunE
     evidenceIfPresent(jobsDir, join(trialDir, "agent", "trajectory.json"), "trajectory.json"),
   ].filter((ref): ref is ExternalRunEvidenceRef => ref !== undefined);
   return refs;
+}
+
+/** The evidence names under which the reader carries Harbor's own record of a trial. */
+const HARBOR_TRIAL_RECORDS: ReadonlySet<string> = new Set(["trial-result.json", "trial-config.json"]);
+
+/**
+ * How Harbor 0.21 begins the message of each error that means the verifier wrote no usable reward
+ * file (`RewardFileNotFoundError`, `RewardFileEmptyError`, `VerifierOutputParseError`, in
+ * `harbor/verifier/verifier.py`). The rest of the message is the trial's reward file path, under
+ * `trials_dir`.
+ */
+const HARBOR_REWARD_FILE_MESSAGES = [
+  "No reward file found at ",
+  "Reward file is empty at ",
+  "Failed to parse rewards from text file ",
+  "Failed to parse rewards from JSON file ",
+] as const;
+
+/**
+ * The members Harbor 0.21 fills with the machine it ran on (`TrialResult`, `TrialConfig`):
+ * `trial_uri` is the trial directory as an absolute `file:` URI, `exception_traceback` is a stack
+ * trace of install paths, and `trials_dir` and the `path` of a local task are absolute when Harbor
+ * was given an absolute path. A reward-file error's `exception_message` names the reward file
+ * under `trials_dir`, so it is absolute when `trials_dir` is (#5289); its `exception_type` stays.
+ * The last three are kept when relative.
+ */
+function isHarborHostPathMember(key: string, parentKey: string | undefined, valueText: string): boolean {
+  if (key === "trial_uri" || key === "exception_traceback") return true;
+  const pathValued = key === "trials_dir"
+    || (key === "path" && (parentKey === "task" || parentKey === "task_id"))
+    || (key === "exception_message" && parentKey === "exception_info");
+  if (!pathValued) return false;
+  const value: unknown = JSON.parse(valueText);
+  if (typeof value !== "string") return false;
+  // `win32` reads `/x`, `\x`, `C:\x` and `C:/x` as absolute: each platform Harbor runs on.
+  if (key !== "exception_message") return win32.isAbsolute(value);
+  return HARBOR_REWARD_FILE_MESSAGES.some((start) => value.startsWith(start) && win32.isAbsolute(value.slice(start.length)));
+}
+
+/**
+ * The settings through which a Harbor run passes credentials to the agent, the environment and
+ * the verifier: `kwargs` and `env` (agent, environment and verifier), `mcp_servers`, and
+ * `headers` wherever they appear. These are the four `prune.mjs` requires to be empty.
+ */
+const HARBOR_SETTINGS = new Set(["kwargs", "env", "mcp_servers", "headers"]);
+
+/**
+ * The `TrialConfig` fields whose value is a path on the machine that ran Harbor, by Harbor 0.21's
+ * own model (`harbor/models/trial/config.py`), with `[]` for any array index. In a trial
+ * `result.json` they sit under `config`.
+ */
+const HARBOR_HOST_PATH_FIELDS = new Set([
+  "environment.mounts[].source",
+  "environment.extra_docker_compose[]",
+  "extra_instruction_paths[]",
+  "agent.skills[]",
+  "agent.load_trajectory",
+  "task.download_dir",
+  "source_trial.path",
+]);
+
+/** A home directory on Linux (`/home/<name>`, `/root`), macOS (`/Users/<name>`) or Windows
+ * (`C:\Users\<name>`, `C:/Users/<name>`), wherever it sits in a string, with any run of
+ * separators (`C:\\Users\\<name>` as Python prints a Windows path). The name stops at `?`, `#`,
+ * `&`, `=`, `;`, `:` and `@`, so a reason that shows it shows no query, fragment or password
+ * after it. A match starts only where a run of separators does, so a long run is read in linear
+ * time (#5302). */
+const HOME_DIRECTORY = /(?<![\\/])[\\/]+(?:home|Users)[\\/]+[^\\/\s"'`?#&=;:@]+|(?<![\w.-])\/root(?![\w.-])/iu;
+/** A `file:` URI, however its path is spelled or percent-encoded. */
+const FILE_URI = /(?<![a-z0-9+.-])file:\//iu;
+/** `prune.mjs`'s credential-shaped name, widened to the names Harbor itself treats as sensitive
+ * (`KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL|AUTH`, `harbor/utils/env.py`). */
+const CREDENTIAL_NAME = /key|secret|token|passw(?:or)?d|credential|auth|bearer/iu;
+/** Harbor's placeholder for a value it reads from the host's environment: it names the variable,
+ * not the value. A placeholder with a default (`${NAME:-value}`) carries the default, so it is
+ * not one of these. */
+const HARBOR_ENV_PLACEHOLDER = /^\$\{[^}:]+\}$/u;
+/**
+ * Whether `text` holds a URL parameter whose name is credential-shaped and whose value is not
+ * empty: after a `?`, `#`, `&` or `;`, a name made of anything but `=`, `&`, `#` and white space
+ * that holds a `CREDENTIAL_NAME`, then `=` and one more character that is not `&`, `#` or white
+ * space. Read a name at a time, so that a long run is read once (#5332): a pattern that tries
+ * every `?` and every place a name may begin takes time that grows with the square of the run.
+ */
+function credentialParameter(text: string): boolean {
+  for (const run of text.matchAll(/[^=&#\s]+/gu)) {
+    const end = run.index + run[0].length;
+    if (text[end] !== "=" || !/[^&#\s]/u.test(text.charAt(end + 1))) continue;
+    // A name follows the `&` or `#` just before the run, or the first `?` or `;` inside it.
+    let start = 0;
+    if (!/[&#]/u.test(text.charAt(run.index - 1))) {
+      const delimiter = run[0].search(/[?;]/u);
+      if (delimiter < 0) continue;
+      start = delimiter + 1;
+    }
+    if (CREDENTIAL_NAME.test(run[0].slice(start))) return true;
+  }
+  return false;
+}
+
+/** Credentials by their shape, wherever they appear. The first three are `prune.mjs`'s, with
+ * `sk-` held to the start of a word so that a name ending in `task-` or `disk-` is not one. The
+ * fourth is a credential-shaped parameter in a URL's query or fragment (`#access_token=`). The
+ * URL scheme is read from the start of its run of scheme characters, so that a long run is read
+ * once and not from every letter of it (#5332). */
+const CREDENTIAL_TEXT: readonly (readonly [(text: string) => boolean, string])[] = [
+  [(text) => /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{6}/u.test(text), "a key-shaped string"],
+  [(text) => /bearer\s+\S/iu.test(text), "a bearer credential"],
+  [(text) => /(?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]*:\/\/[^/\s?#@]*@/iu.test(text), "a URL carrying credentials"],
+  [credentialParameter, "a URL carrying credentials"],
+  [(text) => /\*{4}/u.test(text), "a credential Harbor redacted to its first four and last three characters"],
+];
+
+const TOKEN_SHAPED = "holds a token-shaped string, which can be a credential";
+
+/** A run of 20 or more letters, digits, `_` and `-` that mixes upper case, lower case and digits:
+ * how most API keys and access tokens are spelled, and few setting names are. Some model ids are
+ * (`Qwen/Qwen2.5-Coder-32B-Instruct`), so such an id inside `kwargs`, `env`, `mcp_servers` or
+ * `headers` is refused. */
+function tokenShaped(text: string): boolean {
+  // Read a character at a time: a regular expression over one run of millions of characters
+  // overflows the stack (#5332).
+  let length = 0;
+  let upper = false;
+  let lower = false;
+  let digit = false;
+  for (let index = 0; index <= text.length; index += 1) {
+    const code = index < text.length ? text.charCodeAt(index) : 0;
+    const isUpper = code >= 65 && code <= 90;
+    const isLower = code >= 97 && code <= 122;
+    const isDigit = code >= 48 && code <= 57;
+    if (isUpper || isLower || isDigit || code === 95 || code === 45) {
+      length += 1;
+      upper ||= isUpper;
+      lower ||= isLower;
+      digit ||= isDigit;
+    } else {
+      if (length >= 20 && upper && lower && digit) return true;
+      length = 0;
+      upper = lower = digit = false;
+    }
+  }
+  return false;
+}
+
+/** Whether a refusal may show `text` from a trial record: not when it holds a token-shaped run, a
+ * URL query or a fragment, any of which can be a credential (#5302). */
+function showable(text: string): boolean {
+  return !tokenShaped(text) && !/[?#]/u.test(text);
+}
+
+/** `text` with every run of `/` and `\` written as one `/`: a path as `namesPath` compares it,
+ * however Harbor or Python spelled its separators (`D:\\jobs` in an exception message). */
+function oneSeparator(text: string): string {
+  return text.replace(/[\\/]+/gu, "/");
+}
+
+/** A directory of the machine that ran Harbor, written as `oneSeparator` writes it, without a
+ * drive letter or a trailing separator. */
+function harborRunDirectory(path: string): string {
+  return oneSeparator(path).replace(/^\/?[A-Za-z]:/u, "").replace(/\/$/u, "");
+}
+
+/**
+ * The jobs directory of the machine that ran Harbor, as a trial record names it in the members
+ * the import removes (#5302): `trials_dir` when absolute, and the trial directory `trial_uri`
+ * names and the directory that holds it, which is `trials_dir` resolved. Throws when a
+ * `trial_uri` is not a `file:` URI, which Harbor 0.21 always writes.
+ */
+function harborRunDirectories(record: unknown): readonly string[] {
+  const found: string[] = [];
+  const walk = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      value.forEach(walk);
+    } else if (typeof value === "object" && value !== null) {
+      for (const [key, entry] of Object.entries(value)) {
+        if (typeof entry !== "string") {
+          walk(entry);
+        } else if (key === "trials_dir" && win32.isAbsolute(entry)) {
+          found.push(harborRunDirectory(entry));
+        } else if (key === "trial_uri") {
+          const uri = new URL(entry);
+          if (uri.protocol !== "file:") throw new Error("trial_uri is not a file: URI");
+          const trial = harborRunDirectory(decodeURIComponent(uri.pathname));
+          found.push(trial, trial.slice(0, trial.lastIndexOf("/")));
+        }
+      }
+    }
+  };
+  walk(record);
+  // The filesystem root would match every path.
+  return found.filter((path) => path !== "");
+}
+
+interface HostPath {
+  readonly what: string;
+  readonly path: string;
+}
+
+/** Whether `text` names `path` or something under it: an occurrence of `path` not followed by a
+ * letter, digit, `_` or `-`, or by a `.` and one of those, so that `/home/runner-7` does not name
+ * `/home/runner` and a path that ends a sentence is still named. */
+function namesPath(text: string, path: string): boolean {
+  for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
+    const after = text.slice(at + path.length, at + path.length + 2);
+    if (!/^(?:[\w-]|\.[\w-])/u.test(after)) return true;
+  }
+  return false;
+}
+
+/** Where a string sits in a trial record: the settings, the `env` and the credential-shaped name
+ * it is under. */
+interface Within {
+  readonly settings: boolean;
+  readonly inEnv: boolean;
+  readonly credentialName: boolean;
+}
+
+/**
+ * Why one key or string of a carried trial record cannot be published, or nothing. `ranHarbor`
+ * is the jobs directory of the machine that ran Harbor (`harborRunDirectories`). `shape` is its
+ * field with every array index written `[]`; a key is checked by its text alone, and inside
+ * `kwargs`, `env`, `mcp_servers` or `headers` by its shape too. A credential's shape is checked
+ * first, so a string that holds one is reported by its kind before any rule that shows text. A
+ * path is shown in the reason only when it is `showable`; a credential never is.
+ */
+function trialRecordStringFinding(
+  text: string,
+  thisMachine: readonly HostPath[],
+  ranHarbor: readonly string[],
+  shape: string | undefined,
+  within: Within,
+): string | undefined {
+  for (const [holds, what] of CREDENTIAL_TEXT) {
+    if (holds(text)) return `holds ${what}`;
+  }
+  for (const { what, path } of thisMachine) {
+    if (namesPath(text, path)) return `names ${what} (${path})`;
+  }
+  const separated = ranHarbor.length === 0 ? text : oneSeparator(text);
+  if (ranHarbor.some((path) => namesPath(separated, path))) {
+    return "names the jobs directory of the machine that ran Harbor, which its trials_dir or trial_uri names";
+  }
+  const home = HOME_DIRECTORY.exec(text);
+  if (home !== null) return showable(home[0]) ? `names a home directory (${home[0]})` : "names a home directory";
+  if (FILE_URI.test(text)) return "holds a file: URI";
+  if (shape === undefined) return within.settings && tokenShaped(text) ? TOKEN_SHAPED : undefined;
+  if (HARBOR_HOST_PATH_FIELDS.has(shape.replace(/^config\./u, "")) && win32.isAbsolute(text)) {
+    return showable(text)
+      ? `names a path on the machine that ran Harbor (${text})`
+      : "names a path on the machine that ran Harbor";
+  }
+  if (HARBOR_ENV_PLACEHOLDER.test(text)) return undefined;
+  if (within.inEnv) return "holds an env value other than Harbor's ${NAME} placeholder, which can be a credential";
+  if (within.credentialName && text !== "") return "holds a value under a credential-shaped name";
+  if (within.settings && tokenShaped(text)) return TOKEN_SHAPED;
+  return undefined;
+}
+
+/** The first key or string of a carried trial record that cannot be published, by its field. A
+ * key is reported as a member name in the field that holds it, so the key itself is not shown,
+ * and a finding under a key a refusal may not show is reported as a member of that key's field. */
+function trialRecordFinding(
+  value: unknown,
+  thisMachine: readonly HostPath[],
+  ranHarbor: readonly string[],
+  field = "",
+  shape = "",
+  within: Within = { settings: false, inEnv: false, credentialName: false },
+): { readonly field: string; readonly reason: string } | undefined {
+  if (typeof value === "string") {
+    const reason = trialRecordStringFinding(value, thisMachine, ranHarbor, shape, within);
+    return reason === undefined ? undefined : { field, reason };
+  }
+  if (Array.isArray(value)) {
+    for (const [index, entry] of value.entries()) {
+      const found = trialRecordFinding(entry, thisMachine, ranHarbor, `${field}[${index}]`, `${shape}[]`, within);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  }
+  if (typeof value !== "object" || value === null) return undefined;
+  for (const [key, entry] of Object.entries(value)) {
+    const memberField = field === "" ? key : `${field}.${key}`;
+    const reason = trialRecordStringFinding(key, thisMachine, ranHarbor, undefined, within);
+    if (reason !== undefined) return { field: `a member name in ${field === "" ? "the top level" : field}`, reason };
+    const found = trialRecordFinding(entry, thisMachine, ranHarbor, memberField, shape === "" ? key : `${shape}.${key}`, {
+      settings: within.settings || HARBOR_SETTINGS.has(key),
+      inEnv: within.inEnv || key === "env",
+      credentialName: within.credentialName || CREDENTIAL_NAME.test(key),
+    });
+    if (found === undefined) continue;
+    return showable(key) ? found : { field: `a member of ${field === "" ? "the top level" : field}`, reason: found.reason };
+  }
+  return undefined;
+}
+
+/**
+ * Deletes the members `remove` selects from a JSON text, and no other character: everything
+ * around them stays as written, layout and number spelling included. `text` must already parse.
+ * `remove` sees a member's key, the key of the object that holds it (none at the top level or
+ * in an array), and the member's value as written.
+ */
+function withoutJsonMembers(
+  text: string,
+  remove: (key: string, parentKey: string | undefined, valueText: string) => boolean,
+): string {
+  const spans: [number, number][] = [];
+  let at = 0;
+  const skipSpace = () => {
+    while (at < text.length && " \t\n\r\uFEFF".includes(text[at]!)) at += 1;
+  };
+  const readString = (): string => {
+    const start = at;
+    at += 1;
+    while (text[at] !== '"') at += text[at] === "\\" ? 2 : 1;
+    at += 1;
+    return JSON.parse(text.slice(start, at)) as string;
+  };
+  const readValue = (key: string | undefined): void => {
+    skipSpace();
+    if (text[at] === "{") readObject(key);
+    else if (text[at] === "[") readArray();
+    else if (text[at] === '"') readString();
+    else while (at < text.length && !",]} \t\n\r".includes(text[at]!)) at += 1;
+  };
+  const readArray = (): void => {
+    at += 1;
+    skipSpace();
+    if (text[at] === "]") {
+      at += 1;
+      return;
+    }
+    for (;;) {
+      readValue(undefined);
+      skipSpace();
+      at += 1;
+      if (text[at - 1] === "]") return;
+    }
+  };
+  const readObject = (ownKey: string | undefined): void => {
+    at += 1;
+    skipSpace();
+    if (text[at] === "}") {
+      at += 1;
+      return;
+    }
+    const members: { readonly start: number; readonly end: number; readonly removed: boolean }[] = [];
+    for (;;) {
+      skipSpace();
+      const start = at;
+      const key = readString();
+      skipSpace();
+      at += 1;
+      skipSpace();
+      const valueStart = at;
+      const inner = spans.length;
+      readValue(key);
+      const removed = remove(key, ownKey, text.slice(valueStart, at));
+      // A removed member takes everything inside it, so nothing nested in it is cut twice.
+      if (removed) spans.length = inner;
+      members.push({ start, end: at, removed });
+      skipSpace();
+      at += 1;
+      if (text[at - 1] === "}") break;
+    }
+    // A member followed by a kept one goes with its comma and the space before the next key. A
+    // removed run at the end goes with the comma before it, so no comma is left trailing.
+    let tail = members.length;
+    while (tail > 0 && members[tail - 1]!.removed) tail -= 1;
+    members.forEach((member, index) => {
+      if (member.removed && index < tail) spans.push([member.start, members[index + 1]!.start]);
+    });
+    if (tail < members.length) {
+      spans.push([tail === 0 ? members[0]!.start : members[tail - 1]!.end, members.at(-1)!.end]);
+    }
+  };
+  readValue(undefined);
+  let out = text;
+  for (const [start, end] of spans.sort((a, b) => b[0] - a[0])) out = out.slice(0, start) + out.slice(end);
+  return out;
+}
+
+/** The same members taken out of the parsed value, which the edited text must parse to. */
+function withoutParsedMembers(
+  value: unknown,
+  remove: (key: string, parentKey: string | undefined, valueText: string) => boolean,
+  ownKey?: string,
+): unknown {
+  if (Array.isArray(value)) return value.map((entry) => withoutParsedMembers(entry, remove));
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(Object.entries(value)
+    .filter(([key, entry]) => !remove(key, ownKey, JSON.stringify(entry)))
+    .map(([key, entry]) => [key, withoutParsedMembers(entry, remove, key)]));
+}
+
+/**
+ * What a Harbor import carries of one evidence file it read (#5266, #5289). Applied to every file
+ * a `run import --from harbor` reads, with the jobs directory it was given.
+ *
+ * Everything carried is sealed and published with the claim. From a trial's `result.json` and
+ * `config.json` the reader removes the members `isHarborHostPathMember` names, character by
+ * character, so every other byte is what Harbor wrote, and it holds the edit to that by parsing
+ * the result.
+ *
+ * Then it refuses the trial record, naming the file and the field, when any key or string left in
+ * it (after JSON unescaping):
+ * - names the jobs directory (as given or resolved) or the home directory of the machine
+ *   running the import, or a path under one (`namesPath`);
+ * - names the jobs directory of the machine that ran Harbor, as the record's own `trials_dir`
+ *   and `trial_uri` give it before they are removed (`harborRunDirectories`), or a path under it,
+ *   however its separators are spelled (`/scratch/<user>/jobs` on a cluster or a CI runner);
+ * - names a home directory of any machine: `/home/<name>`, `/Users/<name>` or a Windows
+ *   `\Users\<name>` or `/Users/<name>` anywhere in the string, or a path that starts at `/root`;
+ * - holds a `file:` URI;
+ * - is an absolute path in a field that Harbor's model defines as a path on the machine that ran
+ *   it (`HARBOR_HOST_PATH_FIELDS`);
+ * - is an `env` value other than Harbor's `${NAME}` placeholder;
+ * - is a non-empty value, other than that placeholder, under a credential-shaped name
+ *   (`CREDENTIAL_NAME`) at any depth;
+ * - holds a key-shaped `sk-` string, a bearer value, a URL with a user name or password or with a
+ *   credential-shaped query or fragment parameter, or Harbor's `****` redaction
+ *   (`CREDENTIAL_TEXT`);
+ * - is token-shaped (`tokenShaped`) inside `kwargs`, `env`, `mcp_servers` or `headers`, as a
+ *   value or as a member name.
+ * These are the rules `test/fixtures/harbor-0.21-jobs-terminal-bench-2-1/prune.mjs` made the
+ * committed records under, less two that a claimant's run cannot meet: `prune.mjs` refuses every
+ * absolute path, where a trial record names container paths (`/app`, `/tmp`, `/opt`), and every
+ * non-empty `kwargs`, `mcp_servers` or `headers`, where those hold the agent's settings.
+ *
+ * The refusal shows a path from the record only when the path holds no token-shaped run, `?` or
+ * `#` (`showable`), and gives a field under a member name that holds one as a member of the
+ * name's parent field, so it shows no such run, query or fragment. A member name the rules refuse
+ * is never shown.
+ *
+ * Not detected: an absolute path of another machine outside a home directory, outside those
+ * fields and outside the jobs directory the record names (`/srv/data` in an agent setting or an
+ * exception message), a home directory written as `~name` or percent-encoded outside a `file:`
+ * URI, and a credential with none of these shapes under an ordinary name outside `env` (an AWS
+ * access key id, a token of letters only or a lowercase hex key in `kwargs`, or a value under a
+ * name such as `passphrase`, `pwd`, `cookie` or `session`). Every other file is carried as read
+ * and is not checked.
+ */
+export function harborCarriedEvidence(jobsDir: string): CarriedEvidence {
+  const hostPaths: HostPath[] = [];
+  const known = new Set<string>();
+  const add = (what: string, path: string) => {
+    // The filesystem root would match every path.
+    if (!isAbsolute(path) || parsePath(path).root === path || known.has(path)) return;
+    known.add(path);
+    hostPaths.push({ what, path });
+  };
+  add("the jobs directory", resolvePath(jobsDir));
+  try {
+    add("the jobs directory", realpathSync(jobsDir));
+  } catch {
+    // A jobs directory that cannot be resolved is read by no import.
+  }
+  add("your home directory", homedir());
+
+  return (file) => {
+    if (!HARBOR_TRIAL_RECORDS.has(file.name)) return file.bytes;
+    const cannotRemove = (why: string): never => refuse(
+      "validation",
+      file.path,
+      `Harbor trial file ${file.path} cannot be carried as ${file.name} without the host paths `
+        + `Harbor writes into it: ${why}.`,
+    );
+    let text: string;
+    let parsed: unknown;
+    try {
+      // The byte order mark, if any, stays in the text so that it is carried too.
+      text = new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(file.bytes);
+      parsed = JSON.parse(text.replace(/^\uFEFF/u, ""));
+    } catch {
+      return cannotRemove("it is not UTF-8 JSON");
+    }
+    const carried = withoutJsonMembers(text, isHarborHostPathMember);
+    if (!isDeepStrictEqual(
+      JSON.parse(carried.replace(/^\uFEFF/u, "")),
+      withoutParsedMembers(parsed, isHarborHostPathMember),
+    )) {
+      cannotRemove("removing them would change more than those fields");
+    }
+    let ranHarbor: readonly string[];
+    try {
+      // Read before the members that name it are removed (#5302).
+      ranHarbor = harborRunDirectories(parsed);
+    } catch {
+      return cannotRemove("its trial_uri is not a file: URI");
+    }
+    const finding = trialRecordFinding(JSON.parse(carried.replace(/^\uFEFF/u, "")), hostPaths, ranHarbor);
+    if (finding !== undefined) {
+      refuse(
+        "validation",
+        file.path,
+        `Harbor trial file ${file.path}, at ${finding.field}, ${finding.reason}. It would be `
+          + `carried as ${file.name} and published with the claim, so nothing was imported. run `
+          + "import removes trial_uri, exception_traceback, an absolute trials_dir or task path, and "
+          + "a reward-file error message that names an absolute path from a trial's result.json and "
+          + "config.json, and refuses any other host path or credential in them. To import this "
+          + "run, run its trials again without the setting or input that put it there.",
+      );
+    }
+    return carried === text ? file.bytes : new TextEncoder().encode(carried);
+  };
 }
 
 function hasExecutionEvidence(evidence: readonly ExternalRunEvidenceRef[]): boolean {

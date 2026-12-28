@@ -2,8 +2,11 @@
 
 import { describe, expect, test } from "vitest";
 import {
+  DSSE_PAYLOAD_TYPE,
   TRUST_KEY_BINDING_MEDIA_TYPE,
+  TRUST_REVOCATION_MEDIA_TYPE,
   checkBindingRevocation,
+  parseDsseEnvelope,
   resolveBindingForAgent,
   sealDsseEnvelope,
   settlementJoinCheck,
@@ -15,10 +18,11 @@ import type {
   EoaCeremonyEvidence,
   KeyBinding,
   Relationship,
+  Revocation,
   Scope,
   Sha256Digest,
 } from "@jinn-network/trust-core";
-import { createAnchorResolver, createBindingResolver } from "@jinn-network/trust-resolve";
+import { TrustResolveError, createAnchorResolver, createBindingResolver } from "@jinn-network/trust-resolve";
 import type {
   BindingStore,
   SealedKeyBindingRecord,
@@ -69,6 +73,8 @@ const COLD_KEY = testDidKey("binding-authority-cold-key");
 const STRANGER_KEY = testDidKey("binding-authority-stranger-key");
 const STRANGER_SECOND_KEY = testDidKey("binding-authority-stranger-second-key");
 
+const AGENT_ID = "eip155:84532/erc721:0x2222222222222222222222222222222222222222/7";
+
 interface BindOptions {
   readonly key: string;
   readonly signer: EoaTestSigner;
@@ -83,6 +89,8 @@ interface BindOptions {
   readonly relationship?: Relationship;
   /** A ceremony other than a genuine EOA one, which this package cannot check by itself. */
   readonly ceremonyType?: Exclude<CeremonyType, "eoa">;
+  /** Vouched by this agentId through an `agentId` ceremony, in place of `signer`'s account. */
+  readonly agentId?: string;
   /** Drops the ceremony evidence from the record, so its ceremony cannot verify. */
   readonly withoutCeremonyEvidence?: boolean;
   /** Replaces the genuine evidence the record would hold. */
@@ -93,7 +101,11 @@ class World {
   readonly records: SealedKeyBindingRecord[] = [];
   readonly revocations: SealedRevocationRecord[] = [];
   readonly anchors = new Map<Sha256Digest, string>();
+  /** The registry's owner of each agentId. */
+  readonly registry = new Map<string, `0x${string}`>();
   lookups = 0;
+  /** Past this many lookups the store fails, so a case about the work of a resolve ends however much it would do. */
+  lookupLimit = Number.POSITIVE_INFINITY;
 
   constructor(
     readonly requireAnchors: boolean,
@@ -110,12 +122,15 @@ class World {
 
   async bind(options: BindOptions): Promise<SealedKeyBindingRecord> {
     const anchorDigest = this.anchor(options.key, options.anchoredAt ?? options.validFrom);
+    const ceremonyType = options.agentId === undefined ? options.ceremonyType ?? "eoa" : "agentId";
     const fixture = await buildKeyBindingFixture({
       agent: AGENT,
       workingKeyDidKey: options.key,
-      ceremonyType: options.ceremonyType ?? "eoa",
-      voucher: accountVoucher(84532, options.signer.address),
-      ...(options.ceremonyType === undefined ? { eoaCeremony: { signer: options.signer, chainId: 84532 } } : {}),
+      ceremonyType,
+      voucher: options.agentId === undefined
+        ? accountVoucher(84532, options.signer.address)
+        : { kind: "agentId", caip19: options.agentId },
+      ...(ceremonyType === "eoa" ? { eoaCeremony: { signer: options.signer, chainId: 84532 } } : {}),
       ...(options.relationship === undefined ? {} : { relationship: options.relationship }),
       validFrom: options.validFrom,
       ...(options.expiresAt === undefined ? {} : { expiresAt: options.expiresAt }),
@@ -134,7 +149,7 @@ class World {
         : { ceremonyEvidence: fixture.ceremonyEvidence }),
       ...(options.evidence === undefined || fixture.ceremonyEvidence === undefined
         ? {}
-        : { ceremonyEvidence: options.evidence(fixture.ceremonyEvidence) as EoaCeremonyEvidence }),
+        : { ceremonyEvidence: options.evidence(fixture.ceremonyEvidence as EoaCeremonyEvidence) as EoaCeremonyEvidence }),
     };
     this.records.push(record);
     return record;
@@ -153,6 +168,7 @@ class World {
     return {
       listBindingsForAgent: async (agent) => {
         this.lookups += 1;
+        if (this.lookups > this.lookupLimit) throw new Error(`the store was asked more than ${this.lookupLimit} times`);
         return records.filter(({ binding }) => binding.agent === agent);
       },
       listRevocationsForTargets: async (targets) =>
@@ -176,6 +192,17 @@ class World {
       ...(this.verifyHostedCeremony === undefined ? {} : { verifyHostedCeremony: this.verifyHostedCeremony }),
       recordSignedByItsKey: this.recordSignedByItsKey
         ?? ((record) => fakes.dsseVerifier(record.envelopeBytes).validSignerKeyids.includes(record.binding.key.didKey)),
+      chainFacts: {
+        ownerOf: async (agentId) => {
+          const owner = this.registry.get(agentId);
+          if (owner === undefined) throw new TrustResolveError("INVALID_INPUT", `the registry holds no agent ${agentId}`);
+          return owner;
+        },
+        getAgentWalletAtBlock: async () => {
+          throw new Error("not read by these cases");
+        },
+      },
+      compositionAuthority: { dsseVerifier: fakes.dsseVerifier, witnessVerifier: fakes.witnessVerifier },
     });
     return { bindingResolver, witnessVerifier: fakes.witnessVerifier, dsseVerifier: fakes.dsseVerifier };
   }
@@ -237,6 +264,39 @@ class World {
   verdictInStoredOrder(key: string, atTime: string = NOW) {
     return this.verifyOver(this.records, key, atTime);
   }
+
+  /** The keys the real resolver lists as incumbents of what resolves for `key`, in its order. */
+  async incumbentKeys(key: string, atTime: string = NOW): Promise<string[]> {
+    const resolved = await this.authorityOver(this.records).bindingResolver.resolveBinding({ key, agent: AGENT }, atTime);
+    return (resolved?.incumbentControls ?? []).map((incumbent) => incumbent.key);
+  }
+}
+
+/** Files `record` under `under`'s digest, as a store that takes digests as given may. */
+function fileUnder(w: World, record: SealedKeyBindingRecord, under: SealedKeyBindingRecord): void {
+  w.records[w.records.indexOf(record)] = { ...record, bindingDigest: under.bindingDigest };
+}
+
+/** Pairs `record`'s envelope with other fields, as a store that takes rows as given may. */
+function storeFieldsOf(w: World, record: SealedKeyBindingRecord, fields: (sealed: KeyBinding) => KeyBinding): void {
+  w.records[w.records.indexOf(record)] = { ...record, binding: fields(record.binding) };
+}
+
+/** The same payload under another payload type, declaring the same signer. The kit's DSSE leg
+ * reads only the declared keyid, so this is an envelope that key signed as another kind of record. */
+function sealedAsAnotherType(envelopeBytes: Uint8Array, payloadType: string): Uint8Array {
+  const { payloadBytes, signatures } = parseDsseEnvelope(envelopeBytes);
+  return sealDsseEnvelope({
+    payloadBytes,
+    payloadType,
+    signatures: [{ signature: Uint8Array.of(1), keyid: signatures[0]!.keyid! }],
+  });
+}
+
+/** The same envelope with its signature by `keyid` instead: a record its own key did not sign. */
+function signedBy(envelopeBytes: Uint8Array, keyid: string): Uint8Array {
+  const { payloadBytes, payloadType } = parseDsseEnvelope(envelopeBytes);
+  return sealDsseEnvelope({ payloadBytes, payloadType, signatures: [{ signature: Uint8Array.of(1), keyid }] });
 }
 
 /** Mints with a fresh key until the record's digest sorts the wanted side of `than`'s. */
@@ -267,6 +327,7 @@ const UNREADABLE_TIME = "2026-02-01T00:00Z";
 
 const stands = { ok: true };
 const refusedChain = { ok: false, reason: "consent-chain-violation" };
+const notResolved = { ok: false, reason: "binding-not-resolved" };
 
 async function bindGenesis(world: World, extra: Partial<BindOptions> = {}) {
   return world.bind({ key: GENESIS_KEY, signer: OWNER, validFrom: T0, ...extra });
@@ -716,11 +777,6 @@ describe.each([
   });
 
   describe("a record a store files under the genesis binding's digest (§7.3)", () => {
-    /** Files `record` under `under`'s digest, as a store that takes digests as given may. */
-    function fileUnder(w: World, record: SealedKeyBindingRecord, under: SealedKeyBindingRecord): void {
-      w.records[w.records.indexOf(record)] = { ...record, bindingDigest: under.bindingDigest };
-    }
-
     test("is not the genesis binding for sharing its digest", async () => {
       const w = world();
       const genesis = await bindGenesis(w);
@@ -795,6 +851,272 @@ describe.each([
     });
   });
 
+  describe("a row filed under another record's digest is judged on its own (§7.4a, §7.4b)", () => {
+    test.each([
+      { order: "before", sortsBefore: true },
+      { order: "after", sortsBefore: false },
+    ])("a row under the genesis digest whose ceremony fails, listed $order it, leaves the founder's self-extension standing", async ({ sortsBefore }) => {
+      const w = world();
+      const genesis = await bindGenesis(w);
+      await w.bind({ key: NEXT_KEY, signer: OWNER, validFrom: T1 });
+      let unsoundKey: string | undefined;
+      for (let attempt = 0; attempt < 4096 && unsoundKey === undefined; attempt += 1) {
+        const key = testDidKey(`binding-authority-unsound-${attempt}`);
+        // eslint-disable-next-line no-await-in-loop -- minting until the resolver lists it on the wanted side.
+        const unsound = await w.bind({ key, signer: OWNER, validFrom: T0, withoutCeremonyEvidence: true });
+        fileUnder(w, unsound, genesis);
+        // eslint-disable-next-line no-await-in-loop -- minting until the resolver lists it on the wanted side.
+        const incumbents = await w.incumbentKeys(NEXT_KEY);
+        if ((incumbents.indexOf(key) < incumbents.indexOf(GENESIS_KEY)) === sortsBefore) unsoundKey = key;
+        else w.records.pop();
+      }
+      expect(await w.verdict(GENESIS_KEY)).toMatchObject(stands);
+      expect(await w.verdict(NEXT_KEY)).toMatchObject(stands);
+      expect(await w.verdict(unsoundKey!)).toMatchObject({ ok: false, reason: "ceremony-verification-failed" });
+    });
+
+    test("a row with no chain, filed under the digest of a record that stands, leaves that record's chain to it", async () => {
+      const w = world();
+      await bindGenesis(w, { expiresAt: T1 });
+      await w.bind({ key: COLD_KEY, signer: SECOND_OWNER, validFrom: "2026-01-15T00:00:00.000Z", consentBy: GENESIS_KEY });
+      const consented = await w.bind({ key: NEXT_KEY, signer: OWNER, validFrom: T3, consentBy: COLD_KEY });
+      const orphan = await w.bind({ key: STRANGER_KEY, signer: OWNER, validFrom: T2 });
+      fileUnder(w, orphan, consented);
+      await w.bind({ key: THIRD_KEY, signer: OWNER, validFrom: T4 });
+      expect(await w.verdict(STRANGER_KEY)).toMatchObject(refusedChain);
+      expect(await w.verdict(NEXT_KEY)).toMatchObject(stands);
+      expect(await w.verdict(THIRD_KEY)).toMatchObject(stands);
+    });
+
+    test("a stranger's row under the genesis digest does not make the stranger's revocation of it the genesis key's own", async () => {
+      const w = world();
+      const genesis = await bindGenesis(w);
+      const strangers = await w.bind({ key: STRANGER_KEY, signer: STRANGER, validFrom: T1 });
+      fileUnder(w, strangers, genesis);
+      await w.revoke(genesis, STRANGER_KEY, T2);
+      await w.bind({ key: THIRD_KEY, signer: SECOND_OWNER, validFrom: T3, consentBy: GENESIS_KEY });
+      expect(await w.verdict(STRANGER_KEY)).toMatchObject(refusedChain);
+      expect(await w.verdict(GENESIS_KEY)).toMatchObject(stands);
+      expect(await w.verdict(THIRD_KEY)).toMatchObject(stands);
+      expect(await w.notRevoked(GENESIS_KEY, NOW)).toBe(true);
+    });
+
+    test("a stranger's verdict leg under the genesis digest does not hide the founding account's revocation from the settlement leg", async () => {
+      const w = world();
+      const genesis = await bindGenesis(w, { scope: ["verdicts", "bindings", "settlements"] });
+      const strangers = await w.bind({ key: STRANGER_KEY, signer: STRANGER, validFrom: T1 });
+      fileUnder(w, strangers, genesis);
+      await w.revoke(genesis, accountVoucher(84532, OWNER.address).did, T2);
+      expect(await w.verdict(GENESIS_KEY)).toMatchObject({ ok: false, reason: "revoked" });
+      expect(await w.join(STRANGER_KEY, GENESIS_KEY, T3, T4)).toMatchObject({ ok: false });
+    });
+  });
+
+  describe("an entry's fields are its envelope's payload (§3)", () => {
+    const notResolved = { ok: false, reason: "binding-not-resolved" };
+    const revoked = { ok: false, reason: "revoked" };
+
+    test("a binding entry holding a scope its envelope does not carry does not resolve, and consents no one", async () => {
+      const w = world();
+      await bindGenesis(w);
+      const next = await w.bind({ key: NEXT_KEY, signer: OWNER, validFrom: T1, scope: ["verdicts"] });
+      storeFieldsOf(w, next, (sealed) => ({ ...sealed, scope: ["verdicts", "bindings"] }));
+      await w.bind({ key: THIRD_KEY, signer: SECOND_OWNER, validFrom: T2, consentBy: NEXT_KEY });
+      expect(await w.verdict(NEXT_KEY)).toMatchObject(notResolved);
+      expect(await w.verdict(THIRD_KEY)).toMatchObject(refusedChain);
+      expect(await w.verdict(GENESIS_KEY)).toMatchObject(stands);
+    });
+
+    test("and revokes nothing", async () => {
+      const w = world();
+      const genesis = await bindGenesis(w);
+      const next = await w.bind({ key: NEXT_KEY, signer: OWNER, validFrom: T1, scope: ["verdicts"] });
+      storeFieldsOf(w, next, (sealed) => ({ ...sealed, scope: ["verdicts", "bindings"] }));
+      await w.revoke(genesis, NEXT_KEY, T2);
+      expect(await w.verdict(GENESIS_KEY)).toMatchObject(stands);
+      expect(await w.notRevoked(GENESIS_KEY, NOW)).toBe(true);
+    });
+
+    test("a binding entry holding a window its envelope does not carry does not resolve, and consents no one", async () => {
+      const w = world();
+      await bindGenesis(w);
+      const next = await w.bind({ key: NEXT_KEY, signer: OWNER, validFrom: T1, expiresAt: T1 });
+      storeFieldsOf(w, next, ({ expiresAt: _end, ...sealed }) => sealed);
+      await w.bind({ key: THIRD_KEY, signer: SECOND_OWNER, validFrom: T2, consentBy: NEXT_KEY });
+      expect(await w.verdict(NEXT_KEY)).toMatchObject(notResolved);
+      expect(await w.verdict(THIRD_KEY)).toMatchObject(refusedChain);
+    });
+
+    test("a binding entry claiming a relationship its envelope does not carry does not resolve, and extends to no one", async () => {
+      const w = world();
+      await bindGenesis(w, { expiresAt: T1 });
+      const next = await w.bind({ key: NEXT_KEY, signer: OWNER, validFrom: T1, relationship: "signs-for" });
+      storeFieldsOf(w, next, (sealed) => ({ ...sealed, relationship: "controls" }));
+      await w.bind({ key: THIRD_KEY, signer: OWNER, validFrom: T2 });
+      expect(await w.verdict(NEXT_KEY)).toMatchObject(notResolved);
+      expect(await w.verdict(THIRD_KEY)).toMatchObject(refusedChain);
+    });
+
+    test("a binding entry whose envelope is another kind of record's does not resolve, and consents no one", async () => {
+      const w = world();
+      await bindGenesis(w);
+      const next = await w.bind({ key: NEXT_KEY, signer: OWNER, validFrom: T1 });
+      w.records[w.records.indexOf(next)] = { ...next, envelopeBytes: sealedAsAnotherType(next.envelopeBytes, DSSE_PAYLOAD_TYPE) };
+      await w.bind({ key: THIRD_KEY, signer: SECOND_OWNER, validFrom: T2, consentBy: NEXT_KEY });
+      expect(await w.verdict(NEXT_KEY)).toMatchObject(notResolved);
+      expect(await w.verdict(THIRD_KEY)).toMatchObject(refusedChain);
+    });
+
+    test("§7.5a refuses a settlement leg holding a scope its envelope does not carry", async () => {
+      const w = world();
+      await bindGenesis(w);
+      const leg = await w.bind({ key: NEXT_KEY, signer: OWNER, validFrom: T1, scope: ["verdicts"] });
+      storeFieldsOf(w, leg, (sealed) => ({ ...sealed, scope: ["settlements"] }));
+      expect(await w.join(GENESIS_KEY, NEXT_KEY, T2, T4))
+        .toMatchObject({ ok: false, reason: expect.stringMatching(/settlement leg does not resolve/) });
+    });
+
+    test("a published revocation paired with another target has no effect on that target, in either listed order", async () => {
+      const w = world();
+      const genesis = await bindGenesis(w);
+      const cold = await w.bind({ key: COLD_KEY, signer: OWNER, validFrom: T1 });
+      await w.revoke(cold, GENESIS_KEY, T2);
+      const published = w.revocations.at(-1)!;
+      w.revocations.push({ revocation: { ...published.revocation, target: genesis.bindingDigest }, envelopeBytes: published.envelopeBytes });
+      for (const _listed of ["as stored", "reversed"]) {
+        expect(await w.verdict(GENESIS_KEY)).toMatchObject(stands);
+        expect(await w.notRevoked(GENESIS_KEY, NOW)).toBe(true);
+        expect(await w.verdict(COLD_KEY)).toMatchObject(revoked);
+        w.revocations.reverse();
+      }
+    });
+
+    test("a revocation whose envelope is another kind of record's has no effect", async () => {
+      const w = world();
+      const genesis = await bindGenesis(w);
+      await w.revoke(genesis, GENESIS_KEY, T1);
+      const sealed = w.revocations.at(-1)!;
+      w.revocations[w.revocations.length - 1] = {
+        ...sealed,
+        envelopeBytes: sealedAsAnotherType(sealed.envelopeBytes, TRUST_KEY_BINDING_MEDIA_TYPE),
+      };
+      expect(await w.verdict(GENESIS_KEY)).toMatchObject(stands);
+      expect(await w.notRevoked(GENESIS_KEY, NOW)).toBe(true);
+    });
+
+    test("the same revocation sealed as a revocation still revokes", async () => {
+      const w = world();
+      const genesis = await bindGenesis(w);
+      await w.revoke(genesis, GENESIS_KEY, T1);
+      const sealed = w.revocations.at(-1)!;
+      w.revocations[w.revocations.length - 1] = {
+        ...sealed,
+        envelopeBytes: sealedAsAnotherType(sealed.envelopeBytes, TRUST_REVOCATION_MEDIA_TYPE),
+      };
+      expect(await w.verdict(GENESIS_KEY)).toMatchObject(revoked);
+      expect(await w.notRevoked(GENESIS_KEY, NOW)).toBe(false);
+    });
+
+    // Each case files the published revocation's envelope a second time with other fields. Only
+    // the row whose fields match that envelope is anyone's word, so the verdict is that row's, in
+    // either listed order, for evidence, for the revocation check and for the settlement join.
+    describe("two revocation rows with one envelope give one verdict in either listed order", () => {
+      const LATE = "2026-07-01T00:00:00.000Z";
+
+      function anchoredAt(w: World, at: string): Sha256Digest {
+        const digest = testSha256Digest(`binding-authority-filed-again-${w.anchors.size}`);
+        w.anchors.set(digest, at);
+        return digest;
+      }
+
+      /** Files the last published revocation's envelope again with other fields. `alsoSignedBy`
+       * adds that key's signature to the one envelope both rows hold. */
+      function fileAgain(w: World, fields: (sealed: Revocation) => Revocation, alsoSignedBy?: string): void {
+        const published = w.revocations.at(-1)!;
+        const { payloadBytes, signatures } = parseDsseEnvelope(published.envelopeBytes);
+        const envelopeBytes = alsoSignedBy === undefined ? published.envelopeBytes : sealDsseEnvelope({
+          payloadBytes,
+          payloadType: TRUST_REVOCATION_MEDIA_TYPE,
+          signatures: [
+            { signature: Uint8Array.of(1), keyid: signatures[0]!.keyid! },
+            { signature: Uint8Array.of(1), keyid: alsoSignedBy },
+          ],
+        });
+        w.revocations[w.revocations.length - 1] = { ...published, envelopeBytes };
+        w.revocations.push({ revocation: fields(published.revocation), envelopeBytes });
+      }
+
+      test.each([
+        {
+          differsIn: "revokedBy",
+          published: "the genesis key's revocation, filed again as a stranger's",
+          revokes: true,
+          file: async (w: World, genesis: SealedKeyBindingRecord) => {
+            await w.revoke(genesis, GENESIS_KEY, T1);
+            fileAgain(w, (sealed) => ({ ...sealed, revokedBy: STRANGER_KEY }), STRANGER_KEY);
+          },
+        },
+        {
+          differsIn: "revokedBy",
+          published: "a stranger's revocation, filed again as the genesis key's",
+          revokes: false,
+          file: async (w: World, genesis: SealedKeyBindingRecord) => {
+            await w.revoke(genesis, STRANGER_KEY, T1);
+            fileAgain(w, (sealed) => ({ ...sealed, revokedBy: GENESIS_KEY }), GENESIS_KEY);
+          },
+        },
+        {
+          differsIn: "target",
+          published: "a revocation of the genesis binding, filed again against another record",
+          revokes: true,
+          file: async (w: World, genesis: SealedKeyBindingRecord) => {
+            const cold = await w.bind({ key: COLD_KEY, signer: OWNER, validFrom: T1 });
+            await w.revoke(genesis, GENESIS_KEY, T1);
+            fileAgain(w, (sealed) => ({ ...sealed, target: cold.bindingDigest }));
+          },
+        },
+        {
+          differsIn: "target",
+          published: "a revocation of another record, filed again against the genesis binding",
+          revokes: false,
+          file: async (w: World, genesis: SealedKeyBindingRecord) => {
+            const cold = await w.bind({ key: COLD_KEY, signer: OWNER, validFrom: T1 });
+            await w.revoke(cold, GENESIS_KEY, T1);
+            fileAgain(w, (sealed) => ({ ...sealed, target: genesis.bindingDigest }));
+          },
+        },
+        {
+          differsIn: "anchors",
+          published: "a revocation anchored before the evidence, filed again with an anchor after it",
+          revokes: true,
+          file: async (w: World, genesis: SealedKeyBindingRecord) => {
+            await w.revoke(genesis, GENESIS_KEY, T1);
+            fileAgain(w, (sealed) => ({ ...sealed, anchors: [{ digest: anchoredAt(w, LATE) }] }));
+          },
+        },
+        {
+          differsIn: "anchors",
+          published: "a revocation anchored after the evidence, filed again with an anchor before it",
+          revokes: false,
+          file: async (w: World, genesis: SealedKeyBindingRecord) => {
+            await w.revoke(genesis, GENESIS_KEY, LATE, T1);
+            fileAgain(w, (sealed) => ({ ...sealed, anchors: [{ digest: anchoredAt(w, T1) }] }));
+          },
+        },
+      ])("$differsIn: $published", async ({ revokes, file }) => {
+        const w = world();
+        const genesis = await bindGenesis(w, { scope: ["verdicts", "bindings", "settlements"] });
+        await file(w, genesis);
+        for (const _listed of ["as stored", "reversed"]) {
+          expect(await w.verdict(GENESIS_KEY)).toMatchObject(revokes ? revoked : stands);
+          expect(await w.notRevoked(GENESIS_KEY, NOW)).toBe(!revokes);
+          expect((await w.join(GENESIS_KEY, GENESIS_KEY, T2, T3)).ok).toBe(!revokes);
+          w.revocations.reverse();
+        }
+      });
+    });
+  });
+
   describe("a record nothing here can verify (§7.5 step 3)", () => {
     const refused = [
       { ceremony: "safe", ceremonyType: "safe" as const },
@@ -825,6 +1147,132 @@ describe.each([
       await w.bind({ key: STRANGER_KEY, signer: STRANGER, validFrom: T1, ceremonyType: "oidc-machine" });
       await w.bind({ key: STRANGER_SECOND_KEY, signer: STRANGER, validFrom: T2 });
       expect(await w.verdict(STRANGER_SECOND_KEY)).toMatchObject(refusedChain);
+    });
+  });
+
+  // Key authority section 4: an `agentId` binding composes at T only when the account the registry
+  // names as its owner holds a binding to the same Agent that stands at T (section 6).
+  describe("an agentId binding's composition (key authority section 4)", () => {
+    /** The founding account's genesis, a binding of COLD_KEY by the account the registry names as
+     * the agentId's owner, and the agentId's binding of NEXT_KEY. Both later records are consented
+     * by the genesis key, so that only the composition is in question. */
+    async function composition(w: World) {
+      w.registry.set(AGENT_ID, SECOND_OWNER.address);
+      await bindGenesis(w);
+      const account = await w.bind({ key: COLD_KEY, signer: SECOND_OWNER, validFrom: T1, consentBy: GENESIS_KEY });
+      await w.bind({ key: NEXT_KEY, signer: SECOND_OWNER, agentId: AGENT_ID, validFrom: T2, consentBy: GENESIS_KEY });
+      return account;
+    }
+
+    test("composes with the owner's account binding that stands", async () => {
+      const w = world();
+      await composition(w);
+      expect(await w.verdict(NEXT_KEY)).toMatchObject(stands);
+    });
+
+    test("does not compose with an account binding whose envelope its key did not sign", async () => {
+      const w = world();
+      const account = await composition(w);
+      w.records[w.records.indexOf(account)] = { ...account, envelopeBytes: signedBy(account.envelopeBytes, STRANGER_KEY) };
+      expect(await w.verdict(NEXT_KEY)).toMatchObject(notResolved);
+    });
+
+    test("does not compose with an account binding its voucher account revoked before the instant", async () => {
+      const w = world();
+      const account = await composition(w);
+      await w.revoke(account, accountVoucher(84532, SECOND_OWNER.address).did, T3);
+      expect(await w.verdict(NEXT_KEY)).toMatchObject(notResolved);
+      // Authority counts a revocation only strictly before the instant it is judged at.
+      expect(await w.verdict(NEXT_KEY, T3)).toMatchObject(stands);
+    });
+
+    test("does not compose with an account binding whose chain does not hold", async () => {
+      const w = world();
+      w.registry.set(AGENT_ID, SECOND_OWNER.address);
+      await bindGenesis(w);
+      await w.bind({ key: COLD_KEY, signer: SECOND_OWNER, validFrom: T1 });
+      await w.bind({ key: NEXT_KEY, signer: SECOND_OWNER, agentId: AGENT_ID, validFrom: T2, consentBy: GENESIS_KEY });
+      expect(await w.verdict(COLD_KEY)).toMatchObject(refusedChain);
+      expect(await w.verdict(NEXT_KEY)).toMatchObject(notResolved);
+    });
+
+    test("does not compose with an account binding that rests on the agentId binding itself", async () => {
+      const w = world();
+      w.registry.set(AGENT_ID, SECOND_OWNER.address);
+      await w.bind({ key: GENESIS_KEY, signer: SECOND_OWNER, agentId: AGENT_ID, validFrom: T0 });
+      await w.bind({ key: COLD_KEY, signer: SECOND_OWNER, validFrom: T1, consentBy: GENESIS_KEY });
+      expect(await w.verdict(GENESIS_KEY)).toMatchObject(notResolved);
+      expect(await w.verdict(COLD_KEY)).toMatchObject(refusedChain);
+    });
+
+    // Each of the owner's account bindings joins by the consent of an agentId binding's key that took
+    // effect just before it, and nothing roots them, so judging the composition at one of them reaches
+    // the composition at every earlier one. Decided again on every path that reaches it, that is work
+    // exponential in the records; decided once, it is about one lookup per pair per instant. The owner's
+    // bindings `operate` rather than `control`, so none is another's incumbent and each walk reads one
+    // consent: what is counted is the composition leg's own work.
+    test("is decided once per resolve however many of the owner's bindings lean on agentId bindings", async () => {
+      const w = world();
+      w.registry.set(AGENT_ID, SECOND_OWNER.address);
+      await bindGenesis(w);
+      const pairs = 20;
+      const minute = (index: number) => new Date(Date.parse(T1) + index * 60_000).toISOString();
+      let leaning = GENESIS_KEY;
+      for (let index = 0; index < pairs; index += 1) {
+        leaning = testDidKey(`binding-authority-leaning-${index}`);
+        // eslint-disable-next-line no-await-in-loop -- fixtures build in order.
+        await w.bind({ key: leaning, signer: SECOND_OWNER, agentId: AGENT_ID, validFrom: minute(2 * index) });
+        // eslint-disable-next-line no-await-in-loop -- fixtures build in order.
+        await w.bind({
+          key: testDidKey(`binding-authority-leant-on-${index}`),
+          signer: SECOND_OWNER,
+          relationship: "operates",
+          validFrom: minute(2 * index + 1),
+          consentBy: leaning,
+        });
+      }
+      w.lookupLimit = 2 * pairs * pairs;
+      expect(await w.verdictInStoredOrder(leaning)).toMatchObject(notResolved);
+    });
+
+    // Now the owner's genesis roots every composition, each agentId binding joins by its consent with no
+    // `bindings` scope to give on, and each was retired by its own key later on. The genesis operates, so
+    // it is no incumbent of the owner's other bindings, and those sort before it, so every composition
+    // asks after each of them first. A resolve the leg makes is judged only at its own instant, so it does
+    // not work out the scope of a revocation that takes effect after it, no composition reaches the one
+    // at that later instant, and each is still decided once.
+    test("is decided once per resolve when the agentId bindings leant on are retired later", async () => {
+      const w = world();
+      w.registry.set(AGENT_ID, SECOND_OWNER.address);
+      const ownerKey = "did:key:zzzzKeeper";
+      await w.bind({ key: ownerKey, signer: SECOND_OWNER, validFrom: T0, relationship: "operates" });
+      const marks = [..."123456789ABCDEFGHJKL"];
+      const minute = (index: number) => new Date(Date.parse(T1) + index * 60_000).toISOString();
+      let leaning = ownerKey;
+      for (const [index, mark] of marks.entries()) {
+        leaning = `did:key:zB${mark}`;
+        // eslint-disable-next-line no-await-in-loop -- fixtures build in order.
+        const vouched = await w.bind({
+          key: leaning,
+          signer: SECOND_OWNER,
+          agentId: AGENT_ID,
+          validFrom: minute(2 * index),
+          consentBy: ownerKey,
+          scope: ["verdicts"],
+        });
+        // eslint-disable-next-line no-await-in-loop -- fixtures build in order.
+        await w.bind({
+          key: `did:key:zA${mark}`,
+          signer: SECOND_OWNER,
+          relationship: "operates",
+          validFrom: minute(2 * index + 1),
+          consentBy: leaning,
+        });
+        // eslint-disable-next-line no-await-in-loop -- fixtures build in order.
+        await w.revoke(vouched, leaning, T4);
+      }
+      w.lookupLimit = 4 * marks.length * marks.length;
+      expect(await w.verdictInStoredOrder(leaning)).toMatchObject(stands);
     });
   });
 

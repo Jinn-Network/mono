@@ -1,9 +1,11 @@
 # Reader-Facing Vocabulary — Inherited Platform Terms Mapped to Reader-Expected Names
 
-- **Version:** 1.10
+- **Version:** 1.18
 - **Date:** 2026-09-02 (v1.1: 2026-09-03; v1.2: 2026-09-04; v1.3: 2026-09-12; v1.4: 2026-09-16;
   v1.5: 2026-09-17; v1.6: 2026-09-18; v1.7: 2026-09-19; v1.8: 2026-09-24; v1.9: 2026-09-26;
-  v1.10: 2026-09-29)
+  v1.10: 2026-09-29; v1.11: 2026-11-14; v1.12: 2026-11-14; v1.13: 2026-11-17;
+  v1.14: 2026-11-17; v1.15: 2026-11-17; v1.16: 2026-11-17; v1.17: 2026-11-17;
+  v1.18: 2026-11-18)
 - **Author:** Jinn contributor
 - **Shape:** `design` (output is a naming spec, not code)
 - **Issue:** #2987
@@ -74,13 +76,14 @@
   though no reopen could ever hold. One can — the closer honors a `Deferred` heading on the merged
   sweep PR body — so the reopen was a declined option, not an unavailable one.)
 - **v1.10** (#4836): rules the #4270 record deliberately, having found the escape hatch v1.9 did not
-  know about. Autopilot's post-merge member closer (`fileDebtSweep` and `fileResidueSweep` in
-  `src/lifecycle/debt-sweep.ts`) calls `parseDeferredMembers` on the merged sweep PR's body and skips
-  every member named under a `Deferred` heading. A reopen of #4270 that survives the debt-sweep
-  closer was therefore available — add such a heading to PR #4318's body, then reopen — and is
-  **declined**. (Only that path: `fileResidueSweep` reads the heading off its own merged residue
-  sweep's PR, so a reopened #4270 could still be drawn into a future residue sweep and closed
-  there.) Three reasons. An open
+  know about. Autopilot's debt-sweep closer (`fileDebtSweep` in `src/lifecycle/debt-sweep.ts`)
+  calls `parseDeferredMembers` on the merged sweep PR's body and skips every member named under a
+  `Deferred` heading, so a reopen of #4270 that survives that closer was available (add such a
+  heading to PR #4318's body, then reopen) and is **declined**. The heading stops that closer from
+  closing #4270 on the strength of sweep #4307; it does not exempt #4270 from a later sweep. A
+  deferred member stays eligible for the next debt sweep of its parent PR, and `fileResidueSweep`
+  reads the heading off its own merged residue sweep's PR, never off PR #4318, so a reopened #4270
+  could be drawn into a future sweep of either kind and closed there. Three reasons. An open
   issue adds no information over either existing record, and the condition that unblocks the hold is
   a bundle-format allocation, which whoever allocates the format meets at the emission site rather
   than in a triage list; an issue unclaimable until an unrelated allocation exists is a permanent
@@ -90,6 +93,108 @@
   merged record to win a bookkeeping outcome. And both records are pinned by
   `packages/benchmark-product/check/src/assets-4318-follow-ups.test.ts`, so the debt cannot rot
   unobserved. Corrects v1.9's sentence accordingly. No disposition changes.
+- **v1.11** (#3863): re-rules §4.2's *Time basis* row. v1.0 mapped it to *What the timestamp
+  covers*, which names a different concept: time basis is `authority-time` or `chain-time`, where
+  a proof's time comes from, while what a timestamp covers is the lock or matrix bytes, which the
+  reader recomputes before it reports `present`. Applied literally, the rename made the reader
+  say that what a `present` proof covers was not evaluated, when only its time was not. The row
+  now reads **time source**. Splits the *Anchors / Anchor subjects* row, which gave both headings
+  one name: *Anchors* keeps *Timestamps*, and a new row rules *Anchor subjects* as *Timestamp
+  coverage*. Both rows mark their heading as a heading form of **timestamp proof**, and §5's
+  headings rule now names them. The *Anchor (the record)* row's gloss is now carried by the
+  reader's closing paragraph. No other disposition changes.
+- **v1.12** (#4894): brings §4.2's `IDENTIFIER_DISCLOSURE` row up to the sentence the reader now
+  prints. The spec origin now serves its release, and #4774 made the reader print the identifiers
+  that release serves whole, so *names, not addresses* was true only of the rest. The sentence now
+  says served identifiers resolve to their documents and the rest are names, still without
+  naming the origin. The ruling stays *keep*. No disposition changes.
+- **v1.13** (#5251): rules the reader tool's refusal lines and two subjects of its
+  recomputed-checks caveat, which v1.11 left open. A refusal reaches a reader as one stderr line
+  and a script as the `--json` `message` value, and the two may now differ. The stderr line follows §5:
+  it is the reader tool's human output, which §1 scopes in and the *Usage text* row already
+  reaches. The `message` value keeps the refusing module's words byte for byte, and so does the
+  error a library caller catches: the conformance kit's `expectedMessagePattern` pins that value
+  for its fourteen tampered cases, in a manifest the kit's generator must reproduce byte for byte,
+  and tests in the product and the platform packages assert it. So the value is **contract**
+  under §2, as the `--json` value `declared-but-absent` already is, and the new *Refusal lines*
+  row applies that split to every refusal. A field path, member path, fingerprint, identifier or
+  check label in a refusal is printed as written (§3: shown, not named), so a claim field whose
+  name is a contract spelling (`anchors`) still reaches a reader as written. Two new rows rename
+  the caveat's `the report` and `the disclosure specification` to *the result* and *what was
+  pinned*, the names the check-name glosses beneath it already use. §7 records which refusals
+  are reworded so far. No earlier disposition changes.
+- **v1.14** (#5241): rules the product's workspace `verify` output and the web app's verification
+  card, which no earlier version ruled. Both stay outside §1, but where they present a concept the
+  reader tool's output presents, which today is the timestamp-proof block, they follow §5: the
+  claimant who reads them next runs the reader on the same records, and one outcome under two names
+  reads as two outcomes. `--json` and the values the card receives keep the raw outcome values as
+  contract, the split v1.13 applied to refusals. The product prints the reader's own per-proof note
+  and coverage block, which `@colophon-claims/check` now exports; the card's labels are a copy its
+  tests hold to the reader's source. Neither surface joins §7 item 5's scan. No earlier disposition
+  changes.
+- **v1.15** (#5278): rules the label the reader's *Timestamps* and *Timestamp coverage* lines print
+  for each record a timestamp proof covers, which no earlier version ruled. One of the two labels
+  is `matrix`, the raw claim value for the proof that covers `matrix.json`, so a reader met the word
+  §5 hides in exactly these two blocks. The new `matrix` row in §4.2 renames it to **the runs**,
+  §5's name for that record, whole: the label opens a line, so it is neither a heading nor a column
+  header and takes no shortened form. The raw value stays in `--json` and in the sealed claim's
+  `anchors`, where it is contract, the split the `declared-but-absent` row already applies. `lock`,
+  the other label, names no §5 concept and is not reached. Workspace verification and the web card
+  follow, as v1.14 requires of any concept they share with the reader. No earlier disposition
+  changes.
+- **v1.16** (#5253): rules what the reader's per-proof note calls the material a reader supplies,
+  which it had called *trust anchors* under every proof. Whether material was supplied is decided
+  per profile (`evaluateAnchors`): RFC 3161 roots (`--tsa-root`, which the usage text calls an
+  RFC 3161 trust anchor) for an `authority-time` proof, Bitcoin block headers (`--ots-headers`) for
+  a `chain-time` one. So a reader who supplied only a root was told of a chain-time proof that no
+  trust anchors were supplied, and a reader who supplied nothing was pointed at trust anchors when
+  that proof needs block headers. The *Trust material* row now has the note name the material for
+  the proof's own time source: *trust anchors* for an authority-time proof, *block headers* for a
+  chain-time one, in each of the three notes that name material. The authority-time notes and
+  `--json` do not change. Workspace verification prints the reader's own note (v1.14), so it
+  follows with no change of its own. The usage text's closing paragraph, which used *trust anchors*
+  for both kinds together, now names both (*Trust anchors and block headers are yours*), so the
+  tool never uses *trust anchors* for the block headers its notes name apart. No earlier
+  disposition changes.
+- **v1.17** (#5299): replaces §7's record of the refusals the characterization suite does not reach
+  with an inventory that reaches them. `refusalTemplateInventory`
+  (`check/src/testing/refusal-templates.ts`) reads every refusal template the reader's own modules
+  write, from their source, and the glossary conformance test (§7 item 5) sends each through the
+  reader's human path. At this version it reads 721 templates in 59 modules: 538 use no word §5
+  hides or renames, 161 are reworded by the *Refusal lines* row's rules in `humanRefusalDetail` (147
+  of them by the 77 rules this version adds, of 98 in all), and 22 still carry such a word, each
+  recorded in the test with its reason. The reasons are six: a sealed field name printed as written
+  (`arms`, `conflicted`, `cellKey`, a Result Evaluation's `subject`), a pattern printed as written,
+  *verify* in the sense of a signature or proof check, a noun §5 hides without a reader name
+  (*assurance primitives*), the screening instrument, which the line must tell apart from the run
+  judges (the reader refuses a bundle that reuses it as one, so calling it a *judge* would say a
+  judge was reused as a judge), and a refusal its module marks unreachable. The notes the reader
+  prints for `--freeze-repo` and `--identity-binding` now word their refusal from its own start, so
+  a rule reaches it as it reaches a bundle refusal. `--json` and the errors a library caller catches
+  do not change. No disposition changes.
+- **v1.18** (#5373): moves §7's boundary for the refusal inventory past the reader's own modules.
+  The walk now reads the source of every `@jinn-network/*` platform package the reader's modules
+  import, and the check package's own schema issue messages where a refusal prints a parse failure
+  (the admission replay's `<path>: <message>` list), so a reader whose bundle fails inside a
+  platform package, or on one of the check package's own schema rules, no longer meets a word §5
+  hides or renames on the human line. It also follows each message to the lines it reaches the
+  reader as, where v1.17 probed every template bare: through each `try` that catches it, inside each
+  wrapper that interpolates it (with the error's class name in front where the wrapper interpolates
+  the error itself, as `String(cause)` does), and as the `detail` or `reason` a platform result
+  returns and a refusal prints (`report-recompute: <message>`). A template every path catches before
+  a line prints is listed apart and not scanned. At this version the walk reads 1,710 templates in
+  187 modules, 968 of them in 128 platform modules, 122 of them strings a platform result returns
+  and 24 of them schema issue messages: 989 use no word §5 hides or renames, 638 are reworded by the
+  *Refusal lines* row's rules (95 of which this version adds, for 193 in all), and 83 still carry
+  such a word, each recorded with its reason (61 of them new). Another 49 are written by reached
+  code but caught on every path. A schema's `.parse()`, which throws its issue messages rather than
+  returning them, is not followed (§7). One reason is new, *hash algorithm*: an RFC 3161 or
+  OpenTimestamps refusal that names SHA-256 as the algorithm a proof uses or falls below, which §4.1
+  already keeps where the algorithm is the point. A rule for an item of a list a refusal joins with
+  `; ` rewords that item wherever it stands, inside a list the message starts with. The platform
+  packages' own messages do not change: the reader rewords at its boundary, on the human line only,
+  and `--json`, the errors a library caller catches and the conformance kit do not change. No
+  disposition changes.
 
 ## 1. Scope
 
@@ -157,7 +262,8 @@ belongs to a bundle-format revision and to nothing smaller:
   `BENCHMARKING_METHOD_IDS`, `packages/benchmarking/records/src/identifiers.ts:99`), sealed as
   `method.id` alongside `method.version` — and enum values (`two-human-unanimous`,
   `operator-only`, `screened-operator-sampled`, `complete`/`partial`/`cancelled`);
-- `--json` output keys, the package name `@colophon-claims/check` (and the permanent
+- `--json` output keys and a refusal's `message` value (§4.2, *Refusal lines*), the package
+  name `@colophon-claims/check` (and the permanent
   passthrough alias `@colophon-claims/verify`), and the command name `colophon-check`
   (and the alias binary `colophon-verify`). Issue #4188: a freshly emitted instruction
   prints the new name; already-sealed bundles keep the old name as contract because they
@@ -268,7 +374,7 @@ spelling is the untouched other side of the line (§2), not a second ruling.
 | Independence clusters | rename + gloss | Groups that do not share a source | The counted quantity is kept; only the noun changes. |
 | Benchmark and configuration scope | rename | What was tested, and how each configuration was pinned | The `<h2 id="scope-heading">` in `buildIndex` (`assets.ts`); its `Arms and pinned configuration` sub-heading becomes **Each configuration, pinned**, following the `arm` → *Configuration* rename above. |
 | Evidence signpost (social card) | rename | Benchmark report | The v4 card's phrase; the current card already says "Benchmark report". Retire the older wording with the v4 assets. |
-| Colophon · verified qualification (v4 badge) | rename (held) | Colophon · binary qualification | Ruled in #4270: the reserved word is retired from the badge, social card, share text, index prose, and the report README's status line: the five sites the emission-site comment enumerates. The two that are not SVG or share builders are named here because they are easy to miss: the index prose is `neutralClaimHtml`'s binary sentence, `Verified binary-instrument qualification. Facts are presented per instrument without comparative conclusions.`, and the README status line is `buildReadme`'s `documentStatus`, `<run outcome>. Verified binary-instrument qualification.` (both `assets.ts`). A further string, `pairedCompactFragment`'s `Verified qualification signpost · full evidence at index.html`, was never a sixth site: `buildBadge`, `buildSocialCard`, and `buildShareText` all return on `binary` before they call it, so no surface ever printed it. It never reached a presentation byte `verify.ts` byte-compares, so its removal did not need the #4270 allocation. #4418 deleted the unreachable string outright (`check/src/assets.ts`); the five rendered sites, `neutralClaimHtml`, `buildBadge`, `buildSocialCard`, `buildReadme`'s `documentStatus`, and `buildShareText`, are the whole inventory of surfaces still carrying the reserved word. A badge carries no room for the caveats the CLI prints under its verdict, so it names the scope instead. **Held pending a bundle-format allocation**, not yet applied: `verify.ts` byte-compares every presentation asset against the reader's own rebuild, and every qualifying format pins a published reader, so moving these bytes without an allocation makes each side refuse the other. The hold is recorded at the emission site (`check/src/assets.ts`, above `buildBadge`), beside the #2980 and #2977 holds. GitHub issue #4270 was auto-closed after PR #4318; this row and that comment are the remaining record of the hold, by ruling and not by default (#4419, #4836: a durable reopen via a `Deferred` heading on PR #4318 was available and was declined — see the v1.10 entry). |
+| Colophon · verified qualification (v4 badge) | rename (held) | Colophon · binary qualification | Ruled in #4270: the reserved word is retired from the badge, social card, share text, index prose, and the report README's status line: the five sites the emission-site comment enumerates. The two that are not SVG or share builders are named here because they are easy to miss: the index prose is `neutralClaimHtml`'s binary sentence, `Verified binary-instrument qualification. Facts are presented per instrument without comparative conclusions.`, and the README status line is `buildReadme`'s `documentStatus`, `<run outcome>. Verified binary-instrument qualification.` (both `assets.ts`). A further string, `pairedCompactFragment`'s `Verified qualification signpost · full evidence at index.html`, was never a sixth site: `buildBadge`, `buildSocialCard`, and `buildShareText` all return on `binary` before they call it, so no surface ever printed it. It never reached a presentation byte `verify.ts` byte-compares, so its removal did not need the #4270 allocation. #4418 deleted the unreachable string outright (`check/src/assets.ts`); the five rendered sites, `neutralClaimHtml`, `buildBadge`, `buildSocialCard`, `buildReadme`'s `documentStatus`, and `buildShareText`, are the whole inventory of surfaces still carrying the reserved word. A badge carries no room for the caveats the CLI prints under its verdict, so it names the scope instead. **Held pending a bundle-format allocation**, not yet applied: `verify.ts` byte-compares every presentation asset against the reader's own rebuild, and every qualifying format pins a published reader, so moving these bytes without an allocation makes each side refuse the other. The hold is recorded at the emission site (`check/src/assets.ts`, above `buildBadge`), beside the #2980 and #2977 holds. GitHub issue #4270 was auto-closed after PR #4318; this row and that comment are the remaining record of the hold, by ruling and not by default (#4419; #4836 found that a reopen surviving the debt-sweep closer, via a `Deferred` heading on PR #4318's body, was available and was declined — see the v1.10 entry). |
 | No comparative winner stated | keep | — | Load-bearing and already plain. |
 
 #### Binary-qualification report surface (binary reports only)
@@ -341,7 +447,8 @@ sub-table. The one row that heads a sealed value — the row header, which *is* 
 ### 4.2 Reader tool output (`colophon-verify` human-readable stdout)
 
 Every row is **presentation** except the two marked **Contract** — the check-name strings and
-the `--json` keys — which are ruled *keep* for that reason.
+the `--json` keys — which are ruled *keep* for that reason. The *Refusal lines* row is split: its
+stderr line is presentation, and the `--json` `message` value it shares is contract.
 
 Rows whose target has moved since v1.0 are anchored to the exported or `const` name that
 carries the string, not to a line number: every line pointer in this section had rotted by
@@ -357,18 +464,23 @@ rows that needed it, not retrofitted across the document.
 | `not fetched` | keep | — | Already exact. |
 | Signed by: publisher / automated grader / human reviewer / label admission | keep | — | Already plain. The `urn:`/`did:key` forms correctly stay in `--json`. |
 | same operator / custody not declared | keep | — | |
-| Anchors / Anchor subjects | rename | Timestamps | |
-| Anchor (the record) | rename + gloss | Timestamp proof | |
-| Time basis | rename | What the timestamp covers | |
+| Anchors | rename (heading) | Timestamps | A heading form of the concept **timestamp proof** (§5), per the headings rule there: it heads the list of proofs the bundle carries. Not a second name for the concept. v1.0 ruled *Anchor subjects* to the same word; the two blocks need two headings, so that one is ruled in the next row. |
+| Anchor subjects (second heading) | rename (heading) | Timestamp coverage | A heading form of the concept **timestamp proof** (§5), per the headings rule there: it says which records a proof covers and drops the hidden word *subject*. Not a second name for the concept. |
+| Anchor (the record) | rename + gloss | Timestamp proof | The inherited word appears once, in parentheses, in the reader's closing paragraph: *A timestamp proof (anchor) dates …*. |
+| Time basis | rename | Time source | Where a proof's time comes from (`authority-time`, `chain-time`). Not *what the timestamp covers*, which is the lock or matrix bytes the reader recomputes for a `present` proof. |
 | anchored / absent / `declared-but-absent` | rename | timestamped / none / promised but missing | The `declared-but-absent` **string in `--json` is contract**; only the human line changes. |
-| Trust material | rename | Trust anchors you supply | |
+| `matrix` (the label of a covered record) | rename | the runs | The label the *Timestamps* and *Timestamp coverage* lines print for the record a proof covers (`TIMESTAMP_SUBJECT_NAMES` in `cli.ts`, v1.15): *the runs timestamp proof*, *the runs: timestamped*, *the runs: none*, *the runs: promised but missing*. The proof covers `matrix.json`, the record §5 names **the runs**, so the label takes that name whole; it opens a line rather than heading one, so no shortened form applies. The raw value `matrix` is **contract**: the sealed claim's `anchors` carry it as `subject`, and `--json` prints it, so only the human line changes, as in the row above. The other label, `lock`, names no §5 concept; this row does not reach it. |
+| Trust material | rename | Trust anchors you supply | The note under each timestamp proof (`timestampProofEvaluationNote` in `cli.ts`, v1.16) names the material for that proof's own time source, because whether material was supplied is decided per profile (`evaluateAnchors`): *trust anchors* (RFC 3161 roots, `--tsa-root`) for an `authority-time` proof, *block headers* (`--ots-headers`) for a `chain-time` one. A reader who supplied only a root is not told of a chain-time proof that no trust anchors were supplied, and a reader who supplied nothing is pointed at block headers for it. The usage text's closing paragraph names both kinds together: *trust anchors and block headers*. |
 | Artifact content … not fetched | keep | — | Already reader-shaped, and the caveat under it is exemplary. |
 | freeze repository | keep | — | |
 | No files were uploaded. | keep | — | |
-| `--json` keys (`ok`, `code`, `message`, `verifierVersion`, `supportedFormats`, …) | keep | — | **Contract.** Machine surface; not a reader surface. |
+| `--json` keys (`ok`, `code`, `message`, `verifierVersion`, `supportedFormats`, …) | keep | — | **Contract.** Machine surface; not a reader surface. A refusal's `message` value is contract too: see *Refusal lines* below. |
 | `Not checked by this tool: whether the machine that produced this bundle was honest, and whether the compared identities are independent parties. What is recomputed is …` | keep | — | The `caveats` block (`cli.ts`, in `renderVerifiedBundle`). A rewrite in two passes, not a moved line: the hand-written five-check list closing with *It does not prove…* that this row once quoted no longer exists. #2982 inverted the paragraph — deleted the trailing *This checks … It does not prove …* and put the limits first, beneath the verdict block (the `Recomputed` row above). #3691 then replaced the remaining hand-written enumeration with `describeRecomputedChecks(outcome)`: that list had dropped `trust` and pinned one lineage's closure, naming five subjects beneath a verdict reading `of 6`, `of 7` or `of 8` — one check behind the base closure, two or three behind the anchored and disclosed ones. The enumeration is glossed from `CHECK_SUBJECTS` (`outcome.ts`), keyed by the check union and derived from the same outcome the denominator is, so it cannot undercount its own verdict. Ruling unchanged — keep; "evidence closure" is a check name, glossed by the row above rather than renamed. |
+| `the report` | rename | the result | The `report-verification` subject in the caveat's list of what is recomputed (`CHECK_SUBJECTS`, `outcome.ts`). The check-name gloss a few lines below it already reads *the result follows from the runs*, so one output gave one concept two names. |
+| `the disclosure specification` | rename | what was pinned | The `disclosure-specification` subject in the same list. §5 hides *disclosure specification*; what the check covers is what was pinned, the name its gloss already uses (*what was pinned is recorded and matches*). The check name itself is contract and stays, glossed. |
 | `Checks run against the exact platform bytes installed from npm.` | keep | — | `PLATFORM_BYTES_SENTENCE`. The reserved noun this row deferred on is already gone: #2982 replaced the verdict-surface *Verification uses …* with the verb-family it ruled, and #3675 then replaced the shortened `usage()` copy — which had kept the pre-#2982 wording — with the same `const`. There is no separate shortened form any more either: de-duplicating the sentence was the other half of #3675's fix, the two copies having drifted apart while both were hand-maintained, and one `const` has fed the verdict surface and `usage()` alike ever since. The wrapper that carries it to both today, `IDENTIFIER_DISCLOSURE`, arrived later, with #2981's origin-free rewrite of the row below. |
-| `Protocol identifiers are names, not addresses — this verifier fetches nothing from them.` | keep | — | `IDENTIFIER_DISCLOSURE`. A different claim from this row's earlier quotation, not a moved line: the old string named the `https://spec.jinn.network/…` origin and disclosed that it was not hosted; the current one declines to hand a reader an unresolvable origin at all and states the fetch-nothing property in its place. Ruling unchanged — keep; both halves load-bearing. This constant also carries the platform-bytes sentence in the row above, so those two rows now describe one merged string. |
+| `Protocol identifiers the protocol spec release serves resolve to their documents; the rest are names, not addresses. This verifier fetches nothing from them.` | keep | — | `IDENTIFIER_DISCLOSURE`. Reworded twice, never re-ruled. The first string named the `https://spec.jinn.network/…` origin and disclosed that it was not hosted; the second declined to hand a reader an unresolvable origin and called every protocol identifier a name, not an address; the current one (#4894) tells the identifiers the spec release serves, which resolve, from the rest, which are names, still without naming the origin. Ruling unchanged — keep; both halves load-bearing. This constant also carries the platform-bytes sentence in the row above, so those two rows now describe one merged string. |
+| Refusal lines (`colophon-check: …` on stderr) | rename where §5 renames or hides, human line only | — | One line per refusal, worded in `humanRefusalDetail` (`cli.ts`). The line follows §5: it is the reader tool's human output, and a reader who runs the tool on a refused bundle meets nothing else. The same refusal's `--json` `message` value keeps the refusing module's words byte for byte, and so does the error a library caller catches: the conformance kit's `expectedMessagePattern` pins that value, and tests in the product and the platform packages assert it, so it is contract (§2). This is the `declared-but-absent` split applied to every refusal. A field path, member path, fingerprint, identifier or check label (`matrix-rederivation:`) is printed as written (§3: shown, not named), so a claim field named by a contract spelling still prints that spelling, as in *the claim's field anchors does not agree with the records here*. §7 says how every refusal template is held to this row. |
 | Usage text | rename where §4.1 renames | — | Follows the same glossary. Reaches the usage and error text in full, `usage()` included; the three closing-paragraph rows above are ruled explicitly so that reach is not left to inference. |
 
 The gloss column stops at `colophon-verify`. The product CLI's `colophon bundle verify` line
@@ -380,6 +492,40 @@ and it has no column a gloss could sit in. The gloss map is also private to the 
 map" would wait on a reader export that does not exist, while a copy of the map in the product
 is exactly the drift `CHECK_SUBJECTS` exists to prevent (#3691). The glossed rendering is one
 command away: run the standalone reader on the same bundle, at the line its claim pins.
+
+**Workspace verification and the web verification card** (v1.14, #5241). The product prints the
+timestamp-proof block on two more surfaces before a bundle exists: the human output of its
+workspace `verify` (`renderWorkspaceVerifyHuman` in `core/src/cli/verify-human.ts`) and the web
+app's verification card (`VerificationForm` in `web/src/components/verification-form.tsx`). Both
+stay outside §1: they are the claimant's own surfaces, not a cold reader's. But both render the
+report the reader renders, built by the same function (`evaluateIntegrityAnchors`), and the
+claimant who reads them is the person who next runs the reader on the same records. One outcome
+under two names on those two screens, `lock: anchored` from the product and `lock: timestamped`
+from the reader, reads as two outcomes, which is what §5's rule of one concept, one name exists to
+stop. So wherever these two surfaces present a concept the reader tool's output presents, they
+follow §5 and this section: *Timestamps*, *Timestamp coverage*, *timestamp proof*, *time source*,
+*trust anchors you supply* and *block headers*, *timestamped*, *none* and *promised but missing* for the three
+outcomes, and *the runs* for the record labeled `matrix` (v1.15). The split v1.13 applied to
+refusals applies here: the human text follows §5, while `--json` and the result the web card
+receives are contract and keep `anchored`, `absent`, `declared-but-absent`, the raw record labels
+and the check names byte for byte. No raw outcome value reaches either human surface; a proof's
+status (`present`, `verified`, `pending`, `invalid`) prints as written, as it does in the reader.
+What these surfaces print and the reader does not is the product's own vocabulary and is not ruled
+here, as #3918 left `colophon bundle verify`'s line: the operation line
+(`verified draft <id>: <checks>`), the record digests the card lists, and the anchoring window,
+which is named for the `anchor` and `anchoring configure` commands the claimant types. The product
+prints the per-proof note and the coverage block with the reader's own functions
+(`timestampProofEvaluationNote` and `renderTimestampCoverage`, exported by
+`@colophon-claims/check`) rather than a copy, and labels the record each of its per-proof lines
+covers with the reader's `timestampSubjectName` (v1.15), so its words are those of the reader
+release it depends on, and its publish build fails against a reader release that does not export
+them. The web card cannot import the reader: it may import only `@colophon-claims/core`, and it
+renders in the browser. Its labels are therefore a copy, and its tests read the reader's source and
+fail when the two differ. Neither surface joins §7 item 5's scan. That test lives in the reader's
+package, which cannot render either surface, and it asserts §5 over a whole surface, while this
+ruling reaches only the timestamp-proof block. The product's notes and coverage lines are the
+reader's own functions, which the scan already reads through the reader's output; the product's
+per-proof line and the card's labels are pinned by their own packages' tests.
 
 ### 4.3 Docs
 
@@ -438,8 +584,9 @@ length-constrained surfaces: the first wants a sentence, the second wants one or
 neither can carry a nine-word canonical name. A heading or column header may therefore be a
 sentence-shaped or column-width form of a concept named above **without being a second name for
 it**, on one condition: the §4 row that rules it says so and points back to the concept's row
-here. One row meets that condition today: §4.1's *What was run, and what came back*, whose
-concept is **the runs**. A heading that *contains* a canonical name rather than substituting
+here. Three rows meet that condition today: §4.1's *What was run, and what came back*, whose
+concept is **the runs**, and §4.2's *Timestamps* and *Timestamp coverage*, whose concept is
+**timestamp proof**. A heading that *contains* a canonical name rather than substituting
 for it — the binary surface's *Each item's decision, and where the answer changed on rerun* —
 is not in this class and needs no exception; its own row already says why. Everything else is a
 name, and the law above applies to it in full.
@@ -498,6 +645,36 @@ reissue, no reader-visible identifier moves. Each is one issue-shaped unit, in t
 No external condition gates any of the five — (2)'s only one, #2985, has closed — so the order
 above is the whole of their sequencing. All five adopt **`recompute`**, the verb #2982 ruled,
 rather than minting one.
+
+**Refusal lines** (#5299, #5373). §4.2's *Refusal lines* row (v1.13) reaches every refusal the
+reader prints, and the conformance test (5) holds to it every refusal template the code the reader
+runs writes, not only the ones a characterization case reaches. `refusalTemplateInventory`
+(`check/src/testing/refusal-templates.ts`) walks from `runVerifierCli` through every function,
+class and constant the reachable code names, in `check/src` and in the source of every
+`@jinn-network/*` platform package that code imports, and collects each message that code throws
+(`refuse`, `new Error`, error classes, and functions that forward their parameters into one). It
+follows each message to the lines it reaches the reader as: up to the `try` that catches it or out
+to every call, inside each wrapper that interpolates it, and as the `detail` or `reason` a platform
+result returns and a refusal prints. It reads too the strings platform code returns that way
+without throwing them, and the check package's own schema issue messages where a refusal prints a
+parse failure. The test sends every line through the reader's human path and scans it as it scans
+any stderr line. A template whose line still carries a word §5 hides or renames fails the test
+until a rule in `humanRefusalDetail` rewords it or the test records it with its reason, and every
+probe's `--json` `message` must equal the module's message byte for byte. A template every path
+catches before a line prints is listed apart and not scanned. To print the inventory, each
+template with its status and human line, run in `check`:
+`REFUSAL_INVENTORY_PRINT=1 yarn vitest run src/reader-vocabulary-conformance.test.ts -t "refusal templates" --reporter=verbose`.
+The walk is a reading of source, not of every run, so it answers for the paths it can see: a call
+through an interface type the walked packages declare is taken to reach every implementation
+stored under that property name, and a function stored as a value (`{ resolve: f }`) is taken to
+throw only where something calls it. A schema's `.parse()`, which throws its issue messages rather
+than returning them, is not followed either: a message only such a call throws reaches a line
+unscanned. Three kinds of text stay outside it and reach a line only inside a template's hole, so
+the inventory sees the template that carries them and not their words: a string a module returns
+other than as a property of a call's result (the reasons `anchor/check.ts` words, which #5251
+reworded), a value a refusal reads by a longer path than `result.property`, and the schema
+library's own issue text (`Invalid input`), as distinct from the messages the check package's
+schemas write.
 
 **Contract renames — queued to a bundle-format revision, not scheduled here.** Nothing in §4
 requires one; every ruling above is reachable through presentation. The queue exists so the

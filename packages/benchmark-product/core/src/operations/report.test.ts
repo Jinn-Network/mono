@@ -5,23 +5,26 @@ import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { BENCHMARKING_METHOD_IDS, BENCHMARKING_METHOD_VERSION, cellIdempotencyKey, parseBenchmarkAccounting, parseMatrix, parseReport, parseSignedReportRecord } from "@jinn-network/benchmarking-records";
 import { requirementsDigest } from "@jinn-network/benchmarking-local";
 import { exportStaticBundle } from "@jinn-network/benchmarking-interop";
 import type { AttemptUri, DeliveryRef, ObservationSnapshot, SubmissionAck, SubmissionUri } from "@jinn-network/task-execution-backend";
 import { sealDelivery, type ResourceDescriptor } from "@jinn-network/task-execution-protocol";
 import { deriveEvaluationTask } from "@jinn-network/task-execution-profiles";
-import { canonicalJsonBytes } from "@jinn-network/trust-core";
+import { canonicalJsonBytes, RFC3161_TSA_ANCHOR_PROFILE } from "@jinn-network/trust-core";
+import { createFixtureAuthority, KIT_AUTHORITY_SEED } from "@jinn-network/trust-testing";
 import { RECORD_KINDS } from "@jinn-network/record-discovery-protocol";
+import { atomicWriteFileSync } from "../fs/atomic.js";
 import type { ProxiedBackend } from "../run/drive.js";
+import { readEntryAnchorLedger } from "../run/entry-anchor-ledger.js";
 import { readRunJournalEntries } from "../run/journal.js";
 import { recordWorkspaceAuthorship } from "../run/publication-authority.js";
 import { acquirePublicationLock } from "../run/publication-lock.js";
 import { readRunState, writeRunState } from "../run/state.js";
 import { additionalClaimPackagePath } from "../report/claim.js";
-import { createWorkspacePublicationHttpHandler, createWorkspacePublicationSource, recordPath } from "../run/publication-source.js";
-import { claimPackageArtifactPath, draftPath, publicationDir, publicationServeRoot, publicBundlePath, publicBundlesDir, runStatePath } from "../workspace/layout.js";
+import { createWorkspacePublicationHttpHandler, createWorkspacePublicationSource, recordPath, refreshWorkspacePublicationHead, withWorkspacePublicationSourceLock } from "../run/publication-source.js";
+import { claimPackageArtifactPath, draftPath, publicationDir, publicationServeRoot, publicBundlePath, publicBundlesDir, runStatePath, workspaceMetadataPath } from "../workspace/layout.js";
 import { getSealedBytes, putSealedBytes, sha256Hex } from "../workspace/sealed-store.js";
 import {
   APEX_SWE_DEV_ADAPTER_ID,
@@ -779,6 +782,144 @@ describe("publication.report — signed Report v2", () => {
       payload: retried.result.reportPayloadSha256,
       record: retried.result.reportRecordSha256,
     });
+  }, 60_000);
+});
+
+describe("publication.report — a retry after the source head moved (#5369)", () => {
+  const SOURCE_NAME = "colophon-benchmarks";
+
+  /** Another draft's record, announced one minute after the served head. */
+  async function announceAnotherDraft(): Promise<{ readonly sequence: string }> {
+    const bytes = new TextEncoder().encode("another draft's record");
+    return withWorkspacePublicationSourceLock(workspaceDir, async () => {
+      const source = createWorkspacePublicationSource(workspaceDir, SOURCE_NAME);
+      await source.writer.recover();
+      return source.writer.append({
+        timestamp: new Date(Date.parse((await source.head.getExact())!.issuedAt) + 60_000).toISOString(),
+        announcement: { announcementId: "another-draft", action: "available", record: { kind: RECORD_KINDS.task, digest: `sha256:${sha256Hex(bytes)}`, mediaType: "text/plain" } },
+        record: { bytes, contentType: "text/plain" },
+      });
+    });
+  }
+
+  /** The `timestamp` of the signed entry a receipt names, read from its archive page. */
+  async function entryTimestamp(receipt: { readonly page: string; readonly sequence: string }): Promise<string> {
+    const page = await createWorkspacePublicationSource(workspaceDir, SOURCE_NAME).archiveStore.getExact(receipt.page);
+    const entries = (JSON.parse(new TextDecoder().decode(page!)) as { entries: { entry: { sequence: string; timestamp: string } }[] }).entries;
+    return entries.find(({ entry }) => entry.sequence === receipt.sequence)!.entry.timestamp;
+  }
+
+  /** One heartbeat while Report is `in-progress` (#5389), which re-signs the head past its frozen time. */
+  async function resignWhileInProgress(): Promise<{ readonly sequence: string }> {
+    const report = readRunState(workspaceDir, "draft-1")!.publication!.report;
+    expect(report.state).toBe("in-progress");
+    const outcome = await refreshWorkspacePublicationHead(workspaceDir, SOURCE_NAME);
+    expect(outcome.status).toBe("refreshed");
+    if (outcome.status === "refreshed") expect(Date.parse(outcome.current.issuedAt)).toBeGreaterThan(Date.parse(report.announcedAt!));
+    return (await createWorkspacePublicationSource(workspaceDir, SOURCE_NAME).head.getExact())!;
+  }
+
+  const anchorAuthority = createFixtureAuthority(KIT_AUTHORITY_SEED);
+
+  /**
+   * Configures an RFC 3161 entry anchor provider for this workspace, answered in process. Each
+   * substantive append on the source then obtains an anchor, and the next holder of the source lock
+   * that finishes its work announces it on its own entry at one millisecond after the head.
+   */
+  function configureEntryAnchoring(): void {
+    const path = workspaceMetadataPath(workspaceDir);
+    atomicWriteFileSync(path, JSON.stringify({
+      ...JSON.parse(readFileSync(path, "utf8")),
+      anchoring: [{ providerProfile: RFC3161_TSA_ANCHOR_PROFILE, endpoint: "https://timestamp.invalid/tsr" }],
+    }, null, 2));
+    createWorkspacePublicationSource(workspaceDir, SOURCE_NAME, { sources: { [RFC3161_TSA_ANCHOR_PROFILE]: {
+      profile: RFC3161_TSA_ANCHOR_PROFILE,
+      // After every entry this fixture's clock gives the Report, so the entry-anchor skew check accepts it.
+      async obtainProof({ subjectSha256 }: { subjectSha256: string }) {
+        return anchorAuthority.mintTimeStampToken({ subjectSha256, genTime: "20260805010000Z" }).tokenDer;
+      },
+    } } });
+  }
+
+  // Report writes `in-progress` with its frozen time before its public payload probe. A probe that
+  // fails leaves that time frozen, and the head can move past it before the retry: the heartbeat
+  // re-signs it while Report is `in-progress` (#5389), or another draft announces. A retry that
+  // announced at exactly that time would be refused.
+  test.each([
+    "the heartbeat re-signed the head",
+    "another draft announced",
+  ] as const)("finishes after its payload probe failed and %s", async (move) => {
+    const clock = makeClock();
+    await setUpPublishedAccounting(clock);
+    const realFetch = globalThis.fetch;
+    const unavailable = vi.spyOn(globalThis, "fetch").mockImplementation(async (resource, init) => {
+      const url = resource instanceof Request ? resource.url : String(resource);
+      if (url.includes("/publication-artifacts/sha256/") && readRunState(workspaceDir, "draft-1")!.publication!.report.state === "in-progress") {
+        return new Response(null, { status: 503 });
+      }
+      return realFetch(resource, init);
+    });
+    let first: Awaited<ReturnType<typeof publicationReport>>;
+    try { first = await publicationReport(contextFor(clock), { draftId: "draft-1" }); } finally { unavailable.mockRestore(); }
+    expect(first.ok).toBe(false);
+    if (!first.ok) expect(first.error.detail).toMatch(/payload HEAD probe returned 503/);
+    const frozen = readRunState(workspaceDir, "draft-1")!.publication!.report;
+    expect(frozen).toMatchObject({ state: "in-progress", announcedAt: expect.any(String) });
+    const other = move === "another draft announced" ? await announceAnotherDraft() : await resignWhileInProgress();
+    const source = createWorkspacePublicationSource(workspaceDir, SOURCE_NAME);
+    expect(Date.parse((await source.head.getExact())!.issuedAt)).toBeGreaterThan(Date.parse(frozen.announcedAt!));
+
+    const retried = await publicationReport(contextFor(clock), { draftId: "draft-1" });
+    expect(retried.ok, JSON.stringify(retried)).toBe(true);
+    const report = readRunState(workspaceDir, "draft-1")!.publication!.report;
+    expect(report).toMatchObject({ state: "complete", announcedAt: frozen.announcedAt });
+    expect(report.receipt!.sourceSequence > other.sequence).toBe(true);
+  }, 60_000);
+
+  // The plan stops after the envelope is appended and before its journal records it, so the retry
+  // asks to announce it again after the head has moved past its time: another draft announces, or,
+  // with entry anchoring configured, the heartbeat re-signs the head while Report is `in-progress`
+  // (#5389) and its release of the source lock announces the pending anchor over the envelope.
+  test.each([
+    "another draft announced",
+    "the heartbeat re-signed the head and announced the envelope's pending entry anchor",
+  ] as const)("keeps the envelope already announced, with its bytes and timestamp, when %s after it", async (move) => {
+    const clock = makeClock();
+    await setUpPublishedAccounting(clock);
+    if (move !== "another draft announced") configureEntryAnchoring();
+    let faulted = false;
+    const first = await publicationReport(contextFor(clock), { draftId: "draft-1" }, { planFaults: { async at({ action }) {
+      if (action === "announce" && !faulted) { faulted = true; throw new Error("fixture stop after the Report append"); }
+    } } });
+    expect(first.ok).toBe(false);
+    expect(faulted).toBe(true);
+    const frozen = readRunState(workspaceDir, "draft-1")!.publication!.report;
+    expect(frozen.state).toBe("in-progress");
+    const source = createWorkspacePublicationSource(workspaceDir, SOURCE_NAME);
+    const partial = Object.entries((await source.writer.readState())!.announcements).filter(([id]) => id.startsWith("benchmark-report-v2:"));
+    expect(partial).toHaveLength(1);
+    const [envelopeId, envelope] = partial[0]!;
+    const envelopeAt = await entryTimestamp(envelope.receipt);
+    expect(envelopeAt).toBe(frozen.announcedAt);
+    if (move === "another draft announced") {
+      await announceAnotherDraft();
+    } else {
+      const head = await resignWhileInProgress();
+      const anchorId = readEntryAnchorLedger(workspaceDir, source.source.agent, SOURCE_NAME).rows
+        .find((row) => row.sequence === envelope.receipt.sequence)?.announcedAnnouncementId;
+      expect(anchorId).toBeDefined();
+      expect(head.sequence).toBe((await source.writer.readState())!.announcements[anchorId!]!.receipt.sequence);
+    }
+
+    const retried = await publicationReport(contextFor(clock), { draftId: "draft-1" });
+    expect(retried.ok, JSON.stringify(retried)).toBe(true);
+    if (!retried.ok) return;
+    const after = (await source.writer.readState())!;
+    expect(after.announcements[envelopeId]).toEqual(envelope);
+    expect(Object.values(after.announcements).filter((entry) => entry.receipt.record?.digest === envelope.receipt.record!.digest)).toHaveLength(1);
+    expect(await entryTimestamp(after.announcements[envelopeId]!.receipt)).toBe(envelopeAt);
+    expect(retried.result.receipt).toEqual({ sourceSequence: envelope.receipt.sequence, entrySha256: envelope.receipt.entryDigest.slice(7) });
+    expect(readRunState(workspaceDir, "draft-1")!.publication!.report).toMatchObject({ state: "complete", announcedAt: frozen.announcedAt });
   }, 60_000);
 });
 
