@@ -1,4 +1,6 @@
 import { describe, expect, test } from "vitest";
+import * as check from "@colophon-claims/check";
+import * as coreManifest from "./manifest.js";
 import {
   INSPECT_MULTI_SCORER_SELECTION_SCHEMA,
   INSPECT_MULTI_SCORER_SANDBOX_SELECTION_SCHEMA,
@@ -49,6 +51,15 @@ const manifest = {
 const manifestWithoutScorer = Object.fromEntries(
   Object.entries(manifest).filter(([key]) => key !== "scorer"),
 );
+
+describe("the Inspect selection grammar is the checker's own, not a copy of it (#5255)", () => {
+  // The secret rule runs before anything is sealed. The checker has no use for it.
+  const { assertNoSecretLikeConfiguration: _producerOnly, ...grammar } = coreManifest;
+
+  test.each(Object.entries(grammar))("%s", (name, value) => {
+    expect((check as Readonly<Record<string, unknown>>)[name]).toBe(value);
+  });
+});
 
 describe("InspectSelectionManifestSchema", () => {
   test("validates public-safe unique projection names and exact verdict-rule references", () => {

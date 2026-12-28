@@ -297,6 +297,45 @@ export {
   swebenchRunId,
   swebenchSuiteMethodFacts,
 } from "./profile/suite-evidence.js";
+// The Inspect selection grammar (issue #5255). Single-sourced here for the reason the suite-protocol
+// grammar above is: core seals a selection with the schemas the checker parses it with.
+export {
+  INSPECT_ADAPTER_ID,
+  SUPPORTED_INSPECT_VERSION,
+  SUPPORTED_INSPECT_WHEEL_SHA256,
+  SUPPORTED_INSPECT_EVALS_VERSION,
+  SUPPORTED_OPENAI_SDK_VERSION,
+  SUPPORTED_OCI_PYTHON_VERSION,
+  SUPPORTED_OCI_PLATFORM,
+  INSPECT_SELECTION_SCHEMA,
+  INSPECT_SANDBOX_SELECTION_SCHEMA,
+  INSPECT_MULTI_SCORER_SELECTION_SCHEMA,
+  INSPECT_MULTI_SCORER_SANDBOX_SELECTION_SCHEMA,
+  INSPECT_SANDBOX_PROTOCOL,
+  INSPECT_SANDBOX_PROVIDER,
+  INSPECT_SANDBOX_PACKAGE_VERSION,
+  INSPECT_ARM_REQUIREMENT_KEY,
+  InspectScoreProjectionSchema,
+  InspectScoringRequestSchema,
+  InspectArmConfigurationSchema,
+  InspectRunOptionsSchema,
+  InspectSandboxPolicySchema,
+  InspectOciRuntimeIdentitySchema,
+  InspectSelectionManifestSchema,
+  InspectSelectionTemplateSchema,
+  isInspectMultiScorerSelection,
+} from "./profile/inspect-manifest.js";
+export type {
+  InspectScoreProjection,
+  InspectScoringRequest,
+  InspectScoringSelectionRequest,
+  InspectSelectionTemplate,
+  InspectArmConfiguration,
+  InspectRunOptions,
+  InspectSelectionManifest,
+  InspectMultiScorerSelectionManifest,
+  InspectSandboxPolicy,
+} from "./profile/inspect-manifest.js";
 export { assignHarborTrialAttempt, harborTrialAttemptNumber, harborTrialTaskName } from "./profile/harbor-trial.js";
 export type {
   ArmRunComplete,
