@@ -97,7 +97,7 @@ stall is caught within one window.
 
 The checked-in workflow at `.github/workflows/net-liveness.yml` runs every 15
 minutes and can be run manually with `workflow_dispatch`. It executes
-`yarn --cwd operator net-liveness` with a local capture webhook; when the probe
+`yarn net-liveness` from `operator/` with a local capture webhook; when the probe
 posts a `stale` payload, the workflow opens or updates a
 `[net-liveness-stall]` GitHub issue labelled `automated:net-liveness`, then
 fails the run so the scheduled check stays red until recovery. A later healthy
@@ -118,8 +118,14 @@ cadence:
 
 ```
 cron schedule: */15 * * * *
+build command:  cd operator && yarn install --immutable && yarn build:sdk && yarn build:stack && yarn build:plugin && yarn build:core
 start command:  cd operator && yarn net-liveness
 ```
+
+The build command is required, and the same commands come first when running
+the probe by hand from a fresh checkout. The probe loads the daemon config,
+which imports workspace packages by their built output. Without it the probe
+stops at `ERR_MODULE_NOT_FOUND`.
 
 Set `JINN_NET_LIVENESS_WEBHOOK_URL`, `JINN_NET_LIVENESS_THRESHOLD_MINUTES`,
 `BASE_SEPOLIA_RPC_URL`, and `JINN_DISCOVERY_URL` as service variables.

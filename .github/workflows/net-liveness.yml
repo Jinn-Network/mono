@@ -58,7 +58,18 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Install client dependencies
-        run: yarn --cwd operator install --immutable
+        # Not `yarn --cwd operator` from the repository root: Corepack reads the
+        # pin from the directory it starts in, and the root has no package.json,
+        # so it falls back to Yarn 1, which refuses the operator's workspaces.
+        working-directory: operator
+        run: yarn install --immutable
+
+      - name: Build the operator dependency stack
+        # The probe loads the daemon config, which imports @jinn-network/core,
+        # marketplace-binding and trust-core by their built dist/. An install does
+        # not build them, and without them the probe stops at ERR_MODULE_NOT_FOUND.
+        working-directory: operator
+        run: yarn build:sdk && yarn build:stack && yarn build:plugin && yarn build:core
 
       - name: Start alert capture webhook
         id: webhook
@@ -124,6 +135,7 @@ jobs:
 
       - name: Run net-liveness probe
         id: probe
+        working-directory: operator
         shell: bash
         env:
           BASE_SEPOLIA_RPC_URL: ${{ secrets.BASE_SEPOLIA_RPC_URL }}
@@ -144,7 +156,7 @@ jobs:
           }
 
           set +e
-          OUTPUT="$(yarn --cwd operator net-liveness 2>&1)"
+          OUTPUT="$(yarn net-liveness 2>&1)"
           CODE=$?
           set -e
 
@@ -211,7 +223,7 @@ jobs:
           cat > "$BODY_FILE" <<BODY_EOF
           ## Net-liveness probe posted a stale alert
 
-          The scheduled net-liveness monitor ran \`yarn --cwd operator net-liveness\`
+          The scheduled net-liveness monitor ran \`yarn net-liveness\`
           and captured a stale alert payload. The chain is advancing and the
           indexer is caught up, but no attempt/verdict activity was indexed within
           the configured threshold.
