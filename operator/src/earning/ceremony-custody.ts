@@ -58,10 +58,14 @@ function publicClientFor(rpcUrl?: string): PublicClient {
   }) as PublicClient;
 }
 
-/** An index can be reused. Prefer the current service and never offer two signers for one index. */
+/** Bootstrap can reuse an index before deploying a Safe. Only the same agent can use its old Safe. */
 function retiredCustodies(state: FleetState) {
-  const active = new Set(state.services.map(({ index }) => index));
-  return (state.retired_custodies ?? []).filter(({ index }) => !active.has(index));
+  const current = new Map(state.services.map((service) => [service.index, service]));
+  return (state.retired_custodies ?? []).filter(({ index, agent_address }) => {
+    const service = current.get(index);
+    return service === undefined
+      || (!service.safe_address && service.agent_address.toLowerCase() === agent_address.toLowerCase());
+  });
 }
 
 /**
@@ -90,9 +94,9 @@ export async function readCeremonyChainCustody(input: {
   const active = input.serviceIndex === undefined
     ? state.services.find((candidate) => isOperationalServiceStep(candidate.step) && candidate.safe_address !== null)
     : state.services.find((candidate) => candidate.index === input.serviceIndex);
-  const service = active ?? (input.rotation
-    ? retiredCustodies(state).find((candidate) => input.serviceIndex === undefined || candidate.index === input.serviceIndex)
-    : undefined);
+  const service = input.rotation && !active?.safe_address
+    ? retiredCustodies(state).find((candidate) => input.serviceIndex === undefined || candidate.index === input.serviceIndex) ?? active
+    : active;
   if (service === undefined) {
     throw new CeremonyCustodyError(
       input.serviceIndex === undefined

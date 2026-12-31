@@ -3260,7 +3260,7 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       return { h, second, retiredStore, retiredKeys: await solverKeysIn(retiredStore) };
     }
 
-    it('revokes with a retired service without putting it back in the fleet', async () => {
+    it.each([false, true])('revokes with a retired service without changing the fleet (pending reuse: %s)', async (pending) => {
       const h = harness();
       const mnemonic = generateMnemonic();
       const retiring = privateKeyToAccount(walletPrivateKeyAtIndex(mnemonic, 72));
@@ -3283,10 +3283,11 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       // Both fleet retire and scale down drop the service through this store operation.
       await store.removeService(72);
       const statePath = join(store.dir, STATE_FILE);
-      const state = readFileSync(statePath);
       expect((await store.load()).services.map(({ index }) => index)).toEqual([73]);
       expect((await readCeremonyChainCustody({ dir: h.dir })).serviceIndex).toBe(73);
       await expect(readCeremonyChainCustody({ dir: h.dir, serviceIndex: 72 })).rejects.toThrow('no service');
+      if (pending) await store.addService(createDefaultServiceState(72, retiring.address));
+      const state = readFileSync(statePath);
 
       // Use the production keystore check and signer. Only the chain calls stay in the harness.
       const simulated = h.deps.openAnchorSession;
@@ -3296,6 +3297,8 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       };
       expect(String((await run(h, rotateArgv(h))).hint)).toContain('Re-run with --service-index 72');
       const argv = rotateArgv(h, ['--service-index', '72', '--execute']);
+      const owns = vi.fn(async () => true);
+      h.deps.verifySafeOwnership = owns;
       await store.saveMnemonicKeystore(await encryptMnemonic(generateMnemonic(), PASSWORD));
       const unchanged = unchangedBy(h, [h.catalogPath]);
       await expect(run(h, argv)).rejects.toThrow('does not match');
@@ -3305,6 +3308,7 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       expect(await run(h, argv)).toMatchObject({
         kind: 'ceremony_rotate_complete', revocationAgentEoa: retiring.address,
       });
+      expect(owns).toHaveBeenCalledWith({ safeAddress: SAFE, agentEoa: retiring.address });
       expect(revokedIn(h.catalogPath, retiredKeys)).toEqual(all(true));
       expect(readFileSync(statePath)).toEqual(state);
     });

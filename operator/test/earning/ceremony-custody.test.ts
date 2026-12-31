@@ -60,7 +60,18 @@ describe('listCeremonyChainCustodies', () => {
     await store.removeService(1);
     expect(await listCeremonyChainCustodies({ dir })).toEqual([{ serviceIndex: 1, agentEoa: SAFE, safeAddress: SAFE }]);
     const replacement = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
-    await store.addService({ ...service, safe_address: replacement });
+    // Scale up can reuse the index before bootstrap has deployed the new Safe.
+    await store.addService(createDefaultServiceState(1, SAFE));
+    const retired = { serviceIndex: 1, agentEoa: SAFE, safeAddress: SAFE };
+    expect(await listCeremonyChainCustodies({ dir })).toEqual([retired]);
+    expect(await readCeremonyChainCustody({ dir, rotation: true })).toEqual(retired);
+    expect(await readCeremonyChainCustody({ dir, serviceIndex: 1, rotation: true })).toEqual(retired);
+    await expect(readCeremonyChainCustody({ dir, serviceIndex: 1 })).rejects.toThrow('no deployed Safe');
+    await store.updateService(1, { agent_address: replacement });
+    expect(await listCeremonyChainCustodies({ dir })).toEqual([]);
+    await expect(readCeremonyChainCustody({ dir, serviceIndex: 1, rotation: true })).rejects.toThrow('no deployed Safe');
+
+    await store.updateService(1, { ...service, safe_address: replacement });
     const expected = [{ serviceIndex: 1, agentEoa: SAFE, safeAddress: replacement }];
     expect(await listCeremonyChainCustodies({ dir })).toEqual(expected);
     await store.removeService(1);
