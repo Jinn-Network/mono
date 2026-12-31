@@ -83,10 +83,9 @@ export function resolveFaucetTargets(state: FaucetTargetState): {
  * Best-effort gas top-up from the CDP testnet faucet (shipped creds — no stored
  * private key). Reads the warm operator's master + agent EOAs from its restored
  * earning state and drips each. This is why the env suite needs NO
- * JINN_FUNDER_PRIVATE_KEY: the operator already carries a buffer, and the faucet
- * (0.0001 ETH per address / 24h) keeps it topped at the gate's ~weekly cadence.
- * Rate-limit + error tolerant — a drip failure is NEVER a blocker; the topup
- * check below is the real funding gate.
+ * JINN_FUNDER_PRIVATE_KEY. Each requested run tries to replenish the gas
+ * buffer. The faucet may rate-limit a retry, so the topup check below
+ * determines whether the operator has enough funds to proceed.
  */
 async function faucetTopUp(jinnClientDir: string): Promise<void> {
   let state: FaucetTargetState = {};

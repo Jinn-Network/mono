@@ -110,7 +110,10 @@ check-runs on the release commit** — nothing you type in the Release body:
 - `hermetic-gate` — the native job of `.github/workflows/hermetic-gate.yml`.
 - `environment-suite` — posted by
   `operator/scripts/release/post-check-run-verdict.mjs` from
-  `.github/workflows/environment-suite.yml`.
+  [`environment-suite.yml`](../.github/workflows/environment-suite.yml). Before
+  an operator release, dispatch it with the release commit as `candidate_sha`
+  only on [explicit maintainer request](https://github.com/Jinn-Network/mono/issues/5502#issuecomment-8261100056).
+  Each run uses the Claude subscription and two testnet operators.
 
 `npm-publish.yml`'s stable-publish step resolves the release SHA, queries both
 check-runs on that exact SHA, and — with both waivers below unset — refuses the

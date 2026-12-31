@@ -128,9 +128,10 @@ contract regression.
 
 You do **not** need to refresh for OLAS upgrades: OLAS on-chain contracts are
 effectively fixed, so bootstrap-from-snapshot stays faithful. Snapshot staleness
-relative to the live chain is a **feature** for a deterministic gate (spec §14)
-— live-chain drift (e.g. an OLAS Mech ABI upgrade) is caught by the
-**environment suite** at its ≥-weekly cadence, not by this per-PR gate.
+relative to the live chain is a **feature** for a deterministic gate (spec §14).
+The [environment suite](../../.github/workflows/environment-suite.yml) checks
+for live-chain drift, such as an OLAS Mech ABI upgrade, only when requested
+before an operator release.
 
 ## Size / LFS guidance
 
@@ -174,7 +175,8 @@ real Base RPC (an offline human step). Follow this order so the cut never bricks
    `hermetic-gate` is required on `next`'s ruleset from the merge-queue flip
    onward — see `.github/scripts/enable-next-merge-queue.sh`.]
 5. **Provision the `testnet-gate` Environment + warm operator** (spec §9/§11),
-   let `environment-suite.yml` run green on a candidate SHA, then **unset
+   request an `environment-suite.yml` run on the release candidate SHA and wait
+   for a green verdict, then **unset
    `JINN_ENVIRONMENT_SUITE_WAIVED`** to re-arm the full two-gate guard.
 
 Until step 4, the asymmetry is safe: hermetic-gate is waived (fixture pending)
