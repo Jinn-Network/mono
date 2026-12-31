@@ -59,6 +59,29 @@ describe("the Inspect selection grammar is the checker's own, not a copy of it (
   test.each(Object.entries(grammar))("%s", (name, value) => {
     expect((check as Readonly<Record<string, unknown>>)[name]).toBe(value);
   });
+
+  test.each([
+    "InspectScoreProjectionSchema",
+    "InspectArmConfigurationSchema",
+    "InspectRunOptionsSchema",
+    "InspectSandboxPolicySchema",
+    "InspectOciRuntimeIdentitySchema",
+  ])("keeps %s internal to the checker", (name) => {
+    expect(Object.hasOwn(check, name)).toBe(false);
+    expect(Object.hasOwn(coreManifest, name)).toBe(false);
+  });
+
+  // Type-only exports disappear at runtime. Each directive fails typecheck if the name returns.
+  type _InternalInspectTypes = [
+    // @ts-expect-error private to the checker
+    check.InspectMultiScorerSelectionManifest,
+    // @ts-expect-error private to the checker
+    check.InspectSandboxPolicy,
+    // @ts-expect-error absent from core's re-exports
+    coreManifest.InspectMultiScorerSelectionManifest,
+    // @ts-expect-error absent from core's re-exports
+    coreManifest.InspectSandboxPolicy,
+  ];
 });
 
 describe("InspectSelectionManifestSchema", () => {

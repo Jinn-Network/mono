@@ -18,12 +18,7 @@ export {
   INSPECT_SANDBOX_PROVIDER,
   INSPECT_SANDBOX_PACKAGE_VERSION,
   INSPECT_ARM_REQUIREMENT_KEY,
-  InspectScoreProjectionSchema,
   InspectScoringRequestSchema,
-  InspectArmConfigurationSchema,
-  InspectRunOptionsSchema,
-  InspectSandboxPolicySchema,
-  InspectOciRuntimeIdentitySchema,
   InspectSelectionManifestSchema,
   InspectSelectionTemplateSchema,
   isInspectMultiScorerSelection,
@@ -36,8 +31,6 @@ export type {
   InspectArmConfiguration,
   InspectRunOptions,
   InspectSelectionManifest,
-  InspectMultiScorerSelectionManifest,
-  InspectSandboxPolicy,
 } from "@colophon-claims/check";
 
 const SECRETISH_KEY = /(?:^|[_-])(api[_-]?key|authorization|credential|password|private[_-]?key|secret|token)(?:$|[_-])/iu;
