@@ -14,7 +14,7 @@
  * Runs in the drill lane only: `yarn drill:native-restart:verify`.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -275,6 +275,7 @@ describe('a solver restarted while its claim transaction is still pending', () =
     { killed: 'without a ledger row', hold: 'eth_sendRawTransaction', mined: 'after', pendingMs: MINED_AFTER_LEASE_MS, unrecorded: true },
   ])('puts one claim on chain: killed $killed, mined $mined the lock lease', { timeout: 240_000 }, async ({ hold, pendingMs, poolHidden, unrecorded }, { onTestFinished }) => {
     const workspace = mkdtempSync(join(tmpdir(), 'jinn-pending-claim-'));
+    onTestFinished(() => rmSync(workspace, { recursive: true, force: true }));
     const stateDir = join(workspace, 'state');
     mkdirSync(stateDir);
     const owner = deriveMasterAddress(DEV_MNEMONIC) as Address;

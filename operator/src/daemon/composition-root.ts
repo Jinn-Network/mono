@@ -240,6 +240,7 @@ import {
 } from './native-claim-policy.js';
 import {
   NativeClaimCoordinator,
+  createNativeClaimBroadcastPort,
   type NativeClaimCanonicalReader,
 } from './native-claim-coordinator.js';
 import type { NativeEngagementRow, NativeOperatorStateRepository } from './native-operator-state.js';
@@ -2493,14 +2494,7 @@ export async function buildOperatorComposition(
             now: input.nativeClaimRuntime!.now?.() ?? new Date(),
           }),
         },
-        claim: {
-          priorityMech: venue.claim.priorityMech,
-          broadcast: (claim) => venue.claim.claimTask({
-            taskId: claim.taskId,
-            priorityMech: claim.priorityMech,
-            operationId: claim.operationId,
-          }),
-        },
+        claim: createNativeClaimBroadcastPort(venue.claim),
         canonical: input.nativeClaimRuntime!.canonical,
         worker: input.nativeClaimRuntime!.worker,
       })

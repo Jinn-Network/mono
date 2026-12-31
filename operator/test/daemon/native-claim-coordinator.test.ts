@@ -5,6 +5,7 @@ import type { NativeDiscoveryQueuedCard } from '../../src/daemon/native-discover
 import type { NativeClaimDecision } from '../../src/daemon/native-claim-policy.js';
 import {
   NativeClaimCoordinator,
+  createNativeClaimBroadcastPort,
   type NativeClaimCanonicalReader,
 } from '../../src/daemon/native-claim-coordinator.js';
 import {
@@ -220,11 +221,14 @@ describe('NativeClaimCoordinator', () => {
       const signed = vi.fn();
       const subject = setup({
         read: async () => facts.shift()!,
-        broadcast: async ({ beforeSign }) => {
-          await beforeSign();
-          signed();
-          return claim;
-        },
+        broadcast: createNativeClaimBroadcastPort({
+          priorityMech: BASE_SEPOLIA_TODAY.mechMarketplace,
+          claimTask: async ({ beforeSign }) => {
+            await beforeSign?.();
+            signed();
+            return claim;
+          },
+        }).broadcast,
       });
       await expect(subject.coordinator.process(subject.item, { taskBytes: new Uint8Array([1]), submissionBytes: new Uint8Array([2]) }))
         .resolves.toMatchObject({ kind: kind === 'finalized' ? 'claim-finalized' : 'claim-pending' });

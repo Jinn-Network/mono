@@ -1,4 +1,4 @@
-import type { MarketplaceChainConfig } from '@jinn-network/marketplace-binding';
+import type { ClaimPorts, MarketplaceChainConfig } from '@jinn-network/marketplace-binding';
 import type { Hex } from 'viem';
 import type { NativeDiscoveryQueuedCard } from './native-discovery.js';
 import type { NativeClaimDecision } from './native-claim-policy.js';
@@ -41,6 +41,15 @@ export interface NativeClaimBroadcastPort {
     readonly attemptIndex: number;
     readonly requestId?: Hex;
   }>;
+}
+
+export function createNativeClaimBroadcastPort(
+  ports: Pick<ClaimPorts, 'priorityMech' | 'claimTask'>,
+): NativeClaimBroadcastPort {
+  return {
+    priorityMech: ports.priorityMech,
+    broadcast: (claim) => ports.claimTask(claim),
+  };
 }
 
 export type NativeClaimCanonicalFact =
