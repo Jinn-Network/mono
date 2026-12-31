@@ -104,8 +104,7 @@ import type { OperationResult } from "./result.js";
 import { buildLocalVenueHonesty, localVenueLimitsForRun } from "./run-results.js";
 import { binaryInstrumentReportLimitations } from "../run/binary-instrument-profile.js";
 import { HarborSelectionManifestSchema, isHarborCompatibleEvaluationRuntime } from "../runtime/harbor/manifest.js";
-import { harborArmJobName } from "../runtime/harbor/launcher.js";
-import { harborArmJobsDir } from "../runtime/harbor/arm-job.js";
+import { harborArmEvidenceTree } from "../runtime/suite-protocol/arm-evidence.js";
 import { suiteFactsFromAccountedRun } from "../runtime/suite-protocol/from-harbor.js";
 import { suiteFactsFromAccountedSwebenchRun } from "../runtime/suite-protocol/from-swebench.js";
 import { suiteFactsFromAccountedApexRun } from "../runtime/suite-protocol/from-apex.js";
@@ -323,7 +322,13 @@ export function runReport(
           matrix: matrixRecord,
           armJobs: document.spec.arms.map((arm) => ({
             armId: arm.armId,
-            jobDir: join(harborArmJobsDir(clockedContext.workspaceDir, runSha256), harborArmJobName(runSha256, arm.armId)),
+            tree: harborArmEvidenceTree({
+              workspaceDir: clockedContext.workspaceDir,
+              runSha256,
+              armId: arm.armId,
+              matrix: matrixRecord,
+              imported: importedRun,
+            }),
           })),
         })
         : document.spec.evaluationRuntime?.adapterId === "swebench-harness"

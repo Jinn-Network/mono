@@ -74,8 +74,7 @@ import {
 import { INSPECT_ADAPTER_ID } from "../runtime/inspect/manifest.js";
 import { join } from "node:path";
 import { HarborSelectionManifestSchema, isHarborCompatibleEvaluationRuntime } from "../runtime/harbor/manifest.js";
-import { harborArmJobName } from "../runtime/harbor/launcher.js";
-import { harborArmJobsDir } from "../runtime/harbor/arm-job.js";
+import { harborArmEvidenceTree } from "../runtime/suite-protocol/arm-evidence.js";
 import { suiteFactsFromAccountedRun } from "../runtime/suite-protocol/from-harbor.js";
 import { suiteFactsFromAccountedSwebenchRun } from "../runtime/suite-protocol/from-swebench.js";
 import { suiteFactsFromAccountedApexRun } from "../runtime/suite-protocol/from-apex.js";
@@ -372,7 +371,13 @@ export async function verifyRunWorkspace(
               matrix: matrixRecord,
               armJobs: document.spec.arms.map((arm) => ({
                 armId: arm.armId,
-                jobDir: join(harborArmJobsDir(context.workspaceDir, runSha256), harborArmJobName(runSha256, arm.armId)),
+                tree: harborArmEvidenceTree({
+                  workspaceDir: context.workspaceDir,
+                  runSha256,
+                  armId: arm.armId,
+                  matrix: matrixRecord,
+                  imported: importedCarriage !== undefined,
+                }),
               })),
             })
             : document.spec.evaluationRuntime?.adapterId === "swebench-harness"

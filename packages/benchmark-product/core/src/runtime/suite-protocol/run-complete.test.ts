@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { deriveSuiteComparability, methodLeaderboardEligible } from "./comparability.js";
 import type { SuiteProtocolSelection } from "./manifest.js";
-import { accountSuiteArmCells, assessArmRunComplete, atifOnRetainedJob } from "./run-complete.js";
+import { accountSuiteArmCells, assessArmRunComplete, atifOnRetainedJob, suiteEvidenceTreeFromDirectory } from "./run-complete.js";
 
 const digestA = "a".repeat(64);
 const digestB = "b".repeat(64);
@@ -91,7 +91,7 @@ describe("suite run-complete assessor", () => {
     const matrix = { cells: cells("judged") };
     expect(accountSuiteArmCells(matrix, suite, "one")).toBe(true);
     expect(atifOnRetainedJob(jobDir, suite, matrix, "one")).toBe(true);
-    const complete = assessArmRunComplete({ matrix, suite, armId: "one", jobDir });
+    const complete = assessArmRunComplete({ matrix, suite, armId: "one", tree: suiteEvidenceTreeFromDirectory(jobDir) });
     expect(complete).toEqual({ cellsAccounted: true, atifOnRetainedJob: true, rewardOnRetainedJob: true });
     expect(deriveSuiteComparability({ ...eligibleInput, ...complete }).leaderboardSubmitReady).toBe(true);
   });
@@ -157,7 +157,7 @@ describe("suite run-complete assessor", () => {
     const matrix = { cells: cells("judged") };
     expect(accountSuiteArmCells(matrix, suite, "one")).toBe(true);
     expect(atifOnRetainedJob(jobDir, suite, matrix, "one")).toBe(false);
-    expect(assessArmRunComplete({ matrix, suite, armId: "one", jobDir }).atifOnRetainedJob).toBe(false);
+    expect(assessArmRunComplete({ matrix, suite, armId: "one", tree: suiteEvidenceTreeFromDirectory(jobDir) }).atifOnRetainedJob).toBe(false);
   });
 });
 
@@ -197,7 +197,7 @@ describe("DeepSWE v1.1 run-complete reward.json", () => {
         outcome: "judged" as const,
       })),
     };
-    const complete = assessArmRunComplete({ matrix, suite: deepsweSuite, armId: "one", jobDir });
+    const complete = assessArmRunComplete({ matrix, suite: deepsweSuite, armId: "one", tree: suiteEvidenceTreeFromDirectory(jobDir) });
     expect(complete).toEqual({ cellsAccounted: true, atifOnRetainedJob: true, rewardOnRetainedJob: false });
   });
 
@@ -219,7 +219,7 @@ describe("DeepSWE v1.1 run-complete reward.json", () => {
         outcome: "judged" as const,
       })),
     };
-    expect(assessArmRunComplete({ matrix, suite: deepsweSuite, armId: "one", jobDir })).toEqual({
+    expect(assessArmRunComplete({ matrix, suite: deepsweSuite, armId: "one", tree: suiteEvidenceTreeFromDirectory(jobDir) })).toEqual({
       cellsAccounted: true,
       atifOnRetainedJob: true,
       rewardOnRetainedJob: true,

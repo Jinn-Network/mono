@@ -908,11 +908,19 @@ ready to submit to the suite's leaderboard. A bundle declaring
 A trial's `config.json` travels as the part of it the flag reads, not as the
 bytes Harbor wrote: canonical JSON naming the task (the last segment of the name
 or path Harbor records, so `terminal-bench/<task>` reads as `<task>`) and, where
-Harbor numbered one, the attempt. Harbor also records there the jobs directory
+one is stated, the attempt. Harbor also records there the jobs directory
 it ran in, which for a run Colophon drives is inside the private workspace. A
 reader places each judged cell's trial as `run import --from harbor` does: by
 that task name and attempt, numbering a task's unnumbered trial directories in
 Unicode code-point order of their names.
+
+For a run Colophon drives, the bundle carries the trial each cell was judged on,
+and that trial's `config.json` states the cell's replicate as the attempt, which
+Harbor itself does not record. A trial that a replacement superseded is not
+carried. A trial that ran in a follow-up job is listed under
+`<follow-up job>__<trial directory>`. Which trial belongs to which cell is the
+producing machine's statement: a reader checks the flag against the carried
+files, not that assignment.
 
 The Run binds the declaration both ways: a Run that registers a suite-protocol
 selection must declare it, and a declaring bundle must carry the selection its

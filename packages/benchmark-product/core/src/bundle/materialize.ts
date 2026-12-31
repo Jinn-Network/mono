@@ -54,8 +54,7 @@ import { readPreviewLog } from "../run/preview-log.js";
 import type { RunState } from "../run/state.js";
 import { readEvaluatorPublicKeyRecords, readVerdictEnvelope } from "../venue/signing.js";
 import { artifactsDir, claimPackageArtifactPath, draftPath, publicBundlePath, publicBundlesDir, runCancelMarkerPath } from "../workspace/layout.js";
-import { harborArmJobsDir } from "../runtime/harbor/arm-job.js";
-import { harborArmJobName } from "../runtime/harbor/launcher.js";
+import { harborArmEvidenceTree } from "../runtime/suite-protocol/arm-evidence.js";
 import { suiteEvidenceTreeFromDirectory } from "../runtime/suite-protocol/run-complete.js";
 import { getSealedBytes, sha256Hex } from "../workspace/sealed-store.js";
 import { assertWorkspace } from "../workspace/workspace.js";
@@ -753,11 +752,6 @@ function recordClosure(input: MaterializeBundleInput): {
       addRole(evidenceRecords, suiteRows.suiteSelection[0]!.artifact.digest.sha256, "suite-protocol-selection");
     }
     const rootDirectory = (root: string): string | undefined => {
-      for (const arm of run.arms) {
-        if (root === harborJobEvidenceRoot(arm.armId)) {
-          return join(harborArmJobsDir(workspaceDir, runSha256), harborArmJobName(runSha256, arm.armId));
-        }
-      }
       if (root === SWE_BENCH_HARNESS_EVIDENCE_ROOT) return join(artifactsDir(workspaceDir), "swebench-harness", draftId);
       if (root === ARCHIPELAGO_EVIDENCE_ROOT) return join(artifactsDir(workspaceDir), "archipelago", draftId);
       return undefined;
@@ -766,12 +760,20 @@ function recordClosure(input: MaterializeBundleInput): {
     const treeFor = (root: string): SuiteEvidenceTree => {
       let tree = trees.get(root);
       if (tree === undefined) {
+        const arm = run.arms.find((candidate) => root === harborJobEvidenceRoot(candidate.armId));
         const directory = rootDirectory(root);
-        tree = directory === undefined ? { paths: () => [], read: () => undefined } : suiteEvidenceTreeFromDirectory(directory);
-        // A trial config.json is carried as the part of it the flag reads, which the derivation below
-        // decides on, never as the bytes Harbor wrote: those record the jobs directory this run gave
-        // Harbor, inside the workspace (#5245).
-        if (run.arms.some((arm) => root === harborJobEvidenceRoot(arm.armId))) tree = harborJobEvidenceTree(tree);
+        tree = arm !== undefined
+          // A trial config.json is carried as the part of it the flag reads, which the derivation below
+          // decides on, never as the bytes Harbor wrote: those record the jobs directory this run gave
+          // Harbor, inside the workspace (#5245).
+          ? harborJobEvidenceTree(harborArmEvidenceTree({
+            workspaceDir,
+            runSha256,
+            armId: arm.armId,
+            matrix,
+            imported: importedCarriage !== undefined,
+          }))
+          : directory === undefined ? { paths: () => [], read: () => undefined } : suiteEvidenceTreeFromDirectory(directory);
         trees.set(root, tree);
       }
       return tree;

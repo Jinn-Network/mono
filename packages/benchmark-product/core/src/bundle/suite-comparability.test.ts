@@ -15,7 +15,7 @@ import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { parseRun, readRunPublicationExtension } from "@jinn-network/benchmarking-records";
+import { parseMatrix, parseRun, readRunPublicationExtension } from "@jinn-network/benchmarking-records";
 import { canonicalJsonBytes } from "@jinn-network/trust-core";
 import {
   BUNDLE_V10_FORMAT,
@@ -31,11 +31,14 @@ import {
   type SuiteProtocolId,
 } from "@colophon-claims/check";
 import { createHash } from "node:crypto";
+import { exportHarborHubPackage } from "../operations/hub-export.js";
 import { runPublish } from "../operations/publish.js";
 import { runReport } from "../operations/report.js";
+import { runVerify } from "../operations/verify.js";
 import { readDraftDocument } from "../operations/drafts.js";
 import { readRunJournalEntries } from "../run/journal.js";
-import { readRunState } from "../run/state.js";
+import { externalRunImportMarker } from "../run/imported-run.js";
+import { readRunState, writeRunState } from "../run/state.js";
 import { getSealedBytes } from "../workspace/sealed-store.js";
 import { publicBundlePath } from "../workspace/layout.js";
 import { buildBundleManifest } from "./manifest.js";
@@ -57,6 +60,7 @@ import {
   importedInspectEvalRun,
   importedSwebenchRun,
   importedTerminalBench30Run,
+  drivenTerminalBench30Run,
   importInspectEvalLogs,
   inspectReaderImportedInspectEvalRun,
   launchedHarborSuiteRun,
@@ -64,6 +68,7 @@ import {
   launchedInspectEvalRun,
   lockedInspectEvalRun,
   writeRetainedHarborTrials,
+  type ScriptedTrial,
   type SuiteRun,
 } from "./testing/suite-runs.js";
 
@@ -104,8 +109,16 @@ interface Published {
 }
 
 async function reportAndPublish(run: SuiteRun): Promise<Published> {
+  await report(run);
+  return publishReported(run);
+}
+
+async function report(run: SuiteRun): Promise<void> {
   const reported = await runReport(run.context, { draftId: run.draftId });
   expect(reported.ok, JSON.stringify(reported)).toBe(true);
+}
+
+async function publishReported(run: SuiteRun): Promise<Published> {
   const published = await runPublish(run.context, { draftId: run.draftId, includeNativeArtifacts: true });
   expect(published.ok, JSON.stringify(published)).toBe(true);
   if (!published.ok) throw new Error("unreachable");
@@ -138,9 +151,9 @@ function bundleFilesNaming(bundleDir: string, path: string): string[] {
 }
 
 /** The bytes each carried trial `config.json` travels as: the part that names its task and attempt. */
-function carriedTrialConfigs(published: Published): string[] {
+function carriedTrialConfigs(published: Published, suffix = "/config.json"): string[] {
   return published.suiteEvidence.files
-    .filter((file) => file.path.endsWith("/config.json"))
+    .filter((file) => file.path.endsWith(suffix))
     .map((file) => readFileSync(join(published.bundleDir, "records", `${file.sha256}.bin`), "utf8"));
 }
 
@@ -194,10 +207,22 @@ describe("leaderboardSubmitReady is re-derived from carried evidence (#4761, #47
   const notReady = (protocol: SuiteProtocolId) =>
     suiteLeaderboardLimitation({ executionConformance: true, coverage: "full", leaderboardSubmitReady: false }, protocol);
 
-  test("terminal-bench-3.0: a full, conforming run with ATIF on every judged trial is ready, and the checker agrees from the carried files", async () => {
+  function leaveOnlyJournalMarker({ workspaceDir, draftId }: SuiteRun): void {
+    const { externalImportSha256, ...withoutField } = readRunState(workspaceDir, draftId)!;
+    expect(externalImportSha256).toBeDefined();
+    writeRunState(workspaceDir, draftId, withoutField);
+    expect(externalRunImportMarker(workspaceDir, draftId)?.source).toBe("run-journal");
+  }
+
+  test.each(["run state", "journal only before report", "journal only after report"])("terminal-bench-3.0: a full import with ATIF on every judged trial is ready (%s)", async (marker) => {
     const run = await importedTerminalBench30Run(root);
     writeRetainedHarborTrials(run, "task-alpha", 5);
-    const published = await reportAndPublish(run);
+    if (marker === "journal only before report") leaveOnlyJournalMarker(run);
+    await report(run);
+    if (marker === "journal only after report") leaveOnlyJournalMarker(run);
+    const verified = await runVerify(run.context, { draftId: run.draftId });
+    expect(verified.ok, JSON.stringify(verified)).toBe(true);
+    const published = await publishReported(run);
     expect(published.claim.suiteComparability).toEqual({ executionConformance: true, coverage: "full", leaderboardSubmitReady: true });
     expect(published.claim.limitations).not.toContain(notReady("terminal-bench-3.0"));
     // Every trial's config.json and every judged trial's ATIF file, under each arm's job root, and
@@ -214,6 +239,18 @@ describe("leaderboardSubmitReady is re-derived from carried evidence (#4761, #47
     expect(carriedTrialConfigs(published)).toEqual(Array.from({ length: 10 }, () => '{"task":{"name":"task-alpha"}}'));
     expect(bundleFilesNaming(published.bundleDir, run.workspaceDir)).toEqual([]);
     await verifyPublicBundle(published.bundleDir);
+  }, 240_000);
+
+  test("terminal-bench-3.0: Hub export stays ready with the import marker in the journal only", async () => {
+    const run = await importedTerminalBench30Run(root);
+    writeRetainedHarborTrials(run, "task-alpha", 5);
+    leaveOnlyJournalMarker(run);
+    const runSha256 = readRunState(run.workspaceDir, run.draftId)!.runSha256!;
+    const jobName = harborArmJobName(runSha256, "one");
+    const job = join(harborArmJobsDir(run.workspaceDir, runSha256), jobName);
+    writeFileSync(join(job, "result.json"), JSON.stringify({ id: jobName, status: "success", n_total_trials: 5 }));
+    const exported = exportHarborHubPackage(run.context, { draftId: run.draftId, armId: "one" });
+    expect(exported.ok && exported.result.mode, JSON.stringify(exported)).toBe("leaderboard-submit");
   }, 240_000);
 
   test("terminal-bench-3.0: the same run with one judged trial's ATIF file missing is not ready, and publishes with the sentence that says so", async () => {
@@ -247,7 +284,9 @@ describe("leaderboardSubmitReady is re-derived from carried evidence (#4761, #47
     expect(carried).toHaveLength(10);
     expect(carried.every((entry) => /^harbor-job\/(one|two):[a-z0-9-]+__[0-9a-f]{7}\/config\.json$/u.test(entry))).toBe(true);
     const taskName = trialConfigs[0]!.slice(0, trialConfigs[0]!.indexOf("__"));
-    expect(carriedTrialConfigs(published)).toEqual(Array.from({ length: 10 }, () => `{"task":{"name":"${taskName}"}}`));
+    // A driven run states each trial's attempt, which Harbor does not number (#5267).
+    expect(carriedTrialConfigs(published).sort()).toEqual([1, 2, 3, 4, 5].flatMap((attempt) =>
+      Array.from({ length: 2 }, () => `{"attempt":${attempt},"task":{"name":"${taskName}"}}`)));
     expect(bundleFilesNaming(published.bundleDir, run.workspaceDir)).toEqual([]);
     await verifyPublicBundle(published.bundleDir);
   }, 240_000);
@@ -269,6 +308,92 @@ describe("leaderboardSubmitReady is re-derived from carried evidence (#4761, #47
     );
     expect(published.suiteEvidence.files).toEqual([]);
     await verifyPublicBundle(published.bundleDir);
+  }, 240_000);
+});
+
+describe("a driven run's flag is decided by the trials its Matrix judged (#5267)", () => {
+  // Harbor 0.21 numbers no attempt. The observer numbers a task's trials in the order it meets them,
+  // and each cell is judged on the trial it was mapped to. These suffixes are met in the reverse of
+  // their code-point order, so numbering the directories again in that order permutes the cells.
+  const REVERSED = ["zR4kT8w", "q3NdYfK", "Wb8sVcE", "Gm2pQrT", "0Bq7HwA"] as const;
+  const IN_ORDER = [...REVERSED].reverse();
+  const trials = (suffixes: readonly string[], changed: Readonly<Record<number, Partial<ScriptedTrial>>>): ScriptedTrial[] =>
+    suffixes.map((suffix, index) => ({ suffix, atif: true, outcome: "graded", ...changed[index + 1] }));
+
+  function outcomes(run: SuiteRun): string[] {
+    const matrix = parseMatrix(getSealedBytes(run.workspaceDir, readRunState(run.workspaceDir, run.draftId)!.matrixSha256!));
+    return matrix.cells.filter((cell) => cell.armId === "one").sort((a, b) => a.replicate - b.replicate).map((cell) => cell.outcome);
+  }
+
+  async function publishedFlag(run: SuiteRun): Promise<Published> {
+    const published = await reportAndPublish(run);
+    expect(published.claim.suiteComparability).toMatchObject({ executionConformance: true, coverage: "full" });
+    expect(bundleFilesNaming(published.bundleDir, run.workspaceDir)).toEqual([]);
+    // The checker re-derives the claim's section from the carried files and refuses a difference.
+    await verifyPublicBundle(published.bundleDir);
+    return published;
+  }
+
+  const MIXED = ["judged", "judged", "judged", "judged", "unscorable"];
+
+  test("a judged trial without ATIF is not ready, though the unscorable one has it", async () => {
+    const run = await drivenTerminalBench30Run(root, trials(REVERSED, { 1: { atif: false }, 5: { outcome: "ungradeable" } }));
+    expect(outcomes(run)).toEqual(MIXED);
+    const published = await publishedFlag(run);
+    expect(published.claim.suiteComparability?.leaderboardSubmitReady).toBe(false);
+  }, 240_000);
+
+  test("every judged trial with ATIF is ready, though the unscorable one has none", async () => {
+    const run = await drivenTerminalBench30Run(root, trials(REVERSED, { 5: { outcome: "ungradeable", atif: false } }));
+    expect(outcomes(run)).toEqual(MIXED);
+    const published = await publishedFlag(run);
+    expect(published.claim.suiteComparability?.leaderboardSubmitReady).toBe(true);
+    // Each trial states the attempt its cell was judged as: the order the observer met them in.
+    const attempts = published.suiteEvidence.files
+      .filter((file) => file.root === "harbor-job/one" && file.path.endsWith("/config.json"))
+      .map((file) => [file.path.split("/")[0]!, readFileSync(join(published.bundleDir, "records", `${file.sha256}.bin`), "utf8")]);
+    expect(Object.fromEntries(attempts)).toEqual(Object.fromEntries(REVERSED.map((suffix, index) =>
+      [`task-alpha__${suffix}`, `{"attempt":${index + 1},"task":{"name":"task-alpha"}}`])));
+    const exported = exportHarborHubPackage(run.context, { draftId: run.draftId, armId: "one" });
+    expect(exported.ok && exported.result.mode, JSON.stringify(exported)).toBe("leaderboard-submit");
+  }, 240_000);
+
+  test("a cell judged on its follow-up job's trial is ready on that trial, not on the one it superseded", async () => {
+    const run = await drivenTerminalBench30Run(
+      root,
+      trials(IN_ORDER, { 3: { outcome: "timeout", atif: false } }),
+      { suffix: "Hc5vJ2n", atif: true, outcome: "graded" },
+    );
+    expect(outcomes(run)).toEqual(Array(5).fill("judged"));
+    const published = await publishedFlag(run);
+    expect(published.claim.suiteComparability?.leaderboardSubmitReady).toBe(true);
+    // The bundle carries the follow-up trial under its own job's name, and not the superseded one.
+    const paths = published.suiteEvidence.files.filter((file) => file.root === "harbor-job/one").map((file) => file.path);
+    expect(paths.filter((path) => path.includes(`task-alpha__${IN_ORDER[2]}`))).toEqual([]);
+    expect(paths.filter((path) => path.includes("task-alpha__Hc5vJ2n"))).toEqual([
+      expect.stringMatching(/^jinn-[0-9a-f]{24}-one-d2-[0-9a-f]{12}__task-alpha__Hc5vJ2n\/agent\/trajectory\.json$/u),
+      expect.stringMatching(/^jinn-[0-9a-f]{24}-one-d2-[0-9a-f]{12}__task-alpha__Hc5vJ2n\/config\.json$/u),
+    ]);
+    // Each arm's one-trial follow-up judged replicate 3 of the original job.
+    expect(carriedTrialConfigs(published, "__task-alpha__Hc5vJ2n/config.json")).toEqual(
+      Array(2).fill('{"attempt":3,"task":{"name":"task-alpha"}}'),
+    );
+    // The Hub package holds the planned job alone, so it lacks a judged trial: inspection only.
+    const exported = exportHarborHubPackage(run.context, { draftId: run.draftId, armId: "one" });
+    expect(exported.ok && exported.result.mode, JSON.stringify(exported)).toBe("inspection-upload");
+  }, 240_000);
+
+  test("a cell judged on a follow-up trial without ATIF is not ready, though the superseded trial has it", async () => {
+    const run = await drivenTerminalBench30Run(
+      root,
+      trials(IN_ORDER, { 1: { outcome: "timeout" } }),
+      { suffix: "Hc5vJ2n", atif: false, outcome: "graded" },
+    );
+    expect(outcomes(run)).toEqual(Array(5).fill("judged"));
+    const published = await publishedFlag(run);
+    expect(published.claim.suiteComparability?.leaderboardSubmitReady).toBe(false);
+    const exported = exportHarborHubPackage(run.context, { draftId: run.draftId, armId: "one" });
+    expect(exported.ok && exported.result.mode, JSON.stringify(exported)).toBe("inspection-upload");
   }, 240_000);
 });
 
