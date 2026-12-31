@@ -9,8 +9,8 @@
  * service Safe an operator already has, which is why `readCeremonyChainCustody` refuses rather than
  * bootstrapping when that identity is absent.
  *
- * The CLI injects all of this as deps, so the command's own tests never decrypt a keystore or open
- * a socket; this module is the production wiring behind those seams.
+ * The CLI injects these dependencies, so tests can use a temporary keystore while substituting
+ * local fixtures for every chain call.
  */
 
 import { createPublicClient, createWalletClient, http, type PublicClient } from 'viem';
@@ -27,7 +27,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { FleetStateStore, STATE_FILE } from './store.js';
 import { decryptMnemonic, walletPrivateKeyAtIndex } from './wallet.js';
 import { SAFE_ABI } from '../contracts/abis.js';
-import { isOperationalServiceStep } from './types.js';
+import { isOperationalServiceStep, type FleetState } from './types.js';
 import {
   createBaseSepoliaFinalizedAnchorClient,
   createViemBaseSepoliaReadClients,
@@ -58,6 +58,12 @@ function publicClientFor(rpcUrl?: string): PublicClient {
   }) as PublicClient;
 }
 
+/** An index can be reused. Prefer the current service and never offer two signers for one index. */
+function retiredCustodies(state: FleetState) {
+  const active = new Set(state.services.map(({ index }) => index));
+  return (state.retired_custodies ?? []).filter(({ index }) => !active.has(index));
+}
+
 /**
  * Reads the agent EOA and service Safe from `earning_state.json`. No password and no key material:
  * this runs on the ceremony's read-only plan path, so an operator can see exactly which identity a
@@ -66,6 +72,7 @@ function publicClientFor(rpcUrl?: string): PublicClient {
 export async function readCeremonyChainCustody(input: {
   readonly dir: string;
   readonly serviceIndex?: number;
+  readonly rotation?: boolean;
 }): Promise<CeremonyChainCustody> {
   const store = new FleetStateStore(earningDirFor(input.dir));
   const state = await store.tryLoadExisting();
@@ -80,9 +87,12 @@ export async function readCeremonyChainCustody(input: {
       `no earning state at ${earningDirFor(input.dir)}; run \`jinn bootstrap\` before the ceremony`,
     );
   }
-  const service = input.serviceIndex === undefined
+  const active = input.serviceIndex === undefined
     ? state.services.find((candidate) => isOperationalServiceStep(candidate.step) && candidate.safe_address !== null)
     : state.services.find((candidate) => candidate.index === input.serviceIndex);
+  const service = active ?? (input.rotation
+    ? retiredCustodies(state).find((candidate) => input.serviceIndex === undefined || candidate.index === input.serviceIndex)
+    : undefined);
   if (service === undefined) {
     throw new CeremonyCustodyError(
       input.serviceIndex === undefined
@@ -101,13 +111,13 @@ export async function readCeremonyChainCustody(input: {
 }
 
 /**
- * Every service `readCeremonyChainCustody` accepts by index, whatever step it is at: the account that
- * vouched for a binding is the only one that can revoke it, also once its service has stopped earning
- * (#5425). Reads `earning_state.json` alone, as that does.
+ * Every service whose agent EOA can revoke a binding, including retired vouchers (#5485).
+ * The plan reads only public addresses. Opening each signing session checks the keystore.
  */
 export async function listCeremonyChainCustodies(input: { readonly dir: string }): Promise<readonly CeremonyChainCustody[]> {
   const state = await new FleetStateStore(earningDirFor(input.dir)).tryLoadExisting();
-  return (state?.services ?? []).flatMap(({ index, agent_address: agentEoa, safe_address: safeAddress }) => (
+  if (state === null) return [];
+  return [...state.services, ...retiredCustodies(state)].flatMap(({ index, agent_address: agentEoa, safe_address: safeAddress }) => (
     safeAddress === null || safeAddress.length === 0
       ? []
       : [{ serviceIndex: index, agentEoa: agentEoa as `0x${string}`, safeAddress: safeAddress as `0x${string}` }]));
@@ -158,11 +168,12 @@ export interface CeremonyAnchorSession {
 export async function openCeremonyAnchorSession(input: {
   readonly dir: string;
   readonly serviceIndex: number;
+  readonly rotation?: boolean;
   readonly password: string;
   readonly anchorTarget: `0x${string}`;
   readonly rpcUrl?: string;
 }): Promise<CeremonyAnchorSession> {
-  const custody = await readCeremonyChainCustody({ dir: input.dir, serviceIndex: input.serviceIndex });
+  const custody = await readCeremonyChainCustody(input);
   const store = new FleetStateStore(earningDirFor(input.dir));
   let mnemonic: string;
   try {

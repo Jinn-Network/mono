@@ -33,6 +33,10 @@ import {
   type CeremonyCommandDeps,
 } from '../../src/cli/commands/ceremony.js';
 import type { CommandContext } from '../../src/cli/command.js';
+import { listCeremonyChainCustodies, openCeremonyAnchorSession, readCeremonyChainCustody } from '../../src/earning/ceremony-custody.js';
+import { FleetStateStore, STATE_FILE } from '../../src/earning/store.js';
+import { createDefaultFleetState, createDefaultServiceState } from '../../src/earning/types.js';
+import { encryptMnemonic, generateMnemonic, walletPrivateKeyAtIndex } from '../../src/earning/wallet.js';
 import { ROLE_SETS, orderedRolesForSet, type RoleSetName } from '../../src/cli/commands/native-requester.js';
 import { openNativeTrustCatalog } from '../../src/daemon/native-trust-catalog.js';
 import { openRoleIdentitySet, type NativeRoleIdentityRole } from '../../src/daemon/role-identities.js';
@@ -3050,8 +3054,8 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       expect(String(refusal.message)).toContain(`cannot revoke the retiring bindings in ${h.catalogPath}`);
       expect(String(refusal.hint)).toContain('refuses before anything is minted or anchored');
       expect(String(refusal.message)).toContain(`${didPkh(84532, agentAccount.address)} vouched for ${SOLVER_ROLES.length} of them, and no earning service in`);
-      expect(String(refusal.hint)).toContain(`keep a copy of ${join(h.dir, 'earning', 'earning_state.json')} as it is now`);
-      expect(String(refusal.hint)).toContain('put the copy you kept back before you start the daemon');
+      expect(String(refusal.hint)).toContain('retired before');
+      expect(String(refusal.hint)).not.toContain('add to its services');
       expect(String(refusal.hint)).toContain(`move ${h.catalogPath} aside`);
       expect(refusal.details).toMatchObject({ state: 'voucher-not-here', bindings: [{ catalogPath: h.catalogPath }] });
     }
@@ -3255,6 +3259,55 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       const retiredStore = config(h).identityStores.solver!;
       return { h, second, retiredStore, retiredKeys: await solverKeysIn(retiredStore) };
     }
+
+    it('revokes with a retired service without putting it back in the fleet', async () => {
+      const h = harness();
+      const mnemonic = generateMnemonic();
+      const retiring = privateKeyToAccount(walletPrivateKeyAtIndex(mnemonic, 72));
+      const active = privateKeyToAccount(walletPrivateKeyAtIndex(mnemonic, 73));
+      h.useServices(retiring, active);
+      const store = new FleetStateStore(join(h.dir, 'earning'));
+      await store.save({
+        ...createDefaultFleetState('base-sepolia'),
+        services: [retiring, active].map(({ address }, i) => ({
+          ...createDefaultServiceState(72 + i, address), safe_address: SAFE, step: 'complete',
+        })),
+      });
+      h.deps.readChainCustody = readCeremonyChainCustody;
+      h.deps.listChainCustodies = listCeremonyChainCustodies;
+      expect((await run(h, [
+        'init', '--dir', h.dir, '--role-sets', 'requester,solver', '--authority-store', h.authorityStore, '--execute',
+      ])).kind).toBe('ceremony_init_complete');
+      const retiredKeys = await solverKeysIn(config(h).identityStores.solver!);
+
+      // Both fleet retire and scale down drop the service through this store operation.
+      await store.removeService(72);
+      const statePath = join(store.dir, STATE_FILE);
+      const state = readFileSync(statePath);
+      expect((await store.load()).services.map(({ index }) => index)).toEqual([73]);
+      expect((await readCeremonyChainCustody({ dir: h.dir })).serviceIndex).toBe(73);
+      await expect(readCeremonyChainCustody({ dir: h.dir, serviceIndex: 72 })).rejects.toThrow('no service');
+
+      // Use the production keystore check and signer. Only the chain calls stay in the harness.
+      const simulated = h.deps.openAnchorSession;
+      h.deps.openAnchorSession = async (input) => {
+        const { signMessage } = await openCeremonyAnchorSession(input);
+        return { ...await simulated(input), signMessage };
+      };
+      expect(String((await run(h, rotateArgv(h))).hint)).toContain('Re-run with --service-index 72');
+      const argv = rotateArgv(h, ['--service-index', '72', '--execute']);
+      await store.saveMnemonicKeystore(await encryptMnemonic(generateMnemonic(), PASSWORD));
+      const unchanged = unchangedBy(h, [h.catalogPath]);
+      await expect(run(h, argv)).rejects.toThrow('does not match');
+      unchanged();
+
+      await store.saveMnemonicKeystore(await encryptMnemonic(mnemonic, PASSWORD));
+      expect(await run(h, argv)).toMatchObject({
+        kind: 'ceremony_rotate_complete', revocationAgentEoa: retiring.address,
+      });
+      expect(revokedIn(h.catalogPath, retiredKeys)).toEqual(all(true));
+      expect(readFileSync(statePath)).toEqual(state);
+    });
 
     it('revokes in each catalog with the service that vouched there, and sends every anchor from the one the run names', async () => {
       const { h, second, retiredStore, retiredKeys } = await joinedUnderAnotherService();

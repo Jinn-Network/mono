@@ -417,10 +417,18 @@ export class FleetStateStore {
   /** Remove one service row by its persisted `index` (not array offset). */
   async removeService(index: number): Promise<FleetState> {
     const current = await this.load();
-    const next = current.services.filter(s => s.index !== index);
-    if (next.length === current.services.length) {
+    const service = current.services.find(s => s.index === index);
+    if (service === undefined) {
       throw new Error(`Service at index ${index} not found in state`);
     }
-    return this.save({ ...current, services: next });
+    // Both retire and scale down come through here. Save only what rotate needs to find the
+    // original voucher, in the same atomic write that takes the service out of the fleet.
+    if (service.safe_address) {
+      current.retired_custodies = [
+        ...(current.retired_custodies ?? []).filter(entry => entry.index !== index),
+        { index, agent_address: service.agent_address, safe_address: service.safe_address },
+      ];
+    }
+    return this.save({ ...current, services: current.services.filter(s => s.index !== index) });
   }
 }

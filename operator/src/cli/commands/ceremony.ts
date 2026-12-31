@@ -235,9 +235,10 @@ export interface CeremonyCommandDeps {
   readChainCustody(input: {
     readonly dir: string;
     readonly serviceIndex?: number;
+    readonly rotation?: boolean;
   }): Promise<CeremonyChainCustody>;
   /**
-   * The custody of every earning service `readChainCustody` would return for its index. Only the account
+   * Every current and retired service whose agent EOA can sign a revocation. Only the account
    * that vouched for a binding can revoke it, so `rotate` finds each voucher among these (#5425).
    */
   listChainCustodies(input: { readonly dir: string }): Promise<readonly CeremonyChainCustody[]>;
@@ -255,6 +256,7 @@ export interface CeremonyCommandDeps {
   openAnchorSession(input: {
     readonly dir: string;
     readonly serviceIndex: number;
+    readonly rotation?: boolean;
     readonly password: string;
     readonly anchorTarget: `0x${string}`;
     readonly rpcUrl?: string;
@@ -2832,7 +2834,7 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
   /** Every earning service, this run's first. Each can sign the revocation of what its agent EOA vouched for. */
   let services: readonly CeremonyChainCustody[];
   try {
-    custody = await deps.readChainCustody({ dir, ...(serviceIndex === undefined ? {} : { serviceIndex }) });
+    custody = await deps.readChainCustody({ dir, rotation: true, ...(serviceIndex === undefined ? {} : { serviceIndex }) });
     services = [custody, ...(await deps.listChainCustodies({ dir })).filter((service) => service.serviceIndex !== custody.serviceIndex)];
   } catch (cause) {
     return invalid(
@@ -3274,12 +3276,9 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
       message,
       hint: 'A role binding is revoked only by the account that vouched for it. rotate signs each revocation with the earning '
         + 'service whose agent EOA did, and refuses before anything is minted or anchored rather than leave the keys bound '
-        + 'in one catalog. Where no earning service has that agent EOA (`jinn fleet retire` drops the service it retires), stop '
-        + `the daemon, keep a copy of ${join(dir, 'earning', 'earning_state.json')} as it is now, and add to its services the entry `
-        + 'of that service from an earlier copy of the file. Re-run rotate until it completes, then put the copy you kept back '
-        + 'before you start the daemon or run any other jinn command: with that entry in the file, the daemon would stake the '
-        + 'retired service again. Where the reason is another one, it names what is wrong with that catalog: repair it, or '
-        + 'replace it with a sound copy.'
+        + 'in one catalog. Check the operator directory and keystore. A service retired before the fleet began recording '
+        + 'retired vouchers needs a backup of its original custody. Do not put it back in the fleet. If the catalog is '
+        + 'damaged, repair it or restore a sound copy.'
         + (aside.length === 0
           ? ''
           : ` To rotate in the other catalogs first, move ${aside.join(' and ')} aside: rotate then goes on without it, `
@@ -3525,6 +3524,7 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
       sessions.set(index, await deps.openAnchorSession({
         dir,
         serviceIndex: index,
+        rotation: true,
         password: password.password,
         anchorTarget: (anchorTargetRaw as `0x${string}` | undefined) ?? custody.agentEoa,
         ...(rpcUrl === undefined ? {} : { rpcUrl }),
@@ -4085,9 +4085,11 @@ Status:
   by catalog, and a re-run waits on it. rotate binds no replacement in those catalogs.
   The plan names each one and counts its anchor. Only the account that vouched for a binding can revoke
   it, and different agent EOAs can have vouched in different catalogs, as when init and join ran under
-  different earning services. rotate signs each revocation with the service in the earning state whose
-  agent EOA vouched for the bindings it names, one revocation and one anchor for each such EOA in a
-  catalog. The service the run names sends every anchor, so the others sign and need no gas. The plan
+  different earning services. rotate signs each revocation with the agent EOA that vouched for the
+  bindings it names, one revocation and one anchor for each such EOA in a catalog. Fleet retire and
+  scale down keep the index, agent EOA and Safe outside the live services for this purpose. Services
+  retired before this information was recorded still need an earlier backup.
+  The service the run names sends every anchor, so the others sign and need no gas. The plan
   and the completion name them. Before anything is minted or anchored, rotate opens the key of every
   service that signs, refuses (voucher-not-here) when no service in the earning state vouched for a
   retiring binding in one of the catalogs, naming the catalog, the voucher and what to do, and refuses
@@ -4188,9 +4190,10 @@ Options (a flag marked "<verbs> only" is taken by those verbs alone, and any oth
   --anchor-target <address>  init, join and rotate only: address the anchor calldata is sent to
                              (default: this operator's own EOA)
   --service-index <n>        init, join and rotate only: which earning service supplies the EOA and
-                             Safe (default: the primary). rotate binds the replacement keys and sends
-                             every anchor with it, and signs each revocation with the service whose
-                             agent EOA vouched for the bindings.
+                             Safe (default: the primary). Only rotate can use a recorded retired
+                             service. It defaults to one if there is no operational service. The
+                             selected service binds the replacements and sends every anchor. Each
+                             revocation is signed by the agent EOA that vouched for those bindings.
   --finality-timeout-ms <n>  init, join and rotate only: how long to wait for the finalized tag
                              (default 2700000, i.e. 45 min)
   --resubmit-anchor          rotate only: send a fresh anchor for each act an unfinished rotation
