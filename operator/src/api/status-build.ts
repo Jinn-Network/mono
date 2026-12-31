@@ -7,6 +7,7 @@ import {
   isStakedLikeServiceStep,
   type FleetState,
 } from '../earning/types.js';
+import { BASE_ONBOARDING_CLOSED } from '../earning/base-onboarding.js';
 import { displayFleetServiceIndex } from '../earning/fleet-display-index.js';
 import type { EarningMigrationArchive } from '../earning/store.js';
 import type { PortfolioV0Status } from './portfolio-v0-build.js';
@@ -128,6 +129,8 @@ export interface GatheredStatusRaw {
   /** Resolved daily burn estimate for runway (wei string). */
   masterDailyEstimateWei: string;
   minMasterEthWei?: string;
+  /** Base operator guidance, keyed by saved service index. Only jinn fleet verifies stakes. */
+  baseStaking?: { closed: boolean; refusals: Record<number, string> };
   /** L1 (Ethereum Sepolia) master native balance for the L1 gas-runway warning (#1296). */
   l1Master?: { address: string | null; balanceWei?: string; error?: string };
   /** Minimum L1 master ETH floor (wei string). Absent ⇒ no l1MasterGas runway. */
@@ -280,10 +283,50 @@ function buildEarningsHint(raw: GatheredStatusRaw, fleetSum: StatusV1Response['f
   if (raw.hintsScope === 'sqlite_only') {
     return 'Fleet and on-chain earnings hints omitted in API-only mode.';
   }
+  if (raw.baseStaking?.closed) return BASE_ONBOARDING_CLOSED;
   if (!fleetSum.loaded || fleetSum.services.length === 0) {
     return 'No fleet services in local state — earnings accrue after staking completes.';
   }
   return 'On-chain staking reward queue is reported by `jinn rewards`, not /v1/status.';
+}
+
+export const BASE_GAS_WARNING =
+  'Master ETH is low for existing services. Run `jinn fleet` to check their stakes. Base mainnet onboarding is closed.';
+
+export function fleetActions(raw: GatheredStatusRaw): string[] {
+  const actions: string[] = [];
+  const fleet = raw.fleet;
+  if (raw.baseStaking?.closed) actions.push(BASE_ONBOARDING_CLOSED);
+  if (!fleet) {
+    if (!raw.baseStaking) actions.push('Run bootstrap (`jinn run` with JINN_PASSWORD) to create fleet and staking state.');
+  } else {
+    if (!fleet.master_address && !raw.baseStaking?.closed) {
+      actions.push('Complete earning bootstrap so master_address is recorded.');
+    }
+    for (const s of fleet.services) {
+      if (raw.baseStaking?.refusals[s.index]) continue;
+      if (s.error) {
+        actions.push(`Service ${s.index}: ${s.error}`);
+      }
+      if (!isOperationalServiceStep(s.step)) {
+        actions.push(`Resume service ${s.index}: local step "${s.step}" — re-run jinn run.`);
+      } else if (s.step === 'safe_binding_pending') {
+        actions.push(`Service ${s.index}: identity binding pending; daemon will retry setAgentWallet on next bootstrap.`);
+      }
+    }
+  }
+
+  if (raw.master.address && raw.minMasterEthWei && raw.master.balanceWei !== undefined) {
+    try {
+      const bal = BigInt(raw.master.balanceWei);
+      const min = BigInt(raw.minMasterEthWei);
+      if (bal < min) {
+        actions.push(raw.baseStaking ? BASE_GAS_WARNING : 'Fund master EOA with more ETH for gas (below configured minimum).');
+      }
+    } catch { /* ignore */ }
+  }
+
+  return actions;
 }
 
 function buildNextActions(raw: GatheredStatusRaw, fleetSum: StatusV1Response['fleet']): string[] {
@@ -299,31 +342,7 @@ function buildNextActions(raw: GatheredStatusRaw, fleetSum: StatusV1Response['fl
     actions.push('Restore RPC access (check rpcUrl / network) for live balances and rewards.');
   }
 
-  if (!fleetSum.loaded) {
-    actions.push('Run bootstrap (`jinn run` with JINN_PASSWORD) to create fleet and staking state.');
-  } else {
-    if (!raw.fleet?.master_address) {
-      actions.push('Complete earning bootstrap so master_address is recorded.');
-    }
-    for (const s of raw.fleet?.services ?? []) {
-      if (s.error) {
-        actions.push(`Service ${s.index}: ${s.error}`);
-      }
-      if (!isOperationalServiceStep(s.step)) {
-        actions.push(`Resume service ${s.index}: local step "${s.step}" — re-run jinn run.`);
-      } else if (s.step === 'safe_binding_pending') {
-        actions.push(`Service ${s.index}: identity binding pending; daemon will retry setAgentWallet on next bootstrap.`);
-      }
-    }
-  }
-
-  if (raw.master.address && raw.minMasterEthWei && raw.master.balanceWei !== undefined) {
-    const bal = BigInt(raw.master.balanceWei);
-    const min = BigInt(raw.minMasterEthWei);
-    if (bal < min) {
-      actions.push('Fund master EOA with more ETH for gas (below configured minimum).');
-    }
-  }
+  actions.push(...fleetActions(raw));
 
   const daily = BigInt(raw.masterDailyEstimateWei);
   if (
@@ -336,7 +355,7 @@ function buildNextActions(raw: GatheredStatusRaw, fleetSum: StatusV1Response['fl
     const excess = bal > min ? bal - min : 0n;
     const days = excess / daily;
     if (days < 3n && raw.rpc.ok) {
-      actions.push('Master ETH runway is low; top up the master wallet soon.');
+      actions.push(raw.baseStaking ? BASE_GAS_WARNING : 'Master ETH runway is low; top up the master wallet soon.');
     }
   }
 
@@ -381,7 +400,7 @@ export function assembleStatusV1(raw: GatheredStatusRaw): StatusV1Response {
   const mode: 'full' | 'sqlite_only' = raw.hintsScope === 'sqlite_only' ? 'sqlite_only' : 'full';
   const claimedRewardsWei = sumClaimedRewardsWei(raw);
   const runway =
-    raw.master.balanceWei !== undefined
+    raw.master.balanceWei !== undefined && (!raw.baseStaking || raw.minMasterEthWei !== undefined)
       ? computeRunwayDaysExcess(
           BigInt(raw.master.balanceWei),
           raw.minMasterEthWei !== undefined ? BigInt(raw.minMasterEthWei) : undefined,

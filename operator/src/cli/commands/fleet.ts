@@ -2,7 +2,7 @@ import type { CommandContext, CommandModule } from '../command.js';
 import { COMMON_FLAGS, parseCommandArgs } from '../command.js';
 import { emitResult } from '../output.js';
 import { emitEnvelope } from '../../errors/envelope.js';
-import { gatherIntrospectionRaw as defaultGatherIntrospectionRaw } from '../introspection-context.js';
+import { gatherFleetRaw as defaultGatherIntrospectionRaw } from '../introspection-context.js';
 import { assembleFleetV1 as defaultAssembleFleetV1 } from '../../api/fleet-build.js';
 import type { FleetV1Response } from '../../api/fleet-build.js';
 
@@ -23,6 +23,9 @@ function humanFleet(payload: FleetV1Response): string {
     lines.push(
       `${String(s.index).padEnd(2)} ${s.step.padEnd(13)} ${String(s.serviceId ?? '-').padEnd(9)} ${s.wallets.agent.balances[0]?.amountWei ?? '0'} ${s.wallets.multisig.balances[0]?.amountWei ?? '0'} ${s.wallets.multisig.balances[1]?.amountWei ?? '0'} ${String(s.staking.staked).padEnd(6)} ${s.activity.lastEventAt ?? '-'}`,
     );
+    if (s.attention?.category === 'base_staking' || s.attention?.kind === 'low_gas') {
+      lines.push(`  ${s.attention.hint}`);
+    }
   }
   return lines.join('\n');
 }

@@ -5,6 +5,7 @@
  * Slices GatheredStatusRaw (same source as /v1/status) into per-service detail.
  */
 
+import { BASE_ONBOARDING_CLOSED } from '../earning/base-onboarding.js';
 import type { GatheredStatusRaw } from './status-build.js';
 import { isOperationalServiceStep, isStakedLikeServiceStep, type ServiceState } from '../earning/types.js';
 import { displayFleetServiceIndex } from '../earning/fleet-display-index.js';
@@ -57,6 +58,15 @@ function computeAttention(
   raw: GatheredStatusRaw,
   isFirstService: boolean,
 ): FleetV1Service['attention'] {
+  const refusal = raw.baseStaking?.refusals[svc.index];
+  if (refusal) {
+    return {
+      kind: refusal === BASE_ONBOARDING_CLOSED ? 'stake_missing' : 'reconcile_needed',
+      category: 'base_staking',
+      hint: refusal,
+      exampleCli: 'jinn status --detail',
+    };
+  }
   if (
     isFirstService &&
     raw.minMasterEthWei &&
@@ -65,8 +75,10 @@ function computeAttention(
   ) {
     return {
       kind: 'low_gas',
-      hint: 'Master wallet ETH below minimum. Top it up to continue.',
-      exampleCli: 'jinn fund-requirements --json',
+      hint: raw.baseStaking
+        ? 'Master wallet ETH is low for this existing service.'
+        : 'Master wallet ETH below minimum. Top it up to continue.',
+      exampleCli: raw.baseStaking ? 'jinn balance --json' : 'jinn fund-requirements --json',
     };
   }
   if (svc.error) {
@@ -101,12 +113,14 @@ function computeAttention(
 export function assembleFleetV1(raw: GatheredStatusRaw): FleetV1Response {
   const fleet = raw.fleet;
   const network: 'testnet' | 'mainnet' =
-    fleet?.chain === 'base' ? 'mainnet' : 'testnet';
+    raw.baseStaking || fleet?.chain === 'base' ? 'mainnet' : 'testnet';
   const masterAddress = fleet?.master_address ?? raw.master.address ?? '0x';
 
-  const services = (fleet?.services ?? []).map((svc, i) => {
+  const firstEligible = fleet?.services.find(s => !raw.baseStaking?.refusals[s.index]);
+  const services = (fleet?.services ?? []).map((svc) => {
     const di = displayFleetServiceIndex(svc);
     const per = raw.perServiceActivity?.[di];
+    const refusal = raw.baseStaking?.refusals[svc.index];
     return {
     index: di,
     step: svc.step,
@@ -125,14 +139,18 @@ export function assembleFleetV1(raw: GatheredStatusRaw): FleetV1Response {
       },
     },
     staking: {
-      staked: isStakedLikeServiceStep(svc.step),
+      // A mined stake can precede the local marker. On an inconclusive
+      // read retain the saved value alongside the retry hint.
+      staked: raw.baseStaking && !refusal
+        ? true
+        : refusal !== BASE_ONBOARDING_CLOSED && isStakedLikeServiceStep(svc.step),
       sinceBlock: null,
     },
     activity: {
       lastEventAt: per?.lastEventAt ?? null,
       counts: per?.counts ?? {},
     },
-    attention: computeAttention(svc, raw, i === 0),
+    attention: computeAttention(svc, raw, svc === firstEligible),
   };
   });
 
