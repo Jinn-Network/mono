@@ -77,6 +77,7 @@ describe("venue state database", () => {
       ALTER TABLE submission_scopes DROP COLUMN posting_intent_key;
       ALTER TABLE submission_scopes DROP COLUMN legacy_scope_unrecoverable;
     `);
+    old.db.exec("ALTER TABLE tx_submissions DROP COLUMN send_failure");
     old.db.exec("ALTER TABLE tx_submissions DROP COLUMN prior_tx_hashes");
     old.db.exec("ALTER TABLE tx_submissions DROP COLUMN raw_transaction");
     old.db.exec("DROP TABLE scanned_block_hashes");
@@ -101,6 +102,7 @@ describe("venue state database", () => {
     old.db.prepare(
       "INSERT INTO tx_submissions (chain_id, from_address, nonce, tx_hash, submitted_at_ms) VALUES (?,?,?,?,?)",
     ).run(84532, "0xfrom", 7, "0xhash", 1);
+    old.db.exec("ALTER TABLE tx_submissions DROP COLUMN send_failure");
     old.db.exec("ALTER TABLE tx_submissions DROP COLUMN prior_tx_hashes");
     old.db.exec("ALTER TABLE tx_submissions DROP COLUMN raw_transaction");
     old.db.prepare("UPDATE venue_state_metadata SET schema_version = 5 WHERE singleton = 1").run();
@@ -112,6 +114,23 @@ describe("venue state database", () => {
         .toMatchObject({ schema_version: VENUE_STATE_SCHEMA_VERSION });
       expect(migrated.db.prepare("SELECT nonce, tx_hash, prior_tx_hashes, raw_transaction FROM tx_submissions").all())
         .toEqual([{ nonce: 7, tx_hash: "0xhash", prior_tx_hashes: null, raw_transaction: null }]);
+    } finally { migrated.close(); }
+  });
+
+  test("migrates v6 without changing the saved bytes or earlier hashes", () => {
+    const old = openVenueState(path);
+    old.db.exec("ALTER TABLE tx_submissions DROP COLUMN send_failure");
+    old.db.prepare(
+      "INSERT INTO tx_submissions (chain_id, from_address, nonce, tx_hash, prior_tx_hashes, raw_transaction, submitted_at_ms)"
+      + " VALUES (?,?,?,?,?,?,?)",
+    ).run(84532, "0xfrom", 7, "0xhash", "0xprior", "0xsigned", 1);
+    old.db.prepare("UPDATE venue_state_metadata SET schema_version = 6 WHERE singleton = 1").run();
+    old.close();
+
+    const migrated = openVenueState(path);
+    try {
+      expect(migrated.db.prepare("SELECT tx_hash, prior_tx_hashes, raw_transaction, send_failure FROM tx_submissions").all())
+        .toEqual([{ tx_hash: "0xhash", prior_tx_hashes: "0xprior", raw_transaction: "0xsigned", send_failure: null }]);
     } finally { migrated.close(); }
   });
 

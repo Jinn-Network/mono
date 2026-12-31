@@ -44,7 +44,7 @@ beforeEach(() => {
 afterEach(() => { state.close(); rmSync(root, { recursive: true, force: true }); });
 
 /** One process: its own lock holder over the shared state file. */
-function startProcess(maxCostWei?: bigint) {
+function startProcess(cap?: bigint | ((request: SafeBroadcastRequest) => bigint)) {
   return createSafeBroadcaster({
     chainId: CHAIN_ID,
     safeAddress: SAFE,
@@ -53,7 +53,8 @@ function startProcess(maxCostWei?: bigint) {
     ledger: createSubmissionLedger(state),
     lock: createBroadcastLock(state, { now: chain.now, sleep: chain.sleep }),
     options: {
-      now: chain.now, sleep: chain.sleep, ...(maxCostWei === undefined ? {} : { maxCostWei: () => maxCostWei }),
+      now: chain.now, sleep: chain.sleep,
+      maxCostWei: typeof cap === "bigint" ? () => cap : cap,
     },
   });
 }
@@ -116,6 +117,7 @@ describe("a restart with a transaction in flight", () => {
     expect(chain.writeCount()).toBe(2);
     expect(second!.args).toEqual(first!.args);
     expect(second!.nonce).toBe(first!.nonce);
+    expect(second!.gas).toBe(first!.gas);
     expect(second!.maxFeePerGas! * 100n).toBeGreaterThanOrEqual(first!.maxFeePerGas! * 115n);
     expect(chain.minedTxHashes()).toEqual([second!.hash]);
     expect(receipt.txHash).toBe(second!.hash);
@@ -153,11 +155,127 @@ describe("a restart with a transaction in flight", () => {
   test("a stuck transaction is not sent again above its operation's cost cap", async () => {
     await die(CLAIM, "send");
 
-    const failure = await startProcess(21_000_000_000_000n).execute(CLAIM).catch((error: unknown) => error);
+    const failure = await startProcess(20_999_999_999_999n).execute(CLAIM).catch((error: unknown) => error);
 
     expect(failure).toBeInstanceOf(SenderBusyError);
     expect((failure as Error).cause).toMatchObject({ message: expect.stringContaining("exceeds configured cap") });
     expect(chain.writeCount()).toBe(1);
+  });
+});
+
+const firstRow = () => createSubmissionLedger(state).get({ chainId: CHAIN_ID, from: chain.from, nonce: 0 });
+
+describe("settling a previous attempt", () => {
+  test("a definitive rejection is never sent as a side effect of another operation", async () => {
+    chain.failNextWriteWith(new Error("insufficient funds"));
+    await expect(startProcess().execute(CLAIM)).rejects.toThrow(/insufficient funds/u);
+    await chain.sleep(STALE_MS);
+    const receipt = await startProcess().execute(VERDICT);
+    expect(chain.submittedNonces()).toEqual([0, 0]);
+    expect(chain.minedTxHashes()).toEqual([receipt.txHash]);
+    expect(chain.lastWrite()?.args[2]).toBe(VERDICT.data);
+  });
+
+  test("a refused replacement keeps the predecessor's hash and signed bytes until it mines", async () => {
+    await die(CLAIM, "receipt");
+    const original = firstRow()!;
+    chain.failNextWriteWith(new Error("insufficient funds"));
+    await expect(startProcess().execute(CLAIM)).rejects.toThrow(SenderBusyError);
+    expect(chain.writeCount()).toBe(2);
+    expect(firstRow()).toMatchObject({ txHash: original.txHash, rawTransaction: original.rawTransaction });
+    chain.resumeMining();
+    expect((await startProcess().execute(CLAIM)).txHash).toBe(original.txHash);
+    expect(chain.writeCount()).toBe(2);
+  });
+
+  test("a lost send at the exact cap reuses the signed bytes before another operation", async () => {
+    await die(CLAIM, "send", "lost");
+    const original = firstRow()!;
+    chain.resumeMining();
+    const cap = 21_000_000_000_000n;
+    await expect(startProcess(cap - 1n).execute(VERDICT)).rejects.toThrow(SenderBusyError);
+    expect(chain.writeCount()).toBe(0);
+    const verdict = await startProcess(cap).execute(VERDICT);
+    expect(chain.minedTxHashes()).toEqual([original.txHash, verdict.txHash]);
+    expect(chain.submittedNonces()).toEqual([0, 1]);
+    expect(firstRow()?.rawTransaction).toBe(original.rawTransaction);
+  });
+
+  test.for([0n, 1n])("the original operation controls the bump at the fee boundary minus %s wei", async (delta) => {
+    await die(CLAIM, "receipt");
+    const original = firstRow()!;
+    chain.resumeMining(STALE_MS + 5_000);
+    const bumpCap = 21_000n * 1_150_000_000n - delta;
+    const process = startProcess((request) => request.logicalTx === CLAIM.logicalTx ? bumpCap : 21_000_000_000_000n);
+    await process.execute(VERDICT);
+    const [first, retry] = chain.writes();
+    expect(retry!.gas).toBe(first!.gas);
+    expect(retry!.maxFeePerGas).toBe(delta === 0n ? 1_150_000_000n : 1_000_000_000n);
+    if (delta === 1n) expect(retry!.hash).toBe(original.txHash);
+    expect(chain.submittedNonces()).toEqual([0, 0, 1]);
+  });
+
+  test.for([
+    { field: "inner target", request: { ...CLAIM, to: "0x3333333333333333333333333333333333333333" as Address } },
+    { field: "operation", request: { ...CLAIM, operation: 1 as const } },
+    { field: "logical ID", request: { ...CLAIM, logicalTx: "another claim" } },
+  ])("a different $field cannot adopt the earlier receipt", async ({ request }) => {
+    await die(CLAIM, "receipt");
+    chain.resumeMining();
+    const receipt = await startProcess().execute(request);
+    expect(receipt.txHash).not.toBe(firstRow()?.txHash);
+    expect(chain.submittedNonces()).toEqual([0, 1]);
+    expect((await startProcess().execute(CLAIM)).txHash).toBe(firstRow()?.txHash);
+  });
+
+  test.for([0, REPLICA_LAG_MS])("a delayed verdict receipt after %i ms of errors never permits a duplicate", async (errors) => {
+    await die(VERDICT, "receipt");
+    chain.resumeMining();
+    chain.delayReceipts(LEASE_MS + REPLICA_LAG_MS + 5_000, errors === 0 ? 0 : LEASE_MS + errors);
+    await expect(startProcess().execute(VERDICT)).rejects.toThrow(SenderBusyError);
+    expect(firstRow()?.resolvedAtMs).toBeUndefined();
+    await chain.sleep(5_000);
+    const receipt = await startProcess().execute(VERDICT);
+    expect(chain.minedTxHashes()).toEqual([receipt.txHash]);
+    expect(chain.writeCount()).toBe(1);
+  });
+
+  test("an occupied nonce stays blocked after restart even when estimates rise and the pool is hidden", async () => {
+    chain.hidePool();
+    chain.failNextWriteWith(new Error("replacement transaction underpriced"));
+    await expect(startProcess().execute(CLAIM)).rejects.toThrow(SenderBusyError);
+    chain.setFeeEstimate(5_000_000_000n);
+    state.close();
+    state = openVenueState(join(root, "venue.db"));
+    await chain.sleep(STALE_MS * 2);
+    await expect(startProcess().execute(VERDICT)).rejects.toThrow(SenderBusyError);
+    expect(chain.writeCount()).toBe(1);
+    chain.mineForeignUpTo(1);
+    await startProcess().execute(CLAIM);
+    expect(chain.submittedNonces()).toEqual([0, 1]);
+  });
+
+  test("a refused fee bump blocks any further bid while its predecessor may still mine", async () => {
+    await die(CLAIM, "receipt");
+    const original = firstRow()!;
+    chain.failNextWriteWith(new Error("replacement fee too low"));
+    await expect(startProcess().execute(CLAIM)).rejects.toThrow(SenderBusyError);
+    chain.setFeeEstimate(5_000_000_000n);
+    chain.hidePool();
+    await chain.sleep(STALE_MS * 2);
+    await expect(startProcess().execute(CLAIM)).rejects.toThrow(SenderBusyError);
+    expect(chain.writeCount()).toBe(2);
+    expect(firstRow()?.rawTransaction).toBe(original.rawTransaction);
+    chain.resumeMining();
+    expect((await startProcess().execute(CLAIM)).txHash).toBe(original.txHash);
+  });
+
+  test("a network error before acceptance cannot authorize a higher bid", async () => {
+    chain.hidePool();
+    chain.failNextWriteWith(new Error("socket hang up"));
+    const receipt = await startProcess().execute(CLAIM);
+    expect(chain.writes().map(({ hash }) => hash)).toEqual([receipt.txHash, receipt.txHash]);
+    expect(chain.minedTxHashes()).toEqual([receipt.txHash]);
   });
 });
 
@@ -169,31 +287,53 @@ describe("what the ledger and the node cannot settle", () => {
     });
   };
   const NEWER = `0x${"a".repeat(64)}` as Hex;
-  const OLDER = `0x${"b".repeat(64)}` as Hex;
 
   test("the cheaper of two sends may be the one that was mined", async () => {
-    record({ txHash: NEWER, priorTxHashes: [OLDER] });
-    chain.seedMinedTx(OLDER);
+    await die(CLAIM, "receipt");
+    const original = firstRow()!;
+    chain.loseNextAnswerWith(new Error("network error"));
+    await expect(startProcess().execute(CLAIM)).rejects.toThrow(SenderBusyError);
+    expect(firstRow()?.priorTxHashes).toEqual([original.txHash]);
+    chain.seedMinedTx(original.txHash!);
     chain.mineForeignUpTo(1);
-    expect((await startProcess().execute(CLAIM)).txHash).toBe(OLDER);
+    expect((await startProcess().execute(CLAIM)).txHash).toBe(original.txHash);
+    expect(chain.writeCount()).toBe(2);
+  });
+
+  test("a legacy receipt without the full call identity cannot be adopted or repeated", async () => {
+    record({ txHash: NEWER });
+    chain.seedMinedTx(NEWER);
+    chain.mineForeignUpTo(1);
+    await expect(startProcess().execute(CLAIM)).rejects.toThrow(SenderBusyError);
+    expect(chain.writeCount()).toBe(0);
+    expect(firstRow()?.resolvedAtMs).toBeUndefined();
+  });
+
+  test("a legacy transaction hidden from the pool still reserves the nonce", async () => {
+    record({ txHash: NEWER });
+    chain.hidePool();
+    await chain.sleep(STALE_MS);
+    await expect(startProcess().execute(VERDICT)).rejects.toThrow(SenderBusyError);
     expect(chain.writeCount()).toBe(0);
   });
 
   test("a used nonce whose receipt no endpoint can read sends nothing", async () => {
-    record({ txHash: NEWER });
-    chain.mineForeignUpTo(1);
+    await die(CLAIM, "receipt");
+    chain.resumeMining();
     chain.refuseReceipts();
     await expect(startProcess().execute(CLAIM)).rejects.toThrow(/no endpoint could say/u);
-    expect(chain.writeCount()).toBe(0);
+    expect(chain.writeCount()).toBe(1);
   });
 
   test("a nonce that something else used frees the call to be sent again", async () => {
-    record({ txHash: NEWER });
+    await die(CLAIM, "send", "lost");
     chain.mineForeignUpTo(1);
+    chain.resumeMining();
     const startedAt = chain.now();
     await startProcess().execute(CLAIM);
     expect(chain.submittedNonces()).toEqual([1]);
-    expect(chain.now() - startedAt).toBeGreaterThanOrEqual(REPLICA_LAG_MS);
+    expect(chain.now() - startedAt).toBeGreaterThanOrEqual(LEASE_MS + REPLICA_LAG_MS);
+    expect(firstRow()?.resolvedAtMs).toBeDefined();
   });
 
   test("pending transactions the ledger does not know are left alone", async () => {

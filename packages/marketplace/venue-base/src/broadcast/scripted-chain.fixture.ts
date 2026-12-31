@@ -42,6 +42,7 @@ export interface ScriptedWrite {
   readonly args: readonly unknown[];
   readonly value: bigint;
   readonly nonce: number;
+  readonly gas: bigint;
   readonly maxFeePerGas?: bigint;
   readonly maxPriorityFeePerGas?: bigint;
   readonly gasPrice?: bigint;
@@ -59,6 +60,8 @@ export interface ScriptedChain {
   readonly publicClient: PublicClient;
   readonly walletClient: WalletClient;
   now(): number;
+  setFeeEstimate(maxFeePerGas: bigint): void;
+  delayReceipts(ms: number, errorsForMs?: number): void;
   sleep(ms: number): Promise<void>;
   minedTxHashes(): readonly Hex[];
   submittedNonces(): readonly number[];
@@ -119,11 +122,19 @@ function buildTaskCreatedLog(taskId: bigint): Log {
 }
 
 /** Builds a scripted, in-memory chain double: no network, no real signatures, fully deterministic. */
-export function buildScriptedChain(options: { readonly signerIsOwner?: boolean } = {}): ScriptedChain {
+export function buildScriptedChain(options: {
+  readonly signerIsOwner?: boolean;
+  readonly preparedGas?: bigint;
+  readonly preparedMaxFee?: bigint;
+} = {}): ScriptedChain {
   const signerIsOwner = options.signerIsOwner ?? true;
 
   let clockMs = 1_000;
   let accountNonce = 0;
+  let feeEstimate = 1_000_000_000n;
+  let unavailableUntil = 0;
+  let missingUntil = 0;
+  const foreign = new Map<number, Hex>();
   let foreignPendingNonce = 0;
   let safeNonce = 0n;
   let mining = true;
@@ -186,10 +197,19 @@ export function buildScriptedChain(options: { readonly signerIsOwner?: boolean }
       throw new Error(`scripted chain: unexpected readContract "${functionName}"`);
     },
     async estimateFeesPerGas() {
-      return { maxFeePerGas: 1_000_000_000n, maxPriorityFeePerGas: 100_000_000n };
+      return { maxFeePerGas: feeEstimate, maxPriorityFeePerGas: 100_000_000n };
     },
     async estimateContractGas() {
       return GAS;
+    },
+    async getTransaction({ hash }: { readonly hash: Hex }) {
+      const tx = [...pool.values()].find((entry) => entry.hash === hash);
+      if (tx === undefined || poolHidden) throw new Error("transaction unavailable");
+      return { from: FROM, hash, nonce: tx.nonce, blockNumber: null };
+    },
+    async getBlock() {
+      const transactions = [...foreign].map(([nonce, hash]) => ({ from: FROM, nonce, hash }));
+      return { number: 1n, transactions };
     },
     async getTransactionCount({ blockTag }: { readonly blockTag: "pending" | "latest" }) {
       if (blockTag === "latest") return accountNonce;
@@ -207,9 +227,9 @@ export function buildScriptedChain(options: { readonly signerIsOwner?: boolean }
       throw new Error(`Timed out while waiting for transaction with hash "${hash}" to be confirmed.`);
     },
     async getTransactionReceipt({ hash }: { readonly hash: Hex }) {
-      if (receiptsRefused) throw new Error("Archive requests require a personal token");
+      if (receiptsRefused || clockMs < unavailableUntil) throw new Error("Archive requests require a personal token");
       const receipt = receiptsByHash.get(hash);
-      if (receipt === undefined) throw new TransactionReceiptNotFoundError({ hash });
+      if (receipt === undefined || clockMs < missingUntil) throw new TransactionReceiptNotFoundError({ hash });
       return receipt;
     },
     async call() {
@@ -230,7 +250,10 @@ export function buildScriptedChain(options: { readonly signerIsOwner?: boolean }
       return `${message.raw}${"ab".repeat(33)}` as Hex;
     },
     async prepareTransactionRequest(request: Record<string, unknown>) {
-      return { ...request, gas: GAS };
+      return {
+        ...request, gas: options.preparedGas ?? GAS,
+        ...(options.preparedMaxFee === undefined ? {} : { maxFeePerGas: options.preparedMaxFee }),
+      };
     },
     async signTransaction({ to, data, value, gas, nonce, maxFeePerGas, maxPriorityFeePerGas, gasPrice }:
     TransactionSerializable) {
@@ -252,6 +275,7 @@ export function buildScriptedChain(options: { readonly signerIsOwner?: boolean }
         args: args!,
         value: tx.value ?? 0n,
         nonce: tx.nonce ?? 0,
+        gas: tx.gas!,
         ...(tx.maxFeePerGas === undefined ? {} : { maxFeePerGas: tx.maxFeePerGas }),
         ...(tx.maxPriorityFeePerGas === undefined ? {} : { maxPriorityFeePerGas: tx.maxPriorityFeePerGas }),
         ...(tx.gasPrice === undefined ? {} : { gasPrice: tx.gasPrice }),
@@ -283,6 +307,11 @@ export function buildScriptedChain(options: { readonly signerIsOwner?: boolean }
     publicClient,
     walletClient,
     now: () => clockMs,
+    setFeeEstimate(value) { feeEstimate = value; },
+    delayReceipts(ms, errorsForMs = 0) {
+      unavailableUntil = clockMs + errorsForMs;
+      missingUntil = clockMs + ms;
+    },
     sleep,
     minedTxHashes: () => [...minedHashes],
     submittedNonces: () => writes.map((write) => write.nonce),
@@ -305,6 +334,10 @@ export function buildScriptedChain(options: { readonly signerIsOwner?: boolean }
       nextFailure = { error, persistent: false, accepted: true };
     },
     mineForeignUpTo(nonce) {
+      for (let n = accountNonce; n < nonce; n++) {
+        foreign.set(n, `0x${(n + 1).toString(16).padStart(64, "0")}`);
+        pool.delete(n);
+      }
       accountNonce = Math.max(accountNonce, nonce);
     },
     setPendingNonce(nonce) {
