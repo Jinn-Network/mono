@@ -226,8 +226,9 @@ export async function resolveMinedNonce(
   }
   // Keep the signed bytes paired with their hash and remember the observed replacement too.
   if (!hashesOf(row).includes(receipt.transactionHash)) {
-    ledger.record({ ...row, priorTxHashes: [...(row.priorTxHashes ?? []), receipt.transactionHash],
-      resolvedAtMs: input.now() });
+    ledger.record({
+      ...row, priorTxHashes: [...(row.priorTxHashes ?? []), receipt.transactionHash], resolvedAtMs: input.now(),
+    });
   } else {
     ledger.markResolved(row, input.now());
   }

@@ -352,18 +352,30 @@ describe.for(["live wait", "restart"] as const)("an outside replacement during %
     expect(firstRow()?.priorTxHashes).toContain(receipt.txHash);
   });
 
-  test("a different inner call frees the sender to execute the verdict", async () => {
-    const receipt = await replace("other call");
+  test.for(["inner target", "inner value", "inner data", "operation"] as const)(
+    "a different %s frees the sender to execute the verdict", async (kind) => {
+      const receipt = await replace(kind);
+      expect(chain.submittedNonces()).toEqual([0, 1]);
+      expect(chain.minedTxHashes()[1]).toBe(receipt.txHash);
+      expect(firstRow()?.resolvedAtMs).toBeDefined();
+    },
+  );
+
+  test("a reverted fee replacement frees the sender to execute the verdict", async () => {
+    chain.revertNextReceipt();
+    const receipt = await replace("fee");
     expect(chain.submittedNonces()).toEqual([0, 1]);
     expect(chain.minedTxHashes()[1]).toBe(receipt.txHash);
     expect(firstRow()?.resolvedAtMs).toBeDefined();
   });
 
-  test.for(["unknown input", "outer value"] as const)("an uncertain %s leaves the row open", async (kind) => {
-    await expect(replace(kind)).rejects.toThrow(SenderBusyError);
-    expect(chain.submittedNonces()).toEqual([0]);
-    expect(firstRow()?.resolvedAtMs).toBeUndefined();
-  });
+  test.for(["unknown input", "outer value", "Safe gas limit", "Safe gas price"] as const)(
+    "uncertain execution due to %s leaves the row open", async (kind) => {
+      await expect(replace(kind)).rejects.toThrow(SenderBusyError);
+      expect(chain.submittedNonces()).toEqual([0]);
+      expect(firstRow()?.resolvedAtMs).toBeUndefined();
+    },
+  );
 
   test("a receipt from another block cannot settle the replacement", async () => {
     const getBlock = chain.publicClient.getBlock;
@@ -374,6 +386,19 @@ describe.for(["live wait", "restart"] as const)("an outside replacement during %
     expect(firstRow()?.resolvedAtMs).toBeUndefined();
     expect(chain.submittedNonces()).toEqual([0]);
   });
+});
+
+test("a failed live receipt wait stays retryable and recovers the mined replacement", async () => {
+  chain.replaceNext("fee");
+  vi.spyOn(chain.publicClient, "waitForTransactionReceipt").mockRejectedValueOnce(new Error("receipt unavailable"));
+  const broadcaster = startProcess();
+  const failure = await broadcaster.execute(VERDICT).catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(SenderBusyError);
+  expect(broadcaster.classify(failure)).toBe("retryable");
+  expect(firstRow()?.resolvedAtMs).toBeUndefined();
+  const result = await startProcess().execute(VERDICT);
+  expect(chain.minedTxHashes()).toEqual([result.txHash]);
+  expect(chain.submittedNonces()).toEqual([0]);
 });
 
 test("a missing replacement receipt stays open until a later restart can read it", async () => {

@@ -221,7 +221,10 @@ export function createSafeBroadcaster(input: {
   function decodeCall(calldata: Hex, logicalTx: string): SafeBroadcastRequest {
     const { functionName, args } = decodeFunctionData({ abi: SAFE_ABI, data: calldata });
     if (functionName !== "execTransaction") throw new Error(`the ledger holds a Safe ${functionName} call`);
-    const [to, value, data, operation] = args;
+    const [to, value, data, operation, safeTxGas, , gasPrice] = args;
+    // Safe 1.3 can return false without reverting when either gas setting is nonzero.
+    // In that case the outer receipt alone cannot establish that the action succeeded.
+    if (safeTxGas !== 0n || gasPrice !== 0n) throw new Error("Safe execution can mask an inner failure");
     if (operation !== 0 && operation !== 1) throw new Error(`unknown Safe operation ${operation}`);
     return { to, value, data, operation, logicalTx };
   }
@@ -288,7 +291,7 @@ export function createSafeBroadcaster(input: {
         const settled = await settleOpenSubmissions({
           ...recovery, chainId: input.chainId, signer, walletClient: input.walletClient,
           isSameCall: (row) => isSameCall(row, request), assertWithinCost: assertResendWithinCost,
-          staleAfterMs: stuckNonceAfterMs, budget, now, sleep, retryHash,
+          staleAfterMs: stuckNonceAfterMs, budget, sleep, retryHash,
         });
         if (settled.kind === "mined") return minedReceipt(settled.receipt);
         pinnedNonce = settled.nonce;
@@ -392,7 +395,12 @@ export function createSafeBroadcaster(input: {
         continue;
       }
 
-      const receipt = await input.publicClient.waitForTransactionReceipt({ hash: txHash });
+      let receipt: TransactionReceipt;
+      try {
+        receipt = await input.publicClient.waitForTransactionReceipt({ hash: txHash });
+      } catch (cause) {
+        throw new SenderBusyError(`cannot confirm the receipt for ${txHash}`, { cause });
+      }
       const sent = input.ledger.get({ chainId: input.chainId, from, nonce: pinnedNonce });
       if (!sent) throw new SenderBusyError(`missing submission at account nonce ${pinnedNonce}`);
       if (!hashesOf(sent).includes(receipt.transactionHash)) {

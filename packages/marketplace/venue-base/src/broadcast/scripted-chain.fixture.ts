@@ -56,7 +56,8 @@ interface FailureConfig {
   readonly accepted: boolean;
 }
 
-type Replacement = "fee" | "signature" | "other call" | "unknown input" | "outer value";
+type Replacement = "fee" | "signature" | "inner data" | "inner target" | "operation" | "inner value"
+  | "unknown input" | "outer value" | "Safe gas limit" | "Safe gas price";
 
 export interface ScriptedChain {
   /** An outside wallet replaces the next transaction at the same sender nonce. */
@@ -176,7 +177,12 @@ export function buildScriptedChain(options: {
         if (decoded.functionName !== "execTransaction") throw new Error("expected a Safe execution");
         const args = [...decoded.args] as [...typeof decoded.args];
         if (replacement === "signature") args[9] = `${args[9].slice(0, -2)}01` as Hex;
-        if (replacement === "other call") args[2] = "0x1234";
+        if (replacement === "inner target") args[0] = FROM;
+        if (replacement === "inner value") args[1] += 1n;
+        if (replacement === "inner data") args[2] = "0x1234";
+        if (replacement === "operation") args[3] = 1;
+        if (replacement === "Safe gas limit") args[4] = 100_000n;
+        if (replacement === "Safe gas price") args[6] = 1n;
         if (replacement === "outer value") value += 1n;
         input = replacement === "unknown input" ? "0xabcd"
           : encodeFunctionData({ abi: SAFE_ABI, functionName: "execTransaction", args });
