@@ -113,9 +113,10 @@ test('rewriteFixtureManifest returns null for a package with no fixtures directo
 });
 
 // The golden writers used to carry their own copies of the walk, which drifted from
-// this one (#3920). They now delegate; a regrown private walk reads the tree again.
+// this one (#3920, #5489). They now delegate; a regrown private walk reads the tree again.
 test('the golden-fixture writers delegate to the shared walk', () => {
   for (const relative of [
+    'packages/benchmark-product/check/scripts/write-fixture-digest-manifest.mjs',
     'packages/benchmarking/protocol/scripts/write-golden-fixtures.mjs',
     'packages/benchmarking/evidence/scripts/write-golden-lifecycle-digests.mjs',
   ]) {
