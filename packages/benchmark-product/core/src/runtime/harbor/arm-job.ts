@@ -128,17 +128,23 @@ export async function observeHarborArmTrials(input: {
       if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
       const trialDir = join(input.jobRoot, entry.name);
       const configPath = join(trialDir, "config.json");
-      if (!existsSync(configPath)) continue;
-      let configId = "";
+      let configId: string;
+      let trial: Record<string, unknown>;
       try {
-        const stats = statSync(configPath);
-        configId = `${stats.ino}:${stats.mtimeMs}`;
+        const before = statSync(configPath);
+        const bytes = await readFile(configPath);
+        const after = statSync(configPath);
+        // Harbor can finish writing or replace the config during the read. Mapping
+        // those bytes with the old identity would invent a retry on the next poll.
+        if (before.ino !== after.ino || before.mtimeMs !== after.mtimeMs) {
+          jobResultSeen = false; // Poll again even if this was the final pass.
+          continue;
+        }
+        trial = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes)) as Record<string, unknown>;
+        configId = `${after.ino}:${after.mtimeMs}`;
       } catch { continue; }
       const previous = presentMapped.get(entry.name);
       if (previous !== undefined && previous.configId !== configId) presentMapped.delete(entry.name);
-      let trial: Record<string, unknown>;
-      try { trial = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(await readFile(configPath))) as Record<string, unknown>; }
-      catch { continue; }
       const assigned = assignHarborTrialAttempt({
         trial,
         directory: entry.name,

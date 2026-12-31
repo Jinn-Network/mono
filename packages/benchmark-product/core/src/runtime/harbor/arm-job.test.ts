@@ -1,11 +1,16 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { parseCellKey } from "@jinn-network/benchmarking-records";
 import { artifactsDir } from "../../workspace/layout.js";
 import { observeHarborArmTrials } from "./arm-job.js";
 import { harborTrialAttemptNumber, harborTrialTaskName } from "./manifest.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, statSync: vi.fn(fs.statSync) };
+});
 
 const selectionManifestSha256 = "aa".repeat(32);
 const runSha256 = "bb".repeat(32);
@@ -129,6 +134,46 @@ describe("Harbor 0.21 trial identity", () => {
     }));
     await observing;
     expect(mappingDocs(root)).toHaveLength(1);
+  });
+
+  test.each(["first", "final"])("maps one dispatch when Harbor finishes writing config.json between stat and read on the %s poll", async (poll) => {
+    root = mkdtempSync(join(tmpdir(), "harbor-arm-write-"));
+    const jobRoot = join(root, "job");
+    const dir = "adaptive-rejection-sampler__write1";
+    mkdirSync(join(jobRoot, dir), { recursive: true });
+    const configPath = join(jobRoot, dir, "config.json");
+    const config = JSON.stringify({ task: { path: "/material/adaptive-rejection-sampler" }, trial_name: dir });
+    writeFileSync(configPath, config.slice(0, -1));
+    utimesSync(configPath, 1, 1); // The final byte must change mtime even on a coarse clock.
+    writeFileSync(join(jobRoot, "config.json"), JSON.stringify({ retry: { max_retries: 3 } }));
+    writeFileSync(join(jobRoot, "result.json"), JSON.stringify({ finished_at: "2026-01-01T00:00:01Z", stats: { n_retries: 0 } }));
+
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    if (poll === "final") {
+      // The config is not visible until the observer's last pass after job completion.
+      vi.mocked(statSync).mockImplementationOnce(() => { throw Object.assign(new Error("config.json"), { code: "ENOENT" }); });
+    }
+    vi.mocked(statSync).mockImplementationOnce((path) => {
+      const stats = fs.statSync(path);
+      if (path === configPath) fs.appendFileSync(configPath, "}");
+      return stats;
+    });
+    await observeHarborArmTrials({
+      workspaceDir: root,
+      selectionManifestSha256,
+      runSha256,
+      armId,
+      jobName: "job",
+      jobRoot,
+      fallbackTaskDigest: taskDigest,
+      timeoutMs: 20_000,
+    });
+
+    expect(readFileSync(configPath, "utf8")).toBe(config);
+    const docs = mappingDocs(root);
+    expect(docs).toHaveLength(1);
+    expect(docs[0]!.trialId).toBe(`${dir}.g1`);
+    expect(identityCoord(docs[0]!.jinnIdentity)).toEqual({ replicate: 1, dispatch: 1 });
   });
 
   test("wipe-and-recreate of the same directory keeps the attempt and bumps generation", async () => {
