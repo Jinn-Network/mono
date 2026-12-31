@@ -39,7 +39,7 @@ export type CheckpointLoopWriter = (opts: {
 export interface CheckpointLoopConfig {
   /** Tick interval in ms. 0 disables. */
   intervalMs: number;
-  store: FleetStateStore;
+  store: Pick<FleetStateStore, 'load'>;
   chain: JinnOnchainNetwork;
   /** Sends bare `checkpoint()` to the given staking proxy. */
   writeCheckpoint: CheckpointLoopWriter;

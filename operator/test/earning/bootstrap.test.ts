@@ -278,6 +278,7 @@ describe('Fleet bootstrap', () => {
     });
 
     vi.spyOn((bootstrapper as any).publicClient, 'getBalance').mockResolvedValue(10_000_000_000_000_000n);
+    vi.spyOn((bootstrapper as any).publicClient, 'readContract').mockResolvedValue(1);
     vi.spyOn(bootstrapper as any, 'gatherChainSignals').mockResolvedValue({
       stakingState: 'revert',
       stakingMultisig: null,
@@ -568,6 +569,7 @@ describe('Fleet bootstrap', () => {
       .spyOn(bootstrapper as any, 'sweepAbandonedSafeForService')
       .mockResolvedValue(undefined);
 
+    vi.spyOn((bootstrapper as any).publicClient, 'readContract').mockResolvedValue(2);
     vi.spyOn(bootstrapper as any, 'gatherChainSignals').mockResolvedValue({
       stakingState: 2,
       stakingMultisig: '0x2222222222222222222222222222222222222222',
@@ -748,6 +750,7 @@ describe('Fleet bootstrap', () => {
     // Master is funded; on-chain says service still staked (state=1).
     vi.spyOn((bootstrapper as any).publicClient, 'getBalance').mockResolvedValue(10_000_000_000_000_000n);
     vi.spyOn(bootstrapper as any, 'getStakingState').mockResolvedValue(1);
+    vi.spyOn((bootstrapper as any).publicClient, 'readContract').mockResolvedValue(1);
     vi.spyOn(bootstrapper as any, 'gatherChainSignals').mockResolvedValue({
       stakingState: 1,
       stakingMultisig: '0x2222222222222222222222222222222222222222',
@@ -1280,6 +1283,7 @@ describe('Fleet bootstrap', () => {
     // On-chain staking state is 1 (staked), so eviction recovery path is skipped.
     vi.spyOn(bootstrapper as any, 'getStakingState').mockResolvedValue(1);
     // Avoid real RPC: chain-signal gather returns a healthy staked + bound view.
+    vi.spyOn((bootstrapper as any).publicClient, 'readContract').mockResolvedValue(1);
     vi.spyOn(bootstrapper as any, 'gatherChainSignals').mockResolvedValue({
       stakingState: 1,
       stakingMultisig: '0x2222222222222222222222222222222222222222',
@@ -1356,6 +1360,7 @@ describe('Fleet bootstrap', () => {
 
     vi.spyOn((bootstrapper as any).publicClient, 'getBalance').mockResolvedValue(10_000_000_000_000_000n);
     vi.spyOn(bootstrapper as any, 'getStakingState').mockResolvedValue(1);
+    vi.spyOn((bootstrapper as any).publicClient, 'readContract').mockResolvedValue(1);
     vi.spyOn(bootstrapper as any, 'gatherChainSignals').mockResolvedValue({
       stakingState: 1,
       stakingMultisig: '0x2222222222222222222222222222222222222222',

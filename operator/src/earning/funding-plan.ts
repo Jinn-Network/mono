@@ -220,7 +220,7 @@ export async function planFleetFunding(
   }
 
   if (chain === 'base' && persona === 'operator') {
-    const message = await baseOnboardingRefusal(fleetState, targetServices, stakingMode, publicClient, config.stakingContract);
+    const message = await baseOnboardingRefusal(fleetState, targetServices, stakingMode, publicClient, config);
     if (message) throw new Error(message);
   }
 

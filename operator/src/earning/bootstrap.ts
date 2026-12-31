@@ -859,7 +859,7 @@ export class FleetBootstrapper {
     if (!newStakesAllowed) {
       const existing = await this.store.tryLoadExisting() ?? createDefaultFleetState(this.chain);
       const message = await baseOnboardingRefusal(
-        existing, this.targetServices, this.stakingMode, this.publicClient, this.config.stakingContract,
+        existing, this.targetServices, this.stakingMode, this.publicClient, this.config,
       );
       if (message) return { ok: false, fleet_state: existing, message };
     }
@@ -2489,8 +2489,8 @@ export class FleetBootstrapper {
     const svc = state.services.find(s => s.index === index)!;
     const serviceId = svc.service_id!;
 
-    // Idempotency: check if already staked
-    const stakingState = await this.getStakingState(serviceId);
+    // On Base, verify the same saved proxy used for admission and reconciliation.
+    const stakingState = await this.getStakingState(serviceId, this.chain === 'base' ? svc.staking_address : undefined);
     if (stakingState === 1) {
       console.error(`[fleet-bootstrap] Service ${index}: service ${serviceId} already staked, skipping`);
       return this.store.updateService(index, { step: 'staked' });

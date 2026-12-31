@@ -25,7 +25,7 @@ export interface BalanceTopupLoopConfig {
   publicClient: PublicClient;
   /** Master EOA wallet — pays for all top-up transfers. */
   masterWallet: WalletClient;
-  store: FleetStateStore;
+  store: Pick<FleetStateStore, 'load'>;
   chain: 'base' | 'base-sepolia';
   /** Refill agent EOA when balance drops below this (wei). */
   eoaTopupTrigger: bigint;

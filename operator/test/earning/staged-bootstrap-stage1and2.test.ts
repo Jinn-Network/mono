@@ -162,6 +162,7 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
     const predictSpy = vi.spyOn(bootstrapper as any, 'stepFleetSafePredict');
     const deploySpy = vi.spyOn(bootstrapper as any, 'stepFleetSafeDeploy');
     const registerSpy = vi.spyOn(bootstrapper as any, 'stepFleetIdentityRegister');
+    vi.spyOn((bootstrapper as any).publicClient, 'readContract').mockResolvedValue(1);
     vi.spyOn(bootstrapper as any, 'gatherChainSignals').mockResolvedValue({
       stakingState: 1,
       stakingMultisig: STAKING_SAFE,
@@ -236,6 +237,7 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
     const predictSpy = vi.spyOn(bootstrapper as any, 'stepFleetSafePredict');
     const stakeSpy = vi.spyOn(bootstrapper as any, 'stepStolasStake');
     const mechSpy = vi.spyOn(bootstrapper as any, 'stepDeployMech');
+    vi.spyOn((bootstrapper as any).publicClient, 'readContract').mockResolvedValue(1);
     vi.spyOn(bootstrapper as any, 'gatherChainSignals').mockResolvedValue({
       stakingState: 1,
       stakingMultisig: STAKING_SAFE,
@@ -302,6 +304,7 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
     );
     vi.spyOn((bootstrapper as any).publicClient, 'getCode').mockResolvedValue('0xdeadbeef');
 
+    vi.spyOn((bootstrapper as any).publicClient, 'readContract').mockResolvedValue(1);
     vi.spyOn(bootstrapper as any, 'gatherChainSignals').mockResolvedValue({
       stakingState: 1,
       stakingMultisig: STAKING_SAFE,

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import { FleetBootstrapper, type FleetBootstrapperOptions } from '../../../src/earning/bootstrap.js';
-import { isLoopbackRpcUrl } from '../../../src/preflight/rpc-network.js';
 import { jsonRpc } from './anvil.js';
 
 /** Exercise the full staking flow on a local fork or the saved Base fixture only. */
@@ -14,9 +13,10 @@ export class AnvilFleetBootstrapper extends FleetBootstrapper {
 
   protected override async allowsNewStakes(): Promise<boolean> {
     const url = this.anvilUrl;
-    // The operator accepts comma-separated fallbacks. Never mix a local node
-    // with an upstream provider, even if the primary answers anvil_nodeInfo.
-    if (typeof url !== 'string' || url.includes(',') || !isLoopbackRpcUrl(url)) {
+    // Match only the URL our fixture generates. A provider name in credentials,
+    // a path or a query can otherwise affect Safe transport selection.
+    const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(url);
+    if (!match || Number(match[1]) > 65535) {
       throw new Error('Test bootstrap requires one loopback Anvil RPC.');
     }
     const info = await jsonRpc(url, 'anvil_nodeInfo') as {

@@ -31,7 +31,7 @@ export type EvictionLoopReadContract = (opts: {
 
 export interface EvictionLoopConfig {
   intervalMs: number;
-  store: FleetStateStore;
+  store: Pick<FleetStateStore, 'load'>;
   chain: JinnOnchainNetwork;
   readContract: EvictionLoopReadContract;
   /**
