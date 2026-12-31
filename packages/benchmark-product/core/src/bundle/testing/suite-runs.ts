@@ -2,8 +2,8 @@
  * Test fixture: runs bound to each official suite protocol, driven through the production
  * operations up to `collect`, so a test can report and publish them (issues #4759, #4761, #4762).
  *
- * Terminal-Bench 2.1, Terminal-Bench 3.0 and DeepSWE v1.1 are launched against a fake Harbor or
- * Pier that writes a real-shaped jobs directory (trial `config.json`, ATIF files, `reward.json`).
+ * Terminal-Bench 2.1, Terminal-Bench 3.0 and DeepSWE v1.1 either launch a fake Harbor or Pier,
+ * or import synthetic records and let the test write the retained trials in each arm's job.
  * SWE-bench Verified, APEX-Agents, APEX-SWE-dev and Inspect eval are brought with `run import`,
  * because their launchers need the real harness; a test writes the harness reports or grades core
  * reads where core reads them. Inspect eval is also brought with `run import --from inspect`, and
@@ -32,7 +32,7 @@ import { dumpIdentityFromPath } from "../../run/external-import.js";
 import { readRunState } from "../../run/state.js";
 import { APEX_AGENTS_DATASET_ID, APEX_AGENTS_DATASET_REVISION } from "../../runtime/apex-agents/manifest.js";
 import { APEX_SWE_DEV_DATASET_ID, APEX_SWE_DEV_DATASET_REVISION } from "../../runtime/apex-swe-dev/manifest.js";
-import { DEEP_SWE_V11_GIT_SHA } from "../../runtime/deep-swe-v1.1/manifest.js";
+import { DEEP_SWE_V11_GIT_SHA, DEEP_SWE_V11_TASK_COUNT } from "../../runtime/deep-swe-v1.1/manifest.js";
 import type { HarborSelectionManifest } from "../../runtime/harbor/manifest.js";
 import { createDefaultBenchmarkRuntimeHost } from "../../runtime/host-port.js";
 import { harborArmJobsDir } from "../../runtime/harbor/arm-job.js";
@@ -200,12 +200,15 @@ function writeTaskMaterial(materialPath: string, names: readonly string[]): void
 }
 
 /** Seals a Terminal-Bench 2.1 or 3.0 selection over a one-task registry snapshot, as its full
- * official dataset (the leaderboard pins the revision, not the size), so the method is
- * leaderboard-eligible. */
+ * official dataset by default. The 2.1 publication pair uses all official task names. */
 async function prepareTerminalBenchRun(
   protocol: "terminal-bench-2.1" | "terminal-bench-3.0",
   root: string,
-  executor: { readonly harbor: string; readonly outputs: HarborSelectionManifest["outputs"] } = {
+  executor: {
+    readonly harbor: string;
+    readonly outputs: HarborSelectionManifest["outputs"];
+    readonly officialSlate?: boolean;
+  } = {
     harbor: fakeBatchedHarbor(root, "harbor", "0.21.4", false),
     outputs: OUTPUTS,
   },
@@ -213,7 +216,9 @@ async function prepareTerminalBenchRun(
   const run = workspace(root, ["one", "two"]);
   const materialPath = join(root, "tasks");
   // Terminal-Bench 2.1 selects from its official slate by name; the material is the fixture's own.
-  const names = protocol === "terminal-bench-2.1" ? [officialTerminalBench21TaskNames()[0]!] : ["task-alpha"];
+  const names = protocol === "terminal-bench-2.1"
+    ? officialTerminalBench21TaskNames().slice(0, executor.officialSlate ? undefined : 1)
+    : ["task-alpha"];
   writeTaskMaterial(materialPath, names);
   const metadataPath = join(root, "dataset-metadata.json");
   const terminalBench21 = protocol === "terminal-bench-2.1";
@@ -239,7 +244,11 @@ async function prepareTerminalBenchRun(
     coverage: "full" as const,
   };
   if (terminalBench21) {
-    ok("prepareTerminalBench21Draft", await prepareTerminalBench21Draft(run.context, { ...request, datasetRevision: TERMINAL_BENCH_2_1_DATASET_REF }));
+    ok("prepareTerminalBench21Draft", await prepareTerminalBench21Draft(run.context, {
+      ...request,
+      datasetRevision: TERMINAL_BENCH_2_1_DATASET_REF,
+      keepOfficialTasks: executor.officialSlate,
+    }));
   } else {
     ok("prepareTerminalBench30Draft", await prepareTerminalBench30Draft(run.context, { ...request, datasetRevision: TERMINAL_BENCH_3_0_DATASET_REF }));
   }
@@ -258,15 +267,18 @@ export async function launchedHarborSuiteRun(
   protocol: "terminal-bench-2.1" | "deep-swe-v1.1",
   root: string,
 ): Promise<SuiteRun> {
-  if (protocol === "terminal-bench-2.1") {
-    const run = await prepareTerminalBenchRun(protocol, root);
-    ok("runLaunch", await runLaunch(run.context, { draftId: run.draftId }));
-    ok("runCollect", await runCollect(run.context, { draftId: run.draftId }));
-    return run;
-  }
+  const run = protocol === "terminal-bench-2.1"
+    ? await prepareTerminalBenchRun(protocol, root)
+    : await prepareDeepSweRun(root, ["task-alpha"], "one_task");
+  ok("runLaunch", await runLaunch(run.context, { draftId: run.draftId }));
+  ok("runCollect", await runCollect(run.context, { draftId: run.draftId }));
+  return run;
+}
+
+async function prepareDeepSweRun(root: string, taskNames: readonly string[], coverage: "one_task" | "full"): Promise<SuiteRun> {
   const run = workspace(root, ["one", "two"]);
   const materialPath = join(root, "tasks");
-  writeTaskMaterial(materialPath, ["task-alpha"]);
+  writeTaskMaterial(materialPath, taskNames);
   const pier = fakeBatchedHarbor(root, "pier", "0.3.1", true);
   ok("prepareDeepSweV11Draft", await prepareDeepSweV11Draft(run.context, {
     draftId: run.draftId,
@@ -277,11 +289,29 @@ export async function launchedHarborSuiteRun(
     arms: harborArms("mini-swe-agent"),
     environment: { type: "docker", image: IMAGE, configuration: {} },
     outputs: OUTPUTS,
-    coverage: "one_task",
+    coverage,
   }));
   ok("runQuote", await runQuote(run.context, { draftId: run.draftId }));
   ok("runLock", runLock(run.context, { draftId: run.draftId }));
-  ok("runLaunch", await runLaunch(run.context, { draftId: run.draftId }));
+  return run;
+}
+
+/** Synthetic task packages. The publication test supplies their external dataset identity. */
+export async function importedDeepSweRun(root: string): Promise<SuiteRun> {
+  const run = await prepareDeepSweRun(root, names("task-", DEEP_SWE_V11_TASK_COUNT), "full");
+  await importEveryCell(run, root, () => "graded", { harness: "pier", version: "0.3.1" });
+  ok("runCollect", await runCollect(run.context, { draftId: run.draftId }));
+  return run;
+}
+
+/** Supply synthetic graded rows at the Harbor reader boundary, one per official task and attempt. */
+export async function importedTerminalBench21Run(root: string): Promise<SuiteRun> {
+  const run = await prepareTerminalBenchRun("terminal-bench-2.1", root, {
+    harbor: fakeBatchedHarbor(root, "harbor", "0.21.0", false),
+    outputs: OUTPUTS,
+    officialSlate: true,
+  });
+  await importEveryCell(run, root, () => "graded", { harness: "harbor", version: "0.21.0" }, "harbor");
   ok("runCollect", await runCollect(run.context, { draftId: run.draftId }));
   return run;
 }
@@ -414,12 +444,14 @@ async function importEveryCell(
   const evidenceRoot = join(root, "import-evidence");
   mkdirSync(evidenceRoot, { recursive: true });
   const lockedAt = readRunState(run.workspaceDir, run.draftId)!.lockedAt!;
-  const records: ExternalRunRecord[] = cells.map((cell, index) => {
+  const records = cells.map((cell, index): ExternalRunRecord => {
     const outcome = outcomeFor(index);
     if (outcome === "unrun") return { row: index + 1, cellKey: cell.cellKey, outcome, reason: "this slot was never driven" };
     if (outcome === "graded") {
-      // The prediction-forecast EvaluationSpec's verdict rule reads `integrity` and `resolved`.
-      writeFileSync(join(evidenceRoot, `cell-${index}.json`), JSON.stringify({ probabilityYes: "0.5", cell: cell.cellKey }));
+      // The official 2.1 tasks read Harbor's reward. The prediction fixtures read integrity and resolved.
+      const harbor = namedReader === "harbor";
+      const result = harbor ? { verifier_result: { rewards: { reward: 1 } } } : { probabilityYes: "0.5", cell: cell.cellKey };
+      writeFileSync(join(evidenceRoot, `cell-${index}.json`), JSON.stringify(result));
       return {
         row: index + 1,
         cellKey: cell.cellKey,
@@ -427,8 +459,8 @@ async function importEveryCell(
         startedAt: lockedAt,
         endedAt: lockedAt,
         durationMs: 0,
-        evidence: [{ name: "prediction", path: `cell-${index}.json` }],
-        measurements: { integrity: true, resolved: true },
+        evidence: [{ name: harbor ? "trial-result.json" : "prediction", path: `cell-${index}.json` }],
+        measurements: harbor ? { reward: 1 } : { integrity: true, resolved: true },
       };
     }
     // An ungradeable slot carries the output the harness could not grade.
