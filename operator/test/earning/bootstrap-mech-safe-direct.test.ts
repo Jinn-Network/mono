@@ -2,7 +2,8 @@ import { mkdtemp, rm } from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getAddress } from 'viem';
+import { decodeFunctionData, getAddress } from 'viem';
+import { getChainConfig, MECH_MARKETPLACE_CREATE_ABI } from '../../src/earning/contracts.js';
 import * as safeAdapter from '../../src/earning/safe-adapter.js';
 import { FleetBootstrapper } from '../../src/earning/bootstrap.js';
 import { FleetStateStore } from '../../src/earning/store.js';
@@ -30,7 +31,7 @@ describe('Fleet bootstrap Mech deployment Safe execution', () => {
     await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
   });
 
-  it('deploys the Mech through direct Safe execution instead of Safe SDK deployed-safe detection', async () => {
+  async function setup(chain: 'base' | 'base-sepolia') {
     const earningDir = await mkdtemp(path.join(os.tmpdir(), 'jinn-mech-safe-direct-'));
     dirs.push(earningDir);
 
@@ -43,7 +44,7 @@ describe('Fleet bootstrap Mech deployment Safe execution', () => {
 
     const store = new FleetStateStore(earningDir);
     await store.save({
-      ...createDefaultFleetState('base-sepolia'),
+      ...createDefaultFleetState(chain),
       master_address: masterAddress,
       services: [
         {
@@ -72,11 +73,12 @@ describe('Fleet bootstrap Mech deployment Safe execution', () => {
 
     const bootstrapper = new FleetBootstrapper({
       earningDir,
-      chain: 'base-sepolia',
+      chain,
       rpcUrl: 'http://127.0.0.1:8545',
       stakingMode: 'standard',
     });
-    vi.spyOn((bootstrapper as any).publicClient, 'getBalance')
+    const readContract = vi.spyOn((bootstrapper as any).publicClient, 'readContract').mockResolvedValue(true);
+    const getBalance = vi.spyOn((bootstrapper as any).publicClient, 'getBalance')
       .mockResolvedValue(10_000_000_000_000_000n);
     vi.spyOn((bootstrapper as any).publicClient, 'waitForTransactionReceipt')
       .mockResolvedValue({
@@ -91,8 +93,60 @@ describe('Fleet bootstrap Mech deployment Safe execution', () => {
         ],
       } as any);
 
-    const state = await store.load('base-sepolia');
-    await (bootstrapper as any).stepDeployMech(state, mnemonic, 1);
+    const state = await store.load(chain);
+    const deploy = () => (bootstrapper as any).stepDeployMech(state, mnemonic, 1);
+    return { deploy, state, store, readContract, getBalance, directSafeExec, safeAddress, mechAddress };
+  }
+
+  it('self-test: stops before funding the agent or sending a Safe transaction for a disallowed factory', async () => {
+    const { deploy, readContract, getBalance, directSafeExec, store } = await setup('base');
+    const { mechMarketplace, mechFactory } = getChainConfig('base');
+    readContract.mockResolvedValue(false);
+
+    await expect(deploy()).rejects.toThrow(`Mech Marketplace ${mechMarketplace} does not allow factory ${mechFactory}`);
+    expect(readContract).toHaveBeenCalledWith(expect.objectContaining({
+      address: mechMarketplace,
+      functionName: 'mapMechFactories',
+      args: [mechFactory],
+    }));
+    expect(getBalance).not.toHaveBeenCalled();
+    expect(directSafeExec).not.toHaveBeenCalled();
+    expect((await store.load('base')).services[0].step).toBe('staked');
+  });
+
+  it('sends the allowed Base native payment factory to create()', async () => {
+    const { deploy, directSafeExec } = await setup('base');
+    await deploy();
+
+    const call = decodeFunctionData({
+      abi: MECH_MARKETPLACE_CREATE_ABI,
+      data: directSafeExec.mock.calls[0][0].data,
+    });
+    expect(call.functionName).toBe('create');
+    expect(call.args[1]).toBe('0xf8a8C985f46Ab6204e6A40845e73a6119f0458ED');
+  });
+
+  it('propagates a failed permission read without reporting a refusal or sending a transaction', async () => {
+    const { deploy, readContract, getBalance, directSafeExec } = await setup('base');
+    readContract.mockRejectedValue(new Error('RPC unavailable'));
+
+    await expect(deploy()).rejects.toThrow('RPC unavailable');
+    expect(getBalance).not.toHaveBeenCalled();
+    expect(directSafeExec).not.toHaveBeenCalled();
+  });
+
+  it('resumes an existing mech without checking factory permissions', async () => {
+    const { deploy, state, readContract, directSafeExec, mechAddress } = await setup('base');
+    state.services[0].mech_address = mechAddress;
+
+    await deploy();
+    expect(readContract).not.toHaveBeenCalled();
+    expect(directSafeExec).not.toHaveBeenCalled();
+  });
+
+  it('deploys the Mech through direct Safe execution instead of Safe SDK deployed-safe detection', async () => {
+    const { deploy, store, directSafeExec, safeAddress, mechAddress } = await setup('base-sepolia');
+    await deploy();
 
     expect(safeAdapter.initDeployedSafe).not.toHaveBeenCalled();
     expect(directSafeExec).toHaveBeenCalledOnce();

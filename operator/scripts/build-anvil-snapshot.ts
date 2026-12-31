@@ -70,6 +70,7 @@ import { base } from 'viem/chains';
 import { privateKeyToAccount } from 'viem/accounts';
 import { getChainConfig } from '../src/earning/contracts.js';
 import { FleetBootstrapper } from '../src/earning/bootstrap.js';
+import { baseSnapshotMechFactory } from '../test/_support/chain/anvil.js';
 // CJS package; keep it as a direct client dependency because this builder runs
 // inside the client dependency boundary.
 import * as safeDeployments from '@safe-global/safe-deployments';
@@ -423,14 +424,15 @@ export async function buildAnvilSnapshot(): Promise<void> {
     const warmDir = await mkdtemp(path.join(tmpdir(), 'jinn-snapshot-warm-'));
     try {
       const WARM_PASSWORD = 'snapshot-warmup';
-      const b1 = new FleetBootstrapper({ earningDir: warmDir, chain: 'base', rpcUrl });
+      const snapshotMechFactory = baseSnapshotMechFactory(forkBlock);
+      const b1 = new FleetBootstrapper({ earningDir: warmDir, chain: 'base', rpcUrl, snapshotMechFactory });
       const phase1 = await b1.bootstrap(WARM_PASSWORD);
       if (!phase1.funding) {
         throw new Error(`warm-up: expected awaiting_funding, got ok=${phase1.ok} message=${phase1.message}`);
       }
       await jsonRpc(rpcUrl, 'anvil_setBalance', [phase1.funding.master_address, numberToHex(parseEther('100'))]);
       await jsonRpc(rpcUrl, 'evm_mine', []);
-      const b2 = new FleetBootstrapper({ earningDir: warmDir, chain: 'base', rpcUrl });
+      const b2 = new FleetBootstrapper({ earningDir: warmDir, chain: 'base', rpcUrl, snapshotMechFactory });
       const phase2 = await b2.bootstrap(WARM_PASSWORD);
       if (!phase2.ok) {
         throw new Error(`warm-up bootstrap did not complete: ${phase2.message}`);

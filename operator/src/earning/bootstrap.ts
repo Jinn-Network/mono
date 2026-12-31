@@ -301,6 +301,8 @@ export interface FleetBootstrapperOptions {
   testnetL2TokenDeploymentPath?: string;
   testnetMechDeploymentPath?: string;
   testnetStolasDeploymentPath?: string;
+  /** Native factory deployed on a historical Base snapshot. */
+  snapshotMechFactory?: Address;
   /** Verbose errors (default: JINN_DEBUG env or false). */
   debug?: boolean;
   /** Estimated master gas per day (wei) for runway warnings. */
@@ -398,6 +400,9 @@ export class FleetBootstrapper {
       minSafeEthWei: options.minSafeEthWei ?? this.env['JINN_MIN_SAFE_ETH_WEI'],
     });
 
+    if (this.chain === 'base' && options.snapshotMechFactory) {
+      this.config.mechFactory = options.snapshotMechFactory;
+    }
     if (options.rpcUrl) {
       this.config.rpcUrl = options.rpcUrl;
     }
@@ -1731,6 +1736,21 @@ export class FleetBootstrapper {
     const serviceId = svc.service_id!;
     const safeAddress = svc.safe_address!;
 
+    // Check before funding the agent or submitting the Safe transaction.
+    const { mechMarketplace, mechFactory } = this.config;
+    const allowed = await this.publicClient.readContract({
+      address: mechMarketplace as Address,
+      abi: MECH_MARKETPLACE_CREATE_ABI,
+      functionName: 'mapMechFactories',
+      args: [mechFactory as Address],
+    });
+    if (!allowed) {
+      throw new Error(
+        `Mech Marketplace ${mechMarketplace} does not allow factory ${mechFactory}. ` +
+        `Skipped mech deployment for service ${serviceId}.`,
+      );
+    }
+
     // Fund agent with gas from master
     const masterAccount = deriveMasterSigner(mnemonic);
     const masterWallet = createJinnWalletClient(this.config.rpcUrl, this.chain, masterAccount);
@@ -1759,7 +1779,7 @@ export class FleetBootstrapper {
     const createData = encodeFunctionData({
       abi: MECH_MARKETPLACE_CREATE_ABI,
       functionName: 'create',
-      args: [BigInt(serviceId), this.config.mechFactory as Address, payload],
+      args: [BigInt(serviceId), mechFactory as Address, payload],
     }) as Hex;
 
     console.error(`[fleet-bootstrap] Service ${index}: deploying mech`);
@@ -1767,7 +1787,7 @@ export class FleetBootstrapper {
       rpcUrl: this.config.rpcUrl,
       signerKey: agentKey,
       safeAddress,
-      to: this.config.mechMarketplace,
+      to: mechMarketplace,
       data: createData,
     });
 

@@ -18,6 +18,15 @@ export interface SpawnAnvilOpts {
   chain?: Chain;
 }
 
+/**
+ * The committed Base fixture (block 46,000,000) predates the native factory
+ * replacement in #5497. Use its original factory when building or loading
+ * that snapshot. Current forks always exercise the production default.
+ */
+export function baseSnapshotMechFactory(block: number | bigint): Address | undefined {
+  return block < 58_973_592 ? '0x2E008211f34b25A7d7c102403c6C2C3B665a1abe' : undefined;
+}
+
 export interface SpawnAnvilFromStateOpts {
   /**
    * Path to the committed `anvil --dump-state` snapshot to load. May be the

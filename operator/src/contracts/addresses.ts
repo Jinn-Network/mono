@@ -82,8 +82,6 @@ export const STAKING_CONTRACT: Address = '0x51c5f4982b9b0b3c0482678f5847ea6228cc
  *     Safe implementation (0x22bE…6B83) at block 58973592 (2026-11-18).
  *  4. NoRewardsAvailable: STAKING_CONTRACT has had no rewards since block
  *     63001776 (2026-11-27).
- * The mech step after it is refused too: at block 58973592 the Mech Marketplace
- * stopped allowing the `mechFactory` in `earning/contracts.ts`.
  * This is live contract state, not a fault in the call. Bootstrap asks before it
  * sends and reports the first refusal (`earning/stake-revert.ts`). Base Sepolia
  * has its own distributor, which held no OLAS on the same day.

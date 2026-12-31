@@ -221,7 +221,8 @@ const BASE_CONFIG: ChainConfig = {
 
   // Mech marketplace
   mechMarketplace: MECH_MARKETPLACE,
-  mechFactory: '0x2E008211f34b25A7d7c102403c6C2C3B665a1abe', // Native payment type
+  // Native payment factory allowed since Base block 58973592 (#5497).
+  mechFactory: '0xf8a8C985f46Ab6204e6A40845e73a6119f0458ED',
   mechRequestPrice: 99n, // wei — ecosystem standard
 
   // Jinn staking (JinnRouter activity checker)
@@ -647,6 +648,13 @@ export const SERVICE_REGISTRY_APPROVE_ABI = [
 ] as const;
 
 export const MECH_MARKETPLACE_CREATE_ABI = [
+  {
+    inputs: [{ name: 'mechFactory', type: 'address' }],
+    name: 'mapMechFactories',
+    outputs: [{ type: 'bool' }],
+    stateMutability: 'view',
+    type: 'function',
+  },
   {
     inputs: [
       { name: 'serviceId', type: 'uint256' },

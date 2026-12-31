@@ -40,6 +40,7 @@ const CONTRACTS_DIR = resolve(E2E_DIR, '..', '..', '..', 'contracts');
 import {
   spawnAnvilFork,
   spawnAnvilFromState,
+  baseSnapshotMechFactory,
   jsonRpc as anvilJsonRpc,
   type AnvilHarness,
 } from '../_support/chain/anvil.js';
@@ -166,6 +167,7 @@ export interface TaskV3Env {
 }
 
 export interface DaemonHarnessFixture {
+  snapshotMechFactory?: Address;
   anvil: AnvilHarness;
   publicClient: PublicClient;
   operatorEoa: ReturnType<typeof privateKeyToAccount>;
@@ -445,6 +447,7 @@ export async function setupAnvilFixtureFromState(statePath: string): Promise<Dae
   const implStateRoot = mkdtempSync(join(tmpdir(), 'jinn-daemon-harness-state-'));
 
   return {
+    snapshotMechFactory: baseSnapshotMechFactory(await publicClient.getBlockNumber()),
     anvil,
     publicClient,
     operatorEoa,
@@ -568,6 +571,7 @@ export async function bootstrapStakedOperator(
     earningDir,
     chain: 'base',
     rpcUrl,
+    snapshotMechFactory: fixture.snapshotMechFactory,
   });
 
   const firstResult = await bootstrapper.bootstrap(PASSWORD);
@@ -601,6 +605,7 @@ export async function bootstrapStakedOperator(
     earningDir,
     chain: 'base',
     rpcUrl,
+    snapshotMechFactory: fixture.snapshotMechFactory,
   });
 
   const result = await bootstrapper2.bootstrap(PASSWORD);
