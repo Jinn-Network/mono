@@ -39,7 +39,7 @@ export interface ClaimRewardsIntentInput {
   publicClient: PublicClient;
   /** Master EOA — same signer as distributor.stake() in bootstrap (pays gas). */
   masterWallet: WalletClient;
-  fleetStore: FleetStateStore;
+  fleetStore: Pick<FleetStateStore, 'load'>;
   chain: 'base' | 'base-sepolia';
   /** Resolved from getChainConfig (artifact overrides). */
   distributorAddress: string | undefined;

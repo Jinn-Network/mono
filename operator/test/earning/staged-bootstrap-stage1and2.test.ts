@@ -40,7 +40,7 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
 
     const bootstrapper = new FleetBootstrapper({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       rpcUrl: 'http://127.0.0.1:8545',
       stakingMode: 'standard',
     });
@@ -53,10 +53,10 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
     // Stage 1 mocks.
     vi.spyOn(bootstrapper as any, 'stepFleetSafePredict').mockImplementation(async () => {
       await store.patchFleet({ fleet_safe_address: FLEET_SAFE });
-      return store.load('base');
+      return store.load('base-sepolia');
     });
     vi.spyOn(bootstrapper as any, 'stepFleetSafeDeploy').mockImplementation(async () =>
-      store.load('base'),
+      store.load('base-sepolia'),
     );
     vi.spyOn(bootstrapper as any, 'stepFleetIdentityRegister').mockImplementation(async () => {
       await store.patchFleet({
@@ -64,7 +64,7 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
         fleet_identity_registry: IDENTITY_REGISTRY,
         fleet_stage: 'stage1',
       });
-      return store.load('base');
+      return store.load('base-sepolia');
     });
 
     // Stage 2 mocks — standard mode produces a separate staking Safe.
@@ -87,14 +87,14 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
     vi.spyOn(bootstrapper as any, 'stepRegisterAgent').mockImplementation(
       async (_s: any, _m: any, index: number) => {
         // Reuse fleet identity on the service row (Task 8 enforces this).
-        const fleet = await store.load('base');
+        const fleet = await store.load('base-sepolia');
         await store.updateService(index, {
           agent_id: fleet.fleet_agent_id,
           identity_registry_address: fleet.fleet_identity_registry,
           step: 'complete',
           safe_bound_to_agent: true,
         });
-        return store.load('base');
+        return store.load('base-sepolia');
       },
     );
 
@@ -162,6 +162,7 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
     const predictSpy = vi.spyOn(bootstrapper as any, 'stepFleetSafePredict');
     const deploySpy = vi.spyOn(bootstrapper as any, 'stepFleetSafeDeploy');
     const registerSpy = vi.spyOn(bootstrapper as any, 'stepFleetIdentityRegister');
+    vi.spyOn((bootstrapper as any).publicClient, 'readContract').mockResolvedValue(1);
     vi.spyOn(bootstrapper as any, 'gatherChainSignals').mockResolvedValue({
       stakingState: 1,
       stakingMultisig: STAKING_SAFE,
@@ -236,6 +237,7 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
     const predictSpy = vi.spyOn(bootstrapper as any, 'stepFleetSafePredict');
     const stakeSpy = vi.spyOn(bootstrapper as any, 'stepStolasStake');
     const mechSpy = vi.spyOn(bootstrapper as any, 'stepDeployMech');
+    vi.spyOn((bootstrapper as any).publicClient, 'readContract').mockResolvedValue(1);
     vi.spyOn(bootstrapper as any, 'gatherChainSignals').mockResolvedValue({
       stakingState: 1,
       stakingMultisig: STAKING_SAFE,
@@ -302,6 +304,7 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
     );
     vi.spyOn((bootstrapper as any).publicClient, 'getCode').mockResolvedValue('0xdeadbeef');
 
+    vi.spyOn((bootstrapper as any).publicClient, 'readContract').mockResolvedValue(1);
     vi.spyOn(bootstrapper as any, 'gatherChainSignals').mockResolvedValue({
       stakingState: 1,
       stakingMultisig: STAKING_SAFE,
@@ -353,7 +356,7 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
 
     const masterAddr = deriveMasterAddress(mnemonic);
     await store.save({
-      ...createDefaultFleetState('base'),
+      ...createDefaultFleetState('base-sepolia'),
       master_address: masterAddr,
       fleet_agent_id: FLEET_AGENT_ID,
       fleet_safe_address: FLEET_SAFE,
@@ -364,7 +367,7 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
 
     const bootstrapper = new FleetBootstrapper({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       rpcUrl: 'http://127.0.0.1:8545',
       stakingMode: 'standard',
     });
@@ -392,14 +395,14 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
     );
     vi.spyOn(bootstrapper as any, 'stepRegisterAgent').mockImplementation(
       async (_s: any, _m: any, index: number) => {
-        const fleet = await store.load('base');
+        const fleet = await store.load('base-sepolia');
         await store.updateService(index, {
           agent_id: fleet.fleet_agent_id,
           identity_registry_address: fleet.fleet_identity_registry,
           step: 'complete',
           safe_bound_to_agent: true,
         });
-        return store.load('base');
+        return store.load('base-sepolia');
       },
     );
 
@@ -445,7 +448,7 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
 
     const masterAddr = deriveMasterAddress(mnemonic);
     await store.save({
-      ...createDefaultFleetState('base'),
+      ...createDefaultFleetState('base-sepolia'),
       master_address: masterAddr,
       // Stage 1 already complete — isolate the Stage 2 gate.
       fleet_agent_id: FLEET_AGENT_ID,
@@ -457,7 +460,8 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
 
     const bootstrapper = new FleetBootstrapper({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
+      autoTestnetFaucet: false,
       rpcUrl: 'http://127.0.0.1:8545',
       stakingMode: 'standard',
     });
@@ -486,7 +490,7 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
 
     const masterAddr = deriveMasterAddress(mnemonic);
     await store.save({
-      ...createDefaultFleetState('base'),
+      ...createDefaultFleetState('base-sepolia'),
       master_address: masterAddr,
       fleet_agent_id: FLEET_AGENT_ID,
       fleet_safe_address: FLEET_SAFE,
@@ -497,7 +501,7 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
 
     const bootstrapper = new FleetBootstrapper({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       rpcUrl: 'http://127.0.0.1:8545',
       stakingMode: 'standard',
     });
@@ -527,14 +531,14 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
     );
     vi.spyOn(bootstrapper as any, 'stepRegisterAgent').mockImplementation(
       async (_s: any, _m: any, index: number) => {
-        const fleet = await store.load('base');
+        const fleet = await store.load('base-sepolia');
         await store.updateService(index, {
           agent_id: fleet.fleet_agent_id,
           identity_registry_address: fleet.fleet_identity_registry,
           step: 'complete',
           safe_bound_to_agent: true,
         });
-        return store.load('base');
+        return store.load('base-sepolia');
       },
     );
 
@@ -577,7 +581,7 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
 
     const bootstrapper = new FleetBootstrapper({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       rpcUrl: 'http://127.0.0.1:8545',
       stakingMode: 'standard',
       targetServices: 1,
@@ -610,7 +614,7 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
     // Stage 1 step mocks — Stage 1 advances; no real chain interaction.
     vi.spyOn(bootstrapper as any, 'stepFleetSafePredict').mockImplementation(async () => {
       await store.patchFleet({ fleet_safe_address: FLEET_SAFE });
-      return store.load('base');
+      return store.load('base-sepolia');
     });
     vi.spyOn(bootstrapper as any, 'stepFleetSafeDeploy').mockImplementation(async () => {
       // Stage 1's Safe deploy is where master transfers STAGE1_AGENT_ETH to
@@ -619,7 +623,7 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
       // production.
       mockMasterBalance = mockMasterBalance - STAGE1_AGENT_ETH_WEI;
       safeDeployed = true;
-      return store.load('base');
+      return store.load('base-sepolia');
     });
     vi.spyOn(bootstrapper as any, 'stepFleetIdentityRegister').mockImplementation(async () => {
       await store.patchFleet({
@@ -627,7 +631,7 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
         fleet_identity_registry: IDENTITY_REGISTRY,
         fleet_stage: 'stage1',
       });
-      return store.load('base');
+      return store.load('base-sepolia');
     });
 
     // Stage 2 per-service mocks — Stage 2 advances; no real chain interaction.
@@ -649,14 +653,14 @@ describe('FleetBootstrapper.ensureStage1And2 — combined walk (nghf)', () => {
     );
     vi.spyOn(bootstrapper as any, 'stepRegisterAgent').mockImplementation(
       async (_s: any, _m: any, index: number) => {
-        const fleet = await store.load('base');
+        const fleet = await store.load('base-sepolia');
         await store.updateService(index, {
           agent_id: fleet.fleet_agent_id,
           identity_registry_address: fleet.fleet_identity_registry,
           step: 'complete',
           safe_bound_to_agent: true,
         });
-        return store.load('base');
+        return store.load('base-sepolia');
       },
     );
 

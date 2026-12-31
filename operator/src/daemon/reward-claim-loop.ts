@@ -9,7 +9,7 @@
 
 import type { PublicClient } from 'viem';
 import type { WalletClient } from 'viem';
-import { FleetStateStore } from '../earning/store.js';
+import type { FleetStateStore } from '../earning/store.js';
 import type { Store } from '../store/store.js';
 import { emitEvent } from '../observability/emit-event.js';
 import { sanitizeErrorText } from '../rpc/transport.js';
@@ -21,7 +21,7 @@ export interface RewardClaimLoopConfig {
   publicClient: PublicClient;
   /** Master EOA — same signer as distributor.stake() in bootstrap (pays gas). */
   masterWallet: WalletClient;
-  store: FleetStateStore;
+  store: Pick<FleetStateStore, 'load'>;
   chain: 'base' | 'base-sepolia';
   /** Resolved from getChainConfig (artifact overrides). */
   distributorAddress: string | undefined;

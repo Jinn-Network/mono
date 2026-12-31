@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { spawnAnvilFork, jsonRpc as anvilJsonRpc, type AnvilHarness } from '../../_support/chain/anvil.js';
-import { FleetBootstrapper } from '../../../src/earning/bootstrap.js';
+import { AnvilFleetBootstrapper as FleetBootstrapper } from '../../_support/chain/anvil-fleet-bootstrapper.js';
 import { runScenario, type ScenarioVerdict, type ScenarioOptions } from '../../../scripts/release/scenario-types.js';
 import { createPublicClient, getAddress, http, parseAbi, type Hex } from 'viem';
 import { getChainConfig } from '../../../src/earning/contracts.js';

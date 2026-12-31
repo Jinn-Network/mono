@@ -44,6 +44,7 @@
  * starts/stops the loops; it emits no metrics of its own.
  */
 import { getAddress, type PublicClient, type WalletClient } from 'viem';
+import { baseServiceRefusal } from '../earning/base-onboarding.js';
 import type { ChainConfig } from '../earning/contracts.js';
 import { FleetStateStore } from '../earning/store.js';
 import type { JinnOnchainNetwork } from '../earning/viem-clients.js';
@@ -73,7 +74,8 @@ export interface DegradedRecoveryDeps {
   rpcUrl: string;
   chainConfig: Pick<
     ChainConfig,
-    'distributorAddress' | 'eoaTopupTrigger' | 'minEoaGasEth' | 'safeTopupTrigger' | 'minSafeEth'
+    'stakingContract' | 'serviceRegistry' | 'distributorAddress' |
+    'eoaTopupTrigger' | 'minEoaGasEth' | 'safeTopupTrigger' | 'minSafeEth'
   >;
   intervals: {
     evictionCheckIntervalMs: number;
@@ -131,7 +133,21 @@ const CHECKPOINT_ABI = [
 ] as const;
 
 export function startDegradedRecoveryLoops(deps: DegradedRecoveryDeps): DegradedRecoveryHandle {
-  const store = new FleetStateStore(deps.earningDir);
+  const fleet = new FleetStateStore(deps.earningDir);
+  // A halt preserves all rows on disk, including inactive ones. Give every
+  // degraded loop a read-only view, rechecking each sibling on every tick.
+  const store: Pick<FleetStateStore, 'load'> = {
+    async load(chain) {
+      const state = await fleet.load(chain);
+      if (deps.network !== 'base') return state;
+      const services = [];
+      for (const svc of state.services) {
+        const refusal = await baseServiceRefusal(svc, deps.stakingMode, deps.publicClient, deps.chainConfig);
+        if (!refusal) services.push(svc);
+      }
+      return { ...state, services };
+    },
+  };
   const masterAccount = deps.masterWallet.account;
   const runners: Array<{ run: () => Promise<void>; stop: () => void }> = [];
 

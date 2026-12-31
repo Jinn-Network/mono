@@ -87,6 +87,8 @@ describe('stOLAS stake() revert reporting', () => {
       stakingMode: 'standard',
     });
     vi.spyOn(console, 'error').mockImplementation(() => {});
+    // Exercise the post-admission step against this fixture's stub RPC.
+    vi.spyOn(bootstrapper as any, 'allowsNewStakes').mockResolvedValue(true);
     vi.spyOn(bootstrapper as any, 'stolasPreflightCheck').mockResolvedValue(undefined);
     state = {
       ...createDefaultFleetState('base'),

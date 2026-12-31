@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createFundRequirementsCommand, type FundRequirementsDeps } from '../../../src/cli/commands/fund-requirements.js';
-import type { FundingPlan } from '../../../src/earning/funding-plan.js';
+import { createDefaultFleetState } from '../../../src/earning/types.js';
+import { planFleetFunding, type FundingPlan } from '../../../src/earning/funding-plan.js';
 import { makeCommandCtx } from '@test/cli.js';
 
 interface MakeDepsOpts {
@@ -36,6 +37,22 @@ function makeFakeDeps(opts: MakeDepsOpts = {}): FundRequirementsDeps {
 }
 
 describe('fund-requirements command', () => {
+  it('does not ask a new Base operator to fund a wallet', async () => {
+    const deps = makeFakeDeps();
+    deps.loadConfig = () => ({ network: 'mainnet', targetServices: 1 } as any);
+    deps.planFleetFunding = options => planFleetFunding({
+      ...options,
+      storeFactory: () => ({
+        tryLoadExisting: async () => ({ ...createDefaultFleetState('base'), master_address: '0x1111111111111111111111111111111111111111' }),
+      }) as any,
+      publicClientFactory: () => ({ getBalance: async () => 0n }) as any,
+    });
+    const { ctx, writes } = makeCommandCtx({ argv: ['--operator'] });
+    await createFundRequirementsCommand(deps).run(ctx);
+    expect(JSON.parse(writes[0]!)).toMatchObject({ code: 'fatal', message: expect.stringMatching(/Base mainnet.*closed/) });
+    expect(writes[0]).not.toContain('0x1111111111111111111111111111111111111111');
+  });
+
   it('emits a requirements array with role, address, asset, needWei', async () => {
     const deps = makeFakeDeps({
       plan: {

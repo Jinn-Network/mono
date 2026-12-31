@@ -20,7 +20,7 @@ After Stage 1 you have a full ERC-8004 identity and can sign `setMetadata` for a
 
 ## Stage 2 — Operator (opt-in)
 
-Required only for users who want to run a daemon and earn from tasks.
+[Base mainnet onboarding closed on December 31, 2026](https://github.com/Jinn-Network/mono/blob/next/docs/operator-mainnet.md). The task marketplace is parked, staking is restricted and rewards are exhausted. Stage 1 identity does not grant staking access.
 
 In standard (stOLAS) mode:
 
@@ -44,7 +44,7 @@ Stage 2 requires OLAS for the service bond. In standard mode, Stage 2 creates a 
 | `jinn solver-plugins revoke` | Stage 1 |
 | `jinn run` (operator daemon) | Stage 1 + 2 |
 
-A builder who later wants to operate runs `jinn run`. The state machine detects Stage 1 done and continues at the first Stage 2 step. No re-mint, no second agentId on the same Safe by default. The `--new-agent-id` flag is an opt-in escape hatch for users who want explicit reputation-stream separation.
+Where staking is available, `jinn run` detects a completed Stage 1 and continues at the first Stage 2 step. No re-mint, no second agentId on the same Safe by default. The `--new-agent-id` flag is an opt-in escape hatch for users who want explicit reputation-stream separation.
 
 ## One agentId, multiple streams
 

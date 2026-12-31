@@ -18,6 +18,7 @@ import {
   applyChainGasOverrides,
   getChainConfig,
 } from './contracts.js';
+import { baseOnboardingRefusal } from './base-onboarding.js';
 import { FleetStateStore } from './store.js';
 import { computeRequiredMasterEth } from './bootstrap.js';
 import { requesterMinMasterEth } from './requester-init.js';
@@ -216,6 +217,11 @@ export async function planFleetFunding(
       safes: [],
       fleetState: fleetState ?? undefined,
     };
+  }
+
+  if (chain === 'base' && persona === 'operator') {
+    const message = await baseOnboardingRefusal(fleetState, targetServices, stakingMode, publicClient, config);
+    if (message) throw new Error(message);
   }
 
   // Master ETH probe.

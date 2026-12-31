@@ -51,6 +51,15 @@ function makeFakeDeps(raw: GatheredStatusRaw = mockRawOne): FleetScaleDeps {
 }
 
 describe('fleet compound command', () => {
+  it('refuses mainnet growth before resolving a signer or claiming success', async () => {
+    const deps = makeFakeDeps();
+    deps.loadConfig = () => ({ network: 'mainnet' } as any);
+    deps.signerContextFactory = async () => { throw new Error('unexpected signer'); };
+    const { ctx, writes } = makeCommandCtx({ argv: ['scale', '--to', '2', '--yes'] });
+    await createFleetScaleCommand(deps).run(ctx);
+    expect(JSON.parse(writes[0]!)).toMatchObject({ code: 'fatal', message: expect.stringMatching(/Base mainnet.*closed/) });
+  });
+
   it('scale --dry-run accepts --config and --password-fd', async () => {
     const fleet = createFleetScaleCommand(makeFakeDeps());
     const { ctx, writes } = makeCommandCtx({ argv: [
