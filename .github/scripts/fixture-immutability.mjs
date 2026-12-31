@@ -117,25 +117,52 @@ export function assertMinorBump(publishedVersion, candidateVersion, { label, add
   }
 }
 
+// npm pack --json can report an error as JSON or as an npm diagnostic. A missing
+// tarball for a published version is a failed download, even with code E404.
+function packageNotFound({ stdout, stderr }) {
+  if (/\.tgz\b/u.test(`${stdout}\n${stderr}`)) return false;
+  for (const output of [stdout, stderr]) {
+    if (!output?.trim().startsWith('{')) continue;
+    const code = JSON.parse(output).error?.code;
+    if (code) return code === 'E404';
+  }
+  return /^npm (?:error|ERR!) code E404$/mu.test(stderr);
+}
+
+function commandFailure(command, { status, stderr, stdout }) {
+  const detail = [stderr, stdout].filter(Boolean).join('\n').trim();
+  return new Error(`${command} failed: ${detail || `exit ${status}`}`);
+}
+
 export function readManifestFromRegistry(name, { exec = defaultNpm, npmCommand = 'npm' } = {}) {
   const workDir = mkdtempSync(join(tmpdir(), 'jinn-fixture-registry-'));
   try {
     const packed = exec(npmCommand, ['pack', `${name}@latest`, '--json', '--pack-destination', workDir], workDir);
-    if (packed.status !== 0) return null;
+    if (packed.status !== 0) {
+      if (packageNotFound(packed)) return null;
+      throw commandFailure('npm pack', packed);
+    }
     const [entry] = JSON.parse(packed.stdout);
+    if (!entry?.filename || !entry.version) throw new Error('npm pack returned no filename or version');
     const extracted = exec('tar', ['-xzf', join(workDir, entry.filename), '-C', workDir], workDir);
-    if (extracted.status !== 0) return null;
+    if (extracted.status !== 0) throw commandFailure('tar', extracted);
     let bytes;
     try {
       bytes = readFileSync(join(workDir, 'package', 'fixtures', FIXTURE_MANIFEST_NAME), 'utf8');
-    } catch {
-      return null;
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
     }
     const manifest = JSON.parse(bytes);
+    if (!Array.isArray(manifest?.entries) || !Array.isArray(manifest.errata ?? [])) {
+      throw new Error(`${FIXTURE_MANIFEST_NAME} needs an entries array and an optional errata array`);
+    }
     return {
       version: entry.version,
-      manifest: { version: manifest.version ?? 1, entries: manifest.entries ?? [], errata: manifest.errata ?? [] },
+      manifest: { version: manifest.version ?? 1, entries: manifest.entries, errata: manifest.errata ?? [] },
     };
+  } catch (error) {
+    throw new Error(`cannot read fixture baseline for ${name}@latest: ${error.message}`, { cause: error });
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
@@ -143,7 +170,9 @@ export function readManifestFromRegistry(name, { exec = defaultNpm, npmCommand =
 
 function defaultNpm(command, args, cwd) {
   const result = spawnSync(command, args, { cwd, encoding: 'utf8' });
-  return { status: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+  if (result.error) throw result.error;
+  if (result.signal) throw new Error(`${command} stopped by ${result.signal}`);
+  return result;
 }
 
 export function runRegistryBaseline(root, candidateVersion) {
@@ -153,7 +182,7 @@ export function runRegistryBaseline(root, candidateVersion) {
     if (candidate === null) continue;
     const published = readManifestFromRegistry(pkg.name);
     if (published === null) {
-      console.log(`${pkg.directory}: no published latest yet; nothing to protect`);
+      console.log(`${pkg.directory}: no fixture manifest published at latest`);
       continue;
     }
     const { added } = compareFixtureManifests(published.manifest, candidate, { label: pkg.directory });
