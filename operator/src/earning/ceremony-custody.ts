@@ -91,6 +91,19 @@ export async function readCeremonyChainCustody(input: {
 }
 
 /**
+ * Every service `readCeremonyChainCustody` accepts by index, whatever step it is at: the account that
+ * vouched for a binding is the only one that can revoke it, also once its service has stopped earning
+ * (#5425). Reads `earning_state.json` alone, as that does.
+ */
+export async function listCeremonyChainCustodies(input: { readonly dir: string }): Promise<readonly CeremonyChainCustody[]> {
+  const state = await new FleetStateStore(earningDirFor(input.dir)).tryLoadExisting();
+  return (state?.services ?? []).flatMap(({ index, agent_address: agentEoa, safe_address: safeAddress }) => (
+    safeAddress === null || safeAddress.length === 0
+      ? []
+      : [{ serviceIndex: index, agentEoa: agentEoa as `0x${string}`, safeAddress: safeAddress as `0x${string}` }]));
+}
+
+/**
  * `Safe.isOwner(agentEoa)` — the second link of the §2.2 chain of custody, and the only one that is
  * honestly chain-state-dependent. The ceremony checks it BEFORE minting anything: without it every
  * settlement this operator later seals would refuse verification, and the operator would have paid

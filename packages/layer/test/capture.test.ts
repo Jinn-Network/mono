@@ -276,6 +276,26 @@ describe('capture() fail-closed behaviour', () => {
     await expect(capture(validTask(), { pipeline: exploding })).rejects.toThrow(/stage exploded/);
   });
 
+  it('refuses when the wrapped pipeline has a detector that cannot run (#5483)', async () => {
+    let detectCalls = 0;
+    const piiDetector = {
+      async detect() {
+        detectCalls += 1;
+        return [];
+      },
+      async assertReady() {
+        throw new Error('detector not ready');
+      },
+    };
+    const refusal = await capture(validTask(), { piiDetector }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(refusal).toBeInstanceOf(CaptureScrubError);
+    expect((refusal as Error).message).toContain('detector not ready');
+    expect(detectCalls).toBe(0);
+  });
+
   it('rejects a malformed task file instead of guessing', () => {
     expect(() => parseCapturedTask({ not: 'a task' })).toThrow();
   });

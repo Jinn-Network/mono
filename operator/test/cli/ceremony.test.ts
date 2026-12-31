@@ -77,6 +77,7 @@ function harness(options: {
   const calls: string[] = [];
 
   const deps: CeremonyCommandDeps = {
+    async listChainCustodies() { throw new Error('only rotate lists every service'); },
     async readChainCustody() {
       calls.push('readChainCustody');
       if (options.custodyThrows !== undefined) throw new Error(options.custodyThrows);

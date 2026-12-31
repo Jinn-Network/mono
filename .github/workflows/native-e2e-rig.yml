@@ -72,6 +72,12 @@ jobs:
         working-directory: operator
         run: yarn install --immutable
 
+      # Both rigs run from operator/src through tsx, but the sibling packages
+      # they import resolve to `dist/`, which a clean checkout does not have.
+      - name: Build client and the packages it imports
+        working-directory: operator
+        run: yarn build
+
       # Advisory: a network/anvil flake here must not read as a code failure. The
       # rig itself exits 0 when no Base Sepolia RPC is reachable (clean skip).
       - name: Native fleet G-loop rig (boot legs on a Base Sepolia fork)
