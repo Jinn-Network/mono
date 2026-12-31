@@ -17,16 +17,11 @@ name: release-tier-1
 # code lives in hermetic-gate.yml against the pinned Anvil snapshot. A red here
 # means "investigate before the next release cut", not "block this PR".
 #
-# KNOWN RED — T1.1, as of 2026-12-28:
-#   A new operator cannot stake on Base mainnet. `distributor.stake()` reverts
-#   `UnauthorizedAccount(<master wallet>)`, because the stOLAS
-#   ExternalStakingDistributor (0x40abf47B926181148000DbCC7c8DE76A3a61a66f) now
-#   turns away wallets missing from its access list. Three more refusals wait
-#   behind it; operator/src/contracts/addresses.ts lists them with their blocks.
-#   It is live third-party contract state, not fixable from this repo, and the
-#   failure message names the refusal. Do NOT "fix" T1.1 by weakening its
-#   assertion or by pinning the fork to an old block — the scenario is reporting
-#   the truth about mainnet. Issue #5475 has the evidence and the open choice.
+# T1.1 compares the four recorded staking refusals (#5475) with live Base
+# using read-only calls. At the same recent block a separate Anvil fork
+# supplies only the staking prerequisites and must complete bootstrap with
+# the configured native factory. Either a changed answer or an RPC failure
+# requires investigation. Mainnet onboarding remains closed (#2335).
 
 on:
   schedule:
@@ -88,7 +83,7 @@ jobs:
       # unset-secret empty string would defeat, so the fallback is spelled out
       # here. Set the BASE_RPC_URL secret to a paid endpoint if the public
       # node's rate limits start producing fork-setup failures.
-      - name: T1.1 — bootstrap on a fresh Anvil fork of Base
+      - name: T1.1 — compare live Base refusals and bootstrap on a fresh Anvil fork
         run: yarn release:tier-1:T1.1
         env:
           BASE_RPC_URL: ${{ secrets.BASE_RPC_URL || 'https://mainnet.base.org' }}

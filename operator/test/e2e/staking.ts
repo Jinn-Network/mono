@@ -6,13 +6,14 @@
  *   service_created -> service_activated -> agents_registered ->
  *   service_deployed -> service_staked -> complete
  *
- * Funds the EOA (ETH) and Safe (OLAS) on Anvil to unblock the funding gate,
+ * Funds the EOA and sets up the distributor and staking contract on Anvil,
  * then verifies on-chain state after the bootstrap completes.
  *
  * Usage: yarn staking   (or `yarn exec tsx scripts/staking-validate.ts`)
  */
 
 import { spawnAnvilFork, jsonRpc as anvilJsonRpc, type AnvilHarness } from '../_support/chain/anvil.js';
+import { prepareStakingOnFork } from '../_support/chain/base-staking.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -125,6 +126,9 @@ async function main(): Promise<void> {
     results.push(
       await runPhase('Phase 3: Fund accounts on Anvil', async () => {
         if (!eoaAddress) throw new Error('Missing master EOA address from Phase 2');
+
+        if (!chain) throw new Error('Missing Anvil fork from Phase 1');
+        await prepareStakingOnFork(chain, eoaAddress as Address);
 
         // Fund EOA with 100 ETH — stOLAS mode, OLAS bond is funded by distributor
         await anvilJsonRpc(ANVIL_RPC, 'anvil_setBalance', [

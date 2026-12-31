@@ -49,6 +49,7 @@ import {
   SERVICE_REGISTRY_L2_ABI,
   getChainConfig,
 } from '../../src/earning/contracts.js';
+import { prepareStakingOnFork } from '../_support/chain/base-staking.js';
 import { FleetStateStore } from '../../src/earning/store.js';
 import { decryptMnemonic, walletPrivateKeyAtIndex } from '../../src/earning/wallet.js';
 import {
@@ -167,6 +168,7 @@ export interface TaskV3Env {
 }
 
 export interface DaemonHarnessFixture {
+  fromSnapshot?: boolean;
   snapshotMechFactory?: Address;
   anvil: AnvilHarness;
   publicClient: PublicClient;
@@ -447,6 +449,7 @@ export async function setupAnvilFixtureFromState(statePath: string): Promise<Dae
   const implStateRoot = mkdtempSync(join(tmpdir(), 'jinn-daemon-harness-state-'));
 
   return {
+    fromSnapshot: true,
     snapshotMechFactory: baseSnapshotMechFactory(await publicClient.getBlockNumber()),
     anvil,
     publicClient,
@@ -459,90 +462,6 @@ export async function setupAnvilFixtureFromState(statePath: string): Promise<Dae
       try { rmSync(implStateRoot, { recursive: true, force: true }); } catch {}
     },
   };
-}
-
-// ── FORK-ONLY REMEDIATION (issue #2341 — NOT shipped, NOT a production fix) ────
-//
-// Live Base mainnet's ServiceRegistryL2 (0x3C1fF68f5aa342D296d4DEe4Bb1cACCA912D95fE)
-// has never whitelisted the stOLAS `gnosisSafeSameAddressMultisig` implementation
-// (0xFbBEc0C8b13B38a9aC0499694A69a10204c5E2aB) that ExternalStakingDistributor's
-// stake() path deploys services against:
-//
-//   cast call 0x3C1fF68f5aa342D296d4DEe4Bb1cACCA912D95fE \
-//     "mapMultisigs(address)(bool)" 0xFbBEc0C8b13B38a9aC0499694A69a10204c5E2aB \
-//     --rpc-url https://mainnet.base.org
-//   → false
-//
-// stake() reverts with UnauthorizedMultisig(0xFbBEc0C8b13B38a9aC0499694A69a10204c5E2aB)
-// (selector 0x14460f20). This is a LIVE-CHAIN breakage tracked at
-// https://github.com/Jinn-Network/mono/issues/2341 — Jinn does not own
-// ServiceRegistryL2 and cannot fix it there. Per Ruling 3 on that issue, the
-// harness MAY impersonate the registry owner on this Anvil FORK ONLY and apply
-// the missing whitelist entry so the e2e loop can exercise everything
-// downstream of bootstrap. This function must never run against a live chain —
-// it only ever touches an in-process Anvil fork's state.
-const SERVICE_REGISTRY_OWNER_ABI = parseAbi([
-  'function owner() view returns (address)',
-  'function mapMultisigs(address multisig) view returns (bool)',
-  'function changeMultisigPermission(address multisig, bool permission) external',
-]);
-
-async function remediateStOlasMultisigAuthorizationOnFork(rpcUrl: string): Promise<void> {
-  const publicClient = createPublicClient({ chain: base, transport: http(rpcUrl) });
-  const registry = CHAIN_CONFIG.serviceRegistry as Address;
-  const multisig = CHAIN_CONFIG.gnosisSafeSameAddressMultisig as Address;
-
-  const alreadyAuthorized = await publicClient.readContract({
-    address: registry,
-    abi: SERVICE_REGISTRY_OWNER_ABI,
-    functionName: 'mapMultisigs',
-    args: [multisig],
-  });
-  if (alreadyAuthorized) return;
-
-  const owner = getAddress(
-    await publicClient.readContract({
-      address: registry,
-      abi: SERVICE_REGISTRY_OWNER_ABI,
-      functionName: 'owner',
-    }),
-  ) as Address;
-
-  process.stdout.write(
-    `[fork-remediation #2341] ServiceRegistryL2.mapMultisigs(${multisig}) is false on the ` +
-    `forked chain (mirrors live Base mainnet). Impersonating registry owner ${owner} ` +
-    `INSIDE THIS ANVIL FORK ONLY to call changeMultisigPermission(${multisig}, true) — ` +
-    `this is test-setup remediation for a live-chain breakage, not something Jinn ships.\n`,
-  );
-
-  await anvilJsonRpc(rpcUrl, 'anvil_setBalance', [owner, '0x56BC75E2D63100000']); // 100 ETH for gas
-  await anvilJsonRpc(rpcUrl, 'anvil_impersonateAccount', [owner]);
-  try {
-    const ownerWallet = createWalletClient({ account: owner, chain: base, transport: http(rpcUrl) });
-    const hash = await ownerWallet.writeContract({
-      address: registry,
-      abi: SERVICE_REGISTRY_OWNER_ABI,
-      functionName: 'changeMultisigPermission',
-      args: [multisig, true],
-      account: owner,
-      chain: base,
-    });
-    await publicClient.waitForTransactionReceipt({ hash });
-  } finally {
-    await anvilJsonRpc(rpcUrl, 'anvil_stopImpersonatingAccount', [owner]);
-  }
-
-  const nowAuthorized = await publicClient.readContract({
-    address: registry,
-    abi: SERVICE_REGISTRY_OWNER_ABI,
-    functionName: 'mapMultisigs',
-    args: [multisig],
-  });
-  if (!nowAuthorized) {
-    throw new Error(
-      `[fork-remediation #2341] mapMultisigs(${multisig}) still false after changeMultisigPermission`,
-    );
-  }
 }
 
 /**
@@ -559,9 +478,6 @@ export async function bootstrapStakedOperator(
   fixture: DaemonHarnessFixture,
 ): Promise<BootstrappedOperator> {
   const rpcUrl = fixture.anvil.rpcUrl;
-
-  // FORK-ONLY: see `remediateStOlasMultisigAuthorizationOnFork` above — issue #2341.
-  await remediateStOlasMultisigAuthorizationOnFork(rpcUrl);
 
   // Step 1: Create a temp earning dir under implStateRoot.
   const earningDir = await mkdtemp(join(fixture.implStateRoot, 'earning-'));
@@ -591,6 +507,10 @@ export async function bootstrapStakedOperator(
     throw new Error('FleetBootstrapper did not expose a master EOA address');
   }
 
+  // The committed snapshot already supports staking and predates the current distributor.
+  if (!fixture.fromSnapshot) {
+    await prepareStakingOnFork(fixture.anvil, getAddress(masterAddress));
+  }
   await anvilJsonRpc(rpcUrl, 'anvil_setBalance', [
     getAddress(masterAddress) as Address,
     '0x56BC75E2D63100000', // 100 ETH in hex — exact value from staking.ts
