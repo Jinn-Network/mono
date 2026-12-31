@@ -89,6 +89,18 @@ describe("runLock — lifecycle transition", () => {
     expect(entries[entries.length - 1]).toMatchObject({ action: "lock", subject: "draft-1", outcome: "ok" });
   });
 
+  test("a non-Inspect draft can lock with a gating override alone", async () => {
+    const context = contextFor(makeClock());
+    const draftId = "gating";
+    await setUpQuotedDraft(context.clock, draftId);
+    expect(updateDraft(context, {
+      draftId,
+      patch: { assurance: { preset: "direct-check", overrides: { independence: "gating" } } },
+    }).ok).toBe(true);
+    expect((await runQuote(context, { draftId })).ok).toBe(true);
+    expect(runLock(context, { draftId }).ok).toBe(true);
+  });
+
   test("retains an exact registration closure ordered Task material -> Tasks -> Benchmark -> Run", async () => {
     const clock = makeClock();
     await setUpQuotedDraft(clock);
