@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { loadStackPublishedCatalogPackages } from './platform-catalog.mjs';
-import { FIXTURE_MANIFEST_NAME, readFixtureManifest } from './fixture-manifest.mjs';
+import { FIXTURE_MANIFEST_NAME, loadFixtureGuardedCatalogPackages, readFixtureManifest } from './fixture-manifest.mjs';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/u;
 
@@ -161,11 +161,11 @@ if (
       if (!args.includes('--base') || !base) throw new Error('--base <git-ref> is required');
       let checked = 0;
       const additions = [];
-      for (const pkg of loadStackPublishedCatalogPackages(root)) {
-        const candidate = readFixtureManifest(join(root, pkg.directory));
-        if (candidate === null) continue;
+      for (const pkg of loadFixtureGuardedCatalogPackages(root)) {
         const baseline = readManifestAtRef(base, pkg.directory);
         if (baseline === null) continue;
+        // A missing manifest is compared as an empty one, so deleting it removes every entry.
+        const candidate = readFixtureManifest(join(root, pkg.directory)) ?? { version: 1, entries: [], errata: [] };
         const { added } = compareFixtureManifests(baseline, candidate, { label: pkg.directory });
         checked += 1;
         if (added.length > 0) additions.push(`${pkg.directory}: +${added.join(', +')}`);

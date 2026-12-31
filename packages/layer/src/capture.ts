@@ -162,6 +162,10 @@ class RecordingScrubPipeline extends ScrubPipeline {
     return this.chain.flatMap((p) => p.components);
   }
 
+  override async assertReady(): Promise<void> {
+    for (const pipeline of this.chain) await pipeline.assertReady();
+  }
+
   override async run(attributes: Attributes): Promise<ScrubResult> {
     let current = attributes;
     const redactions: RedactionRecord[] = [];

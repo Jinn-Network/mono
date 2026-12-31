@@ -5,9 +5,26 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync, writeFil
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { loadStackPublishedCatalogPackages } from './platform-catalog.mjs';
+import { loadCatalogPackages, loadStackPublishedCatalogPackages } from './platform-catalog.mjs';
 
 export const FIXTURE_MANIFEST_NAME = 'manifest.sha256.json';
+
+// Guarded although they are not stack-published: the checker ships on its own version, and
+// its public conformance kit is as frozen as any stack package's fixtures (#5465).
+const GUARDED_OUTSIDE_THE_STACK = ['@colophon-claims/check'];
+
+// The packages whose fixtures are append-only. This is not a publish list: the npm lanes and
+// the stable lane's registry baseline keep reading loadStackPublishedCatalogPackages.
+export function loadFixtureGuardedCatalogPackages(repoRoot) {
+  const cataloged = loadCatalogPackages(repoRoot);
+  const outside = GUARDED_OUTSIDE_THE_STACK.map((name) => {
+    const pkg = cataloged.find((candidate) => candidate.name === name);
+    // A rename must not drop a package out of the guard unnoticed.
+    if (!pkg) throw new Error(`fixture-guarded package ${name} is not in the platform catalog`);
+    return pkg;
+  });
+  return [...loadStackPublishedCatalogPackages(repoRoot), ...outside];
+}
 
 export class FixtureEntryTypeError extends Error {
   constructor(id) {
@@ -83,7 +100,7 @@ if (
     const write = args.includes('--write');
     if (!write && !args.includes('--check')) throw new Error('pass --write or --check');
     const drift = [];
-    for (const pkg of loadStackPublishedCatalogPackages(root)) {
+    for (const pkg of loadFixtureGuardedCatalogPackages(root)) {
       const packageRoot = join(root, pkg.directory);
       if (write) {
         rewriteFixtureManifest(packageRoot);
