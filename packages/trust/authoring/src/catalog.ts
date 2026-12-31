@@ -15,6 +15,7 @@ import { dirname } from "node:path";
 import { randomBytes } from "node:crypto";
 import {
   canonicalJsonBytes,
+  ceremonyEvidenceDigest,
   didPkh,
   isCalendarStrictRfc3339,
   recordDigest,
@@ -37,7 +38,7 @@ import {
 } from "@jinn-network/trust-core";
 
 import { NATIVE_ANCHOR_CHAIN_ID, type AnchorDeclaration } from "./anchor.js";
-import type { SealedBindingEntry } from "./binding.js";
+import { scopeForRole, type SealedBindingEntry } from "./binding.js";
 import type { CeremonySigner } from "./ceremony.js";
 import { TrustAuthoringError } from "./errors.js";
 import type { NativeRoleIdentityRole } from "./roles.js";
@@ -340,6 +341,16 @@ function assertBindingsWritable(
           + `${binding.key.didKey} to ${binding.agent}; the catalog holds the envelope, so the entry must name its key `
           + "and Agent",
       );
+    }
+    if (binding.ceremony.type !== "eoa") {
+      throw new TrustAuthoringError(`binding ${entry.digest} has ceremony type "${binding.ceremony.type}", but this catalog requires "eoa"`);
+    }
+    if (ceremonyEvidenceDigest(entry.ceremony) !== binding.ceremony.digest) {
+      throw new TrustAuthoringError(`binding ${entry.digest} has ceremony evidence that does not match its sealed envelope's digest`);
+    }
+    // The three discovery roles share a scope, so this cannot distinguish them from one another.
+    if (!sameScope(scopeForRole(entry.role), binding.scope)) {
+      throw new TrustAuthoringError(`binding ${entry.digest} names role "${entry.role}" whose scope differs from its sealed envelope's`);
     }
     if (!binding.anchors.some((reference) => reference.digest === entry.anchorDigest)) {
       throw new TrustAuthoringError(
