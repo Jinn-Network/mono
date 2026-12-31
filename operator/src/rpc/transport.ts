@@ -445,18 +445,27 @@ buildFallbackTransport.buildFromTransports = function buildFromTransports(
     const shape = fallback(stampingTransports, { rank, retryCount: 0 })(config);
     shape.request = (async (args: { method: string; params: unknown[] }) => {
       const perCall = fallback(orderSlots(), { rank, retryCount: 0 })(config);
+      // A raw send can reach the pool before its reply times out. Preserve every provider's
+      // answer for this request, including when a later rejection short-circuits fallback.
+      const attempts: Error[] = [];
+      if (args.method === 'eth_sendRawTransaction') {
+        perCall.value!.onResponse((result) => {
+          if (result.status === 'error') attempts.push(result.error);
+        });
+      }
       try {
         return await perCall.request(args as never);
       } catch (err) {
-        // shouldThrow-class errors (revert, user-rejected, CAIP 5000) are
-        // EVM/wallet-level — propagate unchanged so a single-slot revert is
-        // never misread as an exhausted-chain outage.
-        if (isViemShouldThrowError(err)) throw err;
+        const failure = attempts.length === 0 ? err
+          : new AggregateError(attempts, 'Raw transaction submission failed', { cause: err });
+        // Keep single-provider rejections and read errors unchanged. A terminal rejection
+        // after another send attempt still needs the earlier replies for reconciliation.
+        if (isViemShouldThrowError(err)) throw attempts.length > 1 ? failure : err;
         // The whole chain is exhausted. viem has no distinct "all transports
         // failed" class, so wrap the last underlying error in our structured
         // `AllRpcsFailedError` carrying the masked host list in ORIGINAL
         // configured order (never reordered).
-        throw new AllRpcsFailedError(maskedProviders, err);
+        throw new AllRpcsFailedError(maskedProviders, failure);
       }
     }) as typeof shape.request;
     return shape;

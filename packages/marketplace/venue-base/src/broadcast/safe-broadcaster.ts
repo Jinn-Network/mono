@@ -341,7 +341,8 @@ export function createSafeBroadcaster(input: {
       } catch (writeError) {
         if (writeError instanceof CostCapError) throw writeError;
         lastError = writeError;
-        const message = flattenError(writeError);
+        // An ambiguous fallback can contain a definite refusal from only one provider.
+        const message = writeError instanceof SenderBusyError ? "" : flattenError(writeError);
         if (message.includes("GS026")) await assertSignerIsOwner();
         if (message.includes("GS013") || message.includes("GS026")) {
           const inner = await decodeInner(request, null);
@@ -352,7 +353,7 @@ export function createSafeBroadcaster(input: {
             throw inner;
           }
         }
-        if (isNonceTooLow(writeError)) {
+        if (isNonceTooLow(message)) {
           // A transaction of this call may be the one that used the nonce, and re-signing a NEW
           // Safe execTransaction at the advanced Safe nonce is NOT idempotent. `reconcile` also
           // covers a row that is already resolved, when the node was behind the ledger; the rest
@@ -360,7 +361,7 @@ export function createSafeBroadcaster(input: {
           const reconciled = await reconcile(pinnedNonce, request);
           if (reconciled !== undefined) return reconciled;
           pinnedNonce = undefined;
-        } else if (isReplacementRefused(writeError)) {
+        } else if (isReplacementRefused(message)) {
           // Preparation can report the conflict before recordAndSend has written a row.
           const key = { chainId: input.chainId, from, nonce: pinnedNonce };
           const current = input.ledger.get(key);
@@ -370,7 +371,7 @@ export function createSafeBroadcaster(input: {
           throw new SenderBusyError(`account nonce ${pinnedNonce} is occupied by an unknown transaction`, {
             cause: writeError,
           });
-        } else if (isDefiniteRejection(writeError)) {
+        } else if (isDefiniteRejection(message)) {
           // A fee floor refusal can be retried at this nonce. An ambiguous response cannot
           // authorize a higher bid, so it must go back through sender reconciliation instead.
           refusedFees = fees;

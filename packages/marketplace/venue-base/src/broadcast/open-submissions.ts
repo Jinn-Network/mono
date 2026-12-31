@@ -77,6 +77,15 @@ function isAlreadyKnown(error: unknown): boolean {
   return lower.includes("already known") || lower.includes("already imported");
 }
 
+/** Older fallback transports expose only the last failure. The earlier attempts are unknown. */
+function submissionFailures(error: unknown): readonly unknown[] {
+  for (let cause = error; cause instanceof Error; cause = cause.cause) {
+    if (cause instanceof AggregateError && cause.errors.length > 0) return cause.errors;
+  }
+  return flattenError(error).toLowerCase().includes("all rpc providers in the fallback chain failed")
+    ? [undefined, error] : [error];
+}
+
 /**
  * Sends a signed transaction with its ledger row written first. The hash of a signed transaction
  * is known before it is sent, so there is no moment at which the node holds one the ledger has
@@ -89,18 +98,21 @@ export async function recordAndSend(
 ): Promise<Hex> {
   const txHash = keccak256(rawTransaction);
   const previous = input.ledger.get(row);
-  input.ledger.record({
+  const candidate = {
     ...row,
     txHash,
     rawTransaction,
     priorTxHashes: (row.priorTxHashes ?? []).filter((hash) => hash !== txHash),
-  });
+  };
+  input.ledger.record(candidate);
   try {
     await input.walletClient.sendRawTransaction({ serializedTransaction: rawTransaction });
   } catch (error) {
-    if (isAlreadyKnown(error)) return txHash;
-    const occupied = isReplacementRefused(error);
-    if (occupied || isDefiniteRejection(error)) {
+    const failures = submissionFailures(error);
+    if (failures.some(isAlreadyKnown)) return txHash;
+    const conflict = failures.find(isReplacementRefused);
+    const occupied = conflict !== undefined;
+    if (failures.every((failure) => isReplacementRefused(failure) || isDefiniteRejection(failure))) {
       // The refusal applies only to this send. Even an identical earlier send could have made
       // it to another node. Keep every earlier candidate, including its original signed bytes.
       if (previous !== undefined && previous.resolvedAtMs === undefined) {
@@ -112,6 +124,13 @@ export async function recordAndSend(
           ...(occupied ? { sendFailure: "occupied" } : { sendFailure: "rejected", resolvedAtMs: submittedAtMs }),
         });
       }
+      throw conflict ?? failures.at(-1);
+    }
+    if (failures.length > 1) {
+      // Another provider may have accepted the bytes. A later refusal cannot undo that
+      // send or authorize a fresh bid. Reconcile this candidate and every predecessor.
+      if (occupied) input.ledger.record({ ...candidate, sendFailure: "occupied" });
+      throw new SenderBusyError(`submission at nonce ${row.nonce} has an uncertain outcome`, { cause: error });
     }
     throw error;
   }
