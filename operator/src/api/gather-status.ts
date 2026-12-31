@@ -27,7 +27,8 @@ import {
 } from '../earning/contracts.js';
 import { stage1MinMasterEth } from '../earning/bootstrap.js';
 import { JINN_STAKING_ABI } from '../earning/stolas-staking.js';
-import type { FleetState } from '../earning/types.js';
+import { isRequesterPersona, type FleetState } from '../earning/types.js';
+import { BASE_ONBOARDING_CLOSED, hasSavedBaseStake } from '../earning/base-onboarding-guidance.js';
 import { displayFleetServiceIndex } from '../earning/fleet-display-index.js';
 import {
   assembleStatusV1,
@@ -587,6 +588,23 @@ function readPlaneMode(_status: StatusGatherConfig | undefined): 'legacy' | 'nat
   return 'native';
 }
 
+// The gas floor is for existing services only. Never include an unfilled
+// target slot or an inactive sibling in the budget for a closed network.
+export function baseStakingHints(
+  fleet: FleetState | null,
+  target: number,
+  minGas: bigint,
+  refusals: Record<number, string>,
+  stakingStates?: Record<number, number>,
+): Pick<GatheredStatusRaw, 'baseStaking' | 'minMasterEthWei'> {
+  const size = fleet?.services.length ?? 0;
+  const eligible = size - Object.keys(refusals).length;
+  return {
+    baseStaking: { closed: eligible < target || eligible < size, refusals, stakingStates },
+    minMasterEthWei: eligible ? (minGas * BigInt(Math.min(eligible, target))).toString() : undefined,
+  };
+}
+
 /** Collect status inputs without assembling the legacy mega-response. */
 export async function gatherGatheredStatusRaw(
   store: Store,
@@ -813,6 +831,20 @@ export async function gatherGatheredStatusRaw(
     rewardClaimIntervalMs: status.rewardClaimIntervalMs,
   };
 
+  // A requester Safe or a standalone Stage 1 builder identity needs no stake.
+  // Never poll staking contracts here (#992). A saved post-stake step is a
+  // reason to show gas levels, not proof the service can resume.
+  const builderOnly = fleet?.fleet_stage === 'stage1' && fleet.services.length === 0;
+  if (vk === 'base' && !isRequesterPersona(fleet) && !builderOnly) {
+    const refusals: Record<number, string> = {};
+    for (const service of fleet?.services ?? []) {
+      if (!hasSavedBaseStake(service)) {
+        refusals[service.index] = BASE_ONBOARDING_CLOSED;
+      }
+    }
+    Object.assign(raw, baseStakingHints(fleet, status.config?.targetServices ?? 1, chainCfg.minEoaGasEth, refusals));
+  }
+
   // Auto-restake gating (issue #651). Must mirror main.ts:~2520-2523 — when
   // that predicate changes (evictionCheckIntervalMs > 0 && stakingMode ===
   // 'standard' && !!CHAIN_CONFIG.distributorAddress), this one must change
@@ -846,6 +878,27 @@ export async function gatherGatheredStatusRaw(
       ok: false,
       error: errorMessage(e),
     };
+  }
+
+  // CLI status can open an earning directory last used on another network.
+  // Never query or cache that fleet's wallet balances against the wrong chain.
+  const networkName = vk === 'base' ? 'Base mainnet' : 'Base Sepolia';
+  if (fleet && fleet.chain !== vk) {
+    const saved = fleet.chain === 'base' ? 'Base mainnet' : 'Base Sepolia';
+    raw.networkMismatch = {
+      configured: status.network,
+      hint: `The saved fleet uses ${saved}. The configuration selects ${networkName}. Choose a matching configuration or earning directory.`,
+    };
+  } else if (raw.rpc.ok && raw.rpc.chainId !== viemChain.id) {
+    raw.networkMismatch = {
+      configured: status.network,
+      hint: `The RPC returned chain ${raw.rpc.chainId}. Check the RPC for ${networkName} and retry.`,
+    };
+  }
+  if (raw.networkMismatch) {
+    raw.minMasterEthWei = undefined;
+    raw.baseStaking = undefined;
+    return raw;
   }
 
   if (fleet?.master_address) {

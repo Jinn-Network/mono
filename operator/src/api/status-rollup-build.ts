@@ -4,7 +4,8 @@
  * Contract: spec/2026-04-14-client-surface.md §4.1.
  */
 
-import type { GatheredStatusRaw } from './status-build.js';
+import { BASE_ONBOARDING_CLOSED } from '../earning/base-onboarding-guidance.js';
+import { BASE_GAS_WARNING, fleetActions, type GatheredStatusRaw } from './status-build.js';
 import { isOperationalServiceStep } from '../earning/types.js';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -105,8 +106,13 @@ function buildExitRollup(
   raw: GatheredStatusRaw,
   needsAttention: number,
 ): { blocking: boolean; hint: string | null } {
+  if (raw.networkMismatch) return { blocking: true, hint: raw.networkMismatch.hint };
   if (!raw.rpc.ok) {
-    return { blocking: true, hint: friendlyRpcHint(raw.rpc.error) };
+    const hint = friendlyRpcHint(raw.rpc.error);
+    return { blocking: true, hint: raw.baseStaking?.closed ? `${hint} ${BASE_ONBOARDING_CLOSED}` : hint };
+  }
+  if (raw.baseStaking?.closed) {
+    return { blocking: true, hint: BASE_ONBOARDING_CLOSED };
   }
   if (needsAttention > 0) {
     return { blocking: true, hint: 'Run `jinn fleet` for per-service detail.' };
@@ -116,7 +122,7 @@ function buildExitRollup(
       if (BigInt(raw.master.balanceWei) < BigInt(raw.minMasterEthWei)) {
         return {
           blocking: false,
-          hint: 'Master ETH runway is low; top up the master wallet soon.',
+          hint: raw.baseStaking ? BASE_GAS_WARNING : 'Master ETH runway is low; top up the master wallet soon.',
         };
       }
     } catch {
@@ -225,8 +231,6 @@ export function assembleStatusDetailV1(raw: GatheredStatusRaw): StatusDetailV1 {
     };
   }
 
-  // Next actions: reuse the buildNextActions logic from status-build via raw
-  // We reconstruct a minimal fleet summary for the shared helper.
   const nextActions = buildNextActionsFromRaw(raw);
 
   return {
@@ -240,10 +244,7 @@ export function assembleStatusDetailV1(raw: GatheredStatusRaw): StatusDetailV1 {
   };
 }
 
-/**
- * Derive prioritised next actions from GatheredStatusRaw without importing
- * the full assembleStatusV1 pipeline.
- */
+/** Derive detail actions without running the full status assembler. */
 function buildNextActionsFromRaw(raw: GatheredStatusRaw): string[] {
   const actions: string[] = [];
 
@@ -251,34 +252,7 @@ function buildNextActionsFromRaw(raw: GatheredStatusRaw): string[] {
     actions.push('Restore RPC access — check rpcUrl / network for live balances and rewards.');
   }
 
-  const fleet = raw.fleet;
-  if (!fleet) {
-    actions.push('Run bootstrap (`jinn run` with JINN_PASSWORD) to create fleet and staking state.');
-  } else {
-    if (!fleet.master_address) {
-      actions.push('Complete earning bootstrap so master_address is recorded.');
-    }
-    for (const s of fleet.services) {
-      if (s.error) {
-        actions.push(`Service ${s.index}: ${s.error}`);
-      }
-      if (!isOperationalServiceStep(s.step)) {
-        actions.push(`Resume service ${s.index}: local step "${s.step}" — re-run jinn run.`);
-      } else if (s.step === 'safe_binding_pending') {
-        actions.push(`Service ${s.index}: identity binding pending; daemon will retry setAgentWallet on next bootstrap.`);
-      }
-    }
-  }
-
-  if (raw.master.address && raw.minMasterEthWei && raw.master.balanceWei !== undefined) {
-    try {
-      const bal = BigInt(raw.master.balanceWei);
-      const min = BigInt(raw.minMasterEthWei);
-      if (bal < min) {
-        actions.push('Fund master EOA with more ETH for gas (below configured minimum).');
-      }
-    } catch { /* ignore */ }
-  }
+  actions.push(...fleetActions(raw));
 
   const dedup = [...new Set(actions)];
   if (dedup.length === 0) {
@@ -296,7 +270,7 @@ export function assembleStatusRollupV1(
   const complete = services.filter(s => isOperationalServiceStep(s.step)).length;
   const needsAttention = services.filter(s => !isOperationalServiceStep(s.step) || s.error).length;
   const network: 'testnet' | 'mainnet' =
-    raw.fleet?.chain === 'base' ? 'mainnet' : 'testnet';
+    raw.networkMismatch?.configured ?? (raw.baseStaking || raw.fleet?.chain === 'base' ? 'mainnet' : 'testnet');
   const phase = network === 'testnet' ? 'phase-1b' : 'phase-2';
 
   const blockStr = raw.rpc.blockNumber ?? '0';

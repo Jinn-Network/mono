@@ -13,8 +13,12 @@
 
 import type { GatheredStatusRaw } from '../api/status-build.js';
 import type { StatusV1Response } from '../api/status-build.js';
-import { gatherGatheredStatusRaw, type StatusGatherConfig } from '../api/gather-status.js';
+import { baseStakingHints, gatherGatheredStatusRaw, type StatusGatherConfig } from '../api/gather-status.js';
 import { loadConfig, requireConfigPathFromArgvSources } from '../config.js';
+import { base } from 'viem/chains';
+import { inspectBaseService } from '../earning/base-onboarding.js';
+import { getChainConfig } from '../earning/contracts.js';
+import { createJinnPublicClient } from '../earning/viem-clients.js';
 import { Store } from '../store/store.js';
 import { resolveUiToken } from './daemon-control-client.js';
 
@@ -75,9 +79,7 @@ async function tryMergeStatusFromHttp(
   return local;
 }
 
-export async function gatherIntrospectionRaw(opts?: {
-  argv?: string[];
-}): Promise<GatheredStatusRaw> {
+async function gatherContext(opts?: { argv?: string[] }) {
   const configPath = requireConfigPathFromArgvSources(opts?.argv ?? []);
   const config = loadConfig(configPath);
   const store = new Store(config.dbPath);
@@ -96,5 +98,34 @@ export async function gatherIntrospectionRaw(opts?: {
     configPath,
   };
   const local = await gatherGatheredStatusRaw(store, status);
-  return tryMergeStatusFromHttp(config, local);
+  // A daemon's RPC snapshot cannot vouch for a local stake read.
+  const localBase = local.rpc.ok && local.rpc.chainId === base.id;
+  return { config, localBase, raw: await tryMergeStatusFromHttp(config, local) };
+}
+
+export async function gatherIntrospectionRaw(opts?: { argv?: string[] }): Promise<GatheredStatusRaw> {
+  return (await gatherContext(opts)).raw;
+}
+
+/** Only an explicit fleet inspection reads saved stakes. Keep status polling local (#992). */
+export async function gatherFleetRaw(opts?: { argv?: string[] }): Promise<GatheredStatusRaw> {
+  const { config, localBase, raw } = await gatherContext(opts);
+  if (!raw.baseStaking || raw.fleet?.chain !== 'base') return raw;
+  const client = createJinnPublicClient(config.rpcUrl, 'base');
+  const contracts = getChainConfig('base');
+  const refusals: Record<number, string> = {};
+  const stakingStates: Record<number, number> = {};
+  for (const service of raw.fleet.services) {
+    if (service.service_id !== null && !localBase) {
+      refusals[service.index] = 'Could not verify the saved stake. Check the Base mainnet RPC and retry.';
+      continue;
+    }
+    const { refusal, stakingState } = await inspectBaseService(service, config.stakingMode, client, contracts);
+    if (refusal) refusals[service.index] = refusal;
+    if (stakingState !== undefined) stakingStates[service.index] = stakingState;
+  }
+  return {
+    ...raw,
+    ...baseStakingHints(raw.fleet, config.targetServices, contracts.minEoaGasEth, refusals, stakingStates),
+  };
 }
