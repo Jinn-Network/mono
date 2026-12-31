@@ -3736,6 +3736,89 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       expect(String(refusal.message)).toContain(broken);
     });
 
+    async function cleanupCopies(h: Harness, argv: string[], format: string): Promise<string[]> {
+      if (format === 'human') {
+        const text = await runHuman(h, [...argv, '--human']);
+        expect(text).toContain('jinn ceremony rotate: COMPLETE');
+        return text.split('\n').filter((line) => line.startsWith('  - Copy ')).map((line) => line.slice(4)).sort();
+      }
+      const result = await run(h, argv);
+      expect(result.kind).toBe('ceremony_rotate_complete');
+      return (result.nextSteps as string[]).filter((line) => line.startsWith('Copy ')).sort();
+    }
+
+    const copyToHolders = (path: string) => `Copy ${path} only to operators who already use that catalog. Keep their existing genesis pin.`;
+
+    it.each(['json', 'human'])('lists both catalogs after losing the rotation receipt and resuming cleanup (%s)', async (format) => {
+      const { h, second } = await joinedElsewhere();
+      const retired = config(h).identityStores.solver!;
+      const keys = await solverKeysIn(retired);
+      // The rotation bound the replacement and repointed the config, but the first revocation never landed.
+      await expect(run(killedInWait(h, 2), rotateArgv(h, ['--execute']))).rejects.toThrow('killed during a finality wait');
+      rmSync(rotationPathOf(h));
+      const configured = readFileSync(h.configPath);
+      const argv = rotateArgv(h, ['--retiring-store', `solver=${retired}`, '--execute']);
+      await expect(run(killedInWait(h, 2), argv)).rejects.toThrow('killed during a finality wait');
+      expect(revokedIn(second.path, keys)).toEqual(all(true));
+      expect(revokedIn(h.catalogPath, keys)).toEqual(all(false));
+      const submissions = h.submitted.length;
+
+      const copies = await cleanupCopies(h, argv, format);
+      expect(h.submitted).toHaveLength(submissions);
+      expect(readFileSync(h.configPath)).toEqual(configured);
+      expect(revokedIn(h.catalogPath, keys)).toEqual(all(true));
+      expect(copies).toEqual([h.catalogPath, second.path].map(copyToHolders).sort());
+    });
+
+    it.each(['json', 'human'])('lists both restored catalogs across cleanup restarts and excludes unchanged proof (%s)', async (format) => {
+      const { h, second } = await joinedElsewhere();
+      const proof = await secondCatalog(h, '.jinn-operator-c');
+      expect((await run(h, [
+        'join', '--dir', h.dir, '--role-sets', 'requester,solver', '--catalog', proof.path, '--genesis', proof.genesis,
+        '--authority-store', h.authorityStore, '--execute',
+      ])).kind).toBe('ceremony_join_complete');
+      const retired = config(h).identityStores.solver!;
+      const stale = [h.catalogPath, second.path].map((path) => ({ path, bytes: readFileSync(path) }));
+      expect((await run(h, rotateArgv(h, ['--execute']))).kind).toBe('ceremony_rotate_complete');
+      const proofBytes = readFileSync(proof.path);
+      const configured = readFileSync(h.configPath);
+      for (const { path, bytes } of stale) writeFileSync(path, bytes);
+      const argv = rotateArgv(h, ['--retiring-store', `solver=${retired}`, '--execute']);
+      await expect(run(killedInWait(h, 2), argv)).rejects.toThrow('killed during a finality wait');
+      const submissions = h.submitted.length;
+      await expect(run(killedInWait(h, 1), argv)).rejects.toThrow('killed during a finality wait');
+
+      const copies = await cleanupCopies(h, argv, format);
+      expect(h.submitted).toHaveLength(submissions);
+      expect(readFileSync(h.configPath)).toEqual(configured);
+      expect(readFileSync(proof.path)).toEqual(proofBytes);
+      expect(copies).toEqual(stale.map(({ path }) => copyToHolders(path)).sort());
+
+      // A new cleanup for one restored file must not inherit the completed cleanup's other paths.
+      writeFileSync(stale[0]!.path, stale[0]!.bytes);
+      expect(await cleanupCopies(h, argv, format)).toEqual([copyToHolders(stale[0]!.path)]);
+      expect(h.submitted).toHaveLength(submissions + 1);
+    });
+
+    it('does not count a submitted cleanup anchor when a different transaction revoked the same keys', async () => {
+      const { h, retiredStore } = await leftByAnEarlierRotation();
+      const stale = readFileSync(h.catalogPath);
+      const argv = rotateArgv(h, ['--retiring-store', `solver=${retiredStore}`, '--execute']);
+      expect(await cleanupCopies(h, argv, 'json')).toEqual([copyToHolders(h.catalogPath)]);
+      const earlier = readFileSync(h.catalogPath);
+      const first = h.submitted.at(-1)!;
+
+      // Restore the stale file, interrupt before writing it and put the earlier catalog back.
+      writeFileSync(h.catalogPath, stale);
+      await expect(run(killedInWait(h, 1), argv)).rejects.toThrow('killed during a finality wait');
+      expect(h.submitted.at(-1)!.digest).toBe(first.digest);
+      expect(h.submitted.at(-1)!.transactionHash).not.toBe(first.transactionHash);
+      const submissions = h.submitted.length;
+      writeFileSync(h.catalogPath, earlier);
+      expect(await cleanupCopies(h, argv, 'json')).toEqual([]);
+      expect(h.submitted).toHaveLength(submissions);
+    });
+
     it('directs the human cleanup only to holders of the catalog that changed', async () => {
       const { h, second, retiredStore } = await leftByAnEarlierRotation();
       const third = await joinRequesterOnly(h);

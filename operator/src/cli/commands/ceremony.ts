@@ -3200,13 +3200,14 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
     ]), catalogPath, catalogAfterRun) + RETIRE_STORES_FLAGS + '.'
     : `resolve the store problem before cleanup. ${refusal}`;
   const elsewhereRecords = elsewhere.filter((path) => existsSync(path)).map((path) => {
-    const records = catalogRecords(loadCatalogFile(
+    const file = loadCatalogFile(
       ctx,
       path,
       `${namedBy(path)}. rotate reads it to revoke the retiring keys there. Repair it, or move it aside: rotate then names `
         + 'it and goes on, and prints the command to run once it is back.',
-    ));
-    return { catalogPath: path, bindings: records.bindings, revoked: revokedByVoucherIn(records) };
+    );
+    const records = catalogRecords(file);
+    return { catalogPath: path, ...records, anchors: file.anchors, revoked: revokedByVoucherIn(records) };
   });
   const otherTargets = elsewhereRecords.flatMap(({ catalogPath: path, bindings, revoked }) => {
     const targets = bindings
@@ -3222,7 +3223,10 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
   // revoked, of a key no store the config names holds. The plan and the completion name them with the step that revokes
   // them, and this run leaves them, so a leftover never blocks an urgent rotation.
   const agents = new Set([agentIri, ...(admissionAgent === undefined ? [] : [admissionAgent])]);
-  const catalogsRead = [{ catalogPath, bindings: catalog.bindings, revoked: revokedByVoucher }, ...elsewhereRecords] as const;
+  const catalogsRead = [
+    { catalogPath, ...catalog, anchors: catalogFile.anchors, revoked: revokedByVoucher },
+    ...elsewhereRecords,
+  ] as const;
   const unheld = catalogsRead
     .flatMap(({ catalogPath: path, bindings, revoked }) => bindings
       .filter(({ digest, binding }) => agents.has(binding.agent) && !revoked.has(digest)
@@ -3370,15 +3374,18 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
   // and the voucher, so a record is found whichever service the run that sent it was given.
   const recordKeyOf = ({ catalogPath: path, custody: signer }: PlannedRevocation): string => (
     signer.serviceIndex === custody.serviceIndex ? path : `${path} ${didPkh(84532, signer.agentEoa)}`);
-  const revocationActs = planned.map((act) => {
-    const others = resuming ? prior.otherRevocationAnchors : undefined;
-    const recorded = [
-      resuming && act.catalogPath === catalogPath ? prior.revocationAnchor : undefined,
-      others?.[`${act.catalogPath} ${act.plan.revokedBy}`],
-      others?.[act.catalogPath],
-    ].find((anchor) => anchor?.digest === act.plan.anchorDigest);
-    return { ...act, recorded };
-  });
+  const recordedRevocation = (path: string, revokedBy: string, digest: string) => {
+    if (!resuming) return undefined;
+    return [
+      path === catalogPath ? prior.revocationAnchor : undefined,
+      prior.otherRevocationAnchors?.[`${path} ${revokedBy}`],
+      prior.otherRevocationAnchors?.[path],
+    ].find((anchor) => anchor?.digest === digest);
+  };
+  const revocationActs = planned.map((act) => ({
+    ...act,
+    recorded: recordedRevocation(act.catalogPath, act.plan.revokedBy, act.plan.anchorDigest),
+  }));
   const revocationAct = revocationActs.find((act) => act.catalogPath === catalogPath);
   const otherRevocationActs = revocationActs.filter((act) => act !== revocationAct);
   /** The revocations another service's agent EOA signs, which the plan and the completion name. */
@@ -3743,8 +3750,19 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
 
     writeRotationReceipt(dir, { ...receipt, completedAt: new Date().toISOString() });
 
+    // A previous attempt can have rewritten a catalog before stopping in another's finality wait.
+    // The receipt records submission, so confirm the revocation and its transaction in the file
+    // we read at startup. An earlier cleanup of the same keys has the same digest.
+    const alreadyRewritten = ({ catalogPath: path, revocations, anchors }: (typeof catalogsRead)[number]) =>
+      revocations.some(({ revokedBy, anchors: references }) => references.some(({ digest }) => {
+        const hash = recordedRevocation(path, revokedBy, digest)?.locator?.transactionHash;
+        if (hash === undefined || !Array.isArray(anchors)) return false;
+        const locator: unknown = anchors.find((anchor) => anchor?.digest === digest)?.locator;
+        return typeof locator === 'object' && locator !== null && 'transactionHash' in locator && locator.transactionHash === hash;
+      }));
     // Cleanup can use one catalog as proof and write only to others with different genesis pins.
     const revokedIn = new Set([
+      ...(resuming ? catalogsRead.filter(alreadyRewritten).map(({ catalogPath: path }) => path) : []),
       ...(revocation === undefined ? [] : [catalogPath]),
       ...otherRevocations.map(({ catalogPath: path }) => path),
     ]);
