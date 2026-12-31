@@ -3303,7 +3303,7 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
           : without.length > 0
             ? `No one earning service in ${join(dir, 'earning')} did for every key of ${without}.`
               + (others.length === 0 ? '' : ` To rotate ${others}, leave ${without} out of --role-sets.`)
-              + ` To rotate ${without}, first run \`jinn ceremony join --catalog ${catalogPath}\` with one --service-index, whose `
+              + ` To rotate ${without}, first run \`jinn ceremony join --catalog ${shellWord(catalogPath)}\` with one --service-index, whose `
               + 'agent EOA then vouches for all of them, and rotate with that service. join refuses a family rotated before and '
               + 'a key the catalog revokes.'
             : `Different services did for different families, so rotate them in separate runs: ${perFamily.map(({ family, service }) =>

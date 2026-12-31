@@ -3451,8 +3451,8 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
     });
 
     /** `families` joined under service 73 into the catalog init sealed under service 72. */
-    async function joinedSameCatalog(families: string) {
-      const h = await provisioned();
+    async function joinedSameCatalog(families: string, options?: HarnessOptions) {
+      const h = await provisioned(options);
       h.useServices(agentAccount, otherServiceAccount);
       const joined = await run(h, [
         'join', '--dir', h.dir, '--role-sets', families, '--catalog', h.catalogPath,
@@ -3481,7 +3481,7 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
     });
 
     it('refuses a family no single service vouched for, and the way on it names works', async () => {
-      const h = await joinedSameCatalog('requester,solver,evaluator');
+      const h = await joinedSameCatalog('requester,solver,evaluator', { homePrefix: 'ceremony with spaces-' });
       const retiredKeys = await solverKeysIn(config(h).identityStores.solver!);
       // Each service vouches for some of the solver keys here and neither for all three, which no ceremony writes.
       const file = JSON.parse(readFileSync(h.catalogPath, 'utf-8')) as { bindings: { envelope: string }[] };
@@ -3500,7 +3500,7 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       expect(refusal.details).toMatchObject({ state: 'rebind-voucher-mismatch' });
       expect(String(refusal.hint)).toContain('did for every key of solver.');
       expect(String(refusal.hint)).toContain('To rotate evaluator, leave solver out of --role-sets.');
-      expect(String(refusal.hint)).toContain(`To rotate solver, first run \`jinn ceremony join --catalog ${h.catalogPath}\``);
+      expect(String(refusal.hint)).toContain(`To rotate solver, first run \`jinn ceremony join --catalog '${h.catalogPath}'\``);
       unchanged();
       expect((await run(h, ['rotate', '--dir', h.dir, '--role-sets', 'evaluator', ...as73, '--execute'])).kind).toBe('ceremony_rotate_complete');
       expect((await run(h, [
