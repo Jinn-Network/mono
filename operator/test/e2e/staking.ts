@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPublicClient, http, parseAbi, type Address } from 'viem';
 import { base } from 'viem/chains';
-import { FleetBootstrapper } from '../../src/earning/bootstrap.js';
+import { AnvilFleetBootstrapper as FleetBootstrapper } from '../_support/chain/anvil-fleet-bootstrapper.js';
 import {
   SERVICE_REGISTRY_L2_ABI,
   getChainConfig,

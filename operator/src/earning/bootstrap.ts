@@ -59,7 +59,13 @@ import type {
   ServiceStep,
   StakingMode,
 } from './types.js';
-import { createDefaultServiceState, isOperationalServiceStep } from './types.js';
+import {
+  createDefaultFleetState,
+  createDefaultServiceState,
+  isOperationalServiceStep,
+  isStakedLikeServiceStep,
+} from './types.js';
+import { BASE_ONBOARDING_CLOSED, baseOnboardingRefusal } from './base-onboarding.js';
 import {
   formatBootstrapOperatorMessage,
   isJinnDebug,
@@ -828,6 +834,11 @@ export class FleetBootstrapper {
     return balance;
   }
 
+  // The test harness overrides this only for its own loopback Anvil node.
+  protected async allowsNewStakes(): Promise<boolean> {
+    return this.chain === 'base-sepolia';
+  }
+
   /**
    * Stage 1 + Stage 2 — full operator bootstrap. Calls `ensureStage1`
    * first; on success, walks Stage 2 per service. Builder-only users who
@@ -842,6 +853,17 @@ export class FleetBootstrapper {
    * See docs/superpowers/specs/2026-05-13-plug-in-builder-entry-point-design.md §5.1.
    */
   async ensureStage1And2(password: string): Promise<FleetBootstrapResult> {
+    // Check the full operator path before Stage 1 can create or request funding
+    // for a wallet. Standalone builder identity and requester setup are separate.
+    const newStakesAllowed = await this.allowsNewStakes();
+    if (!newStakesAllowed) {
+      const existing = await this.store.tryLoadExisting() ?? createDefaultFleetState(this.chain);
+      const message = await baseOnboardingRefusal(
+        existing, this.targetServices, this.stakingMode, this.publicClient, this.config.stakingContract,
+      );
+      if (message) return { ok: false, fleet_state: existing, message };
+    }
+
     // Stage 1 first — establishes fleet identity. Short-circuits if already done.
     const stage1Result = await this.ensureStage1(password);
     if (!stage1Result.ok) {
@@ -1016,8 +1038,6 @@ export class FleetBootstrapper {
         };
       }
 
-      this.warnMasterEthRunway(masterAddress, masterBalance, requiredMasterEth);
-
       // Phase 2: Bootstrap services up to target
       const mnemonic = await this.loadExistingMnemonic(state, password);
 
@@ -1037,7 +1057,8 @@ export class FleetBootstrapper {
         state = migration.state;
       }
 
-      state = await this.reconcileFleetWithChain(state, mnemonic);
+      state = await this.reconcileFleetWithChain(state, mnemonic, newStakesAllowed);
+      this.warnMasterEthRunway(masterAddress, masterBalance, requiredMasterEth);
 
       // Resume all services. For incomplete services, this picks up where they
       // left off. For "complete" services in standard mode, this also runs the
@@ -1057,6 +1078,7 @@ export class FleetBootstrapper {
       const needed = this.targetServices - completedCount;
 
       if (needed > 0) {
+        if (!newStakesAllowed) return { ok: false, fleet_state: state, message: BASE_ONBOARDING_CLOSED };
         console.error(`[fleet-bootstrap] ${completedCount}/${this.targetServices} services complete, bootstrapping ${needed} more`);
       }
 
@@ -1245,6 +1267,7 @@ export class FleetBootstrapper {
   private async reconcileFleetWithChain(
     state: FleetState,
     mnemonic: string,
+    newStakesAllowed: boolean,
   ): Promise<FleetState> {
     let next = state;
     for (const svc of state.services) {
@@ -1255,6 +1278,13 @@ export class FleetBootstrapper {
       };
       const result = reconcileServiceAgainstChain(this.stakingMode, svc, signals, ctx);
       if (result) {
+        // A stale record can turn a resume into a fresh stake. Stop before
+        // sweeping the old Safe or erasing the operator's recovery information.
+        const step = result.patch.step;
+        if (!newStakesAllowed && step && (!isStakedLikeServiceStep(step) ||
+          (step === 'service_staked' && signals.stakingState !== 1))) {
+          throw new Error(BASE_ONBOARDING_CLOSED);
+        }
         const abandoned = previousSafeBeingAbandoned(svc, result.patch);
         if (abandoned && state.master_address) {
           await this.sweepAbandonedSafeForService(
@@ -1560,6 +1590,9 @@ export class FleetBootstrapper {
         return this.store.updateService(index, { step: 'staked' });
       }
     }
+
+    // A prior read may be stale by the time the idempotency check runs.
+    if (!await this.allowsNewStakes()) throw new Error(BASE_ONBOARDING_CLOSED);
 
     // Pre-stake precondition: if migration cleared service_id but kept agent_address,
     // check the EOA is not already registered on-chain as an agent instance. If it is,
@@ -2462,6 +2495,8 @@ export class FleetBootstrapper {
       console.error(`[fleet-bootstrap] Service ${index}: service ${serviceId} already staked, skipping`);
       return this.store.updateService(index, { step: 'staked' });
     }
+
+    if (!await this.allowsNewStakes()) throw new Error(BASE_ONBOARDING_CLOSED);
 
     const agentKey = walletPrivateKeyAtIndex(mnemonic, index);
     const safeAddress = svc.safe_address!;

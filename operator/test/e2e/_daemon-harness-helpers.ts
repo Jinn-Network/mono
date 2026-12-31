@@ -44,7 +44,7 @@ import {
   jsonRpc as anvilJsonRpc,
   type AnvilHarness,
 } from '../_support/chain/anvil.js';
-import { FleetBootstrapper } from '../../src/earning/bootstrap.js';
+import { AnvilFleetBootstrapper as FleetBootstrapper } from '../_support/chain/anvil-fleet-bootstrapper.js';
 import {
   SERVICE_REGISTRY_L2_ABI,
   getChainConfig,

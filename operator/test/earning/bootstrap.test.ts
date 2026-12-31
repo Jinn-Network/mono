@@ -30,7 +30,7 @@ describe('Fleet bootstrap', () => {
 
     const bootstrapper = new FleetBootstrapper({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       rpcUrl: 'http://127.0.0.1:8545',
       stakingMode: 'standard',
     });
@@ -90,7 +90,7 @@ describe('Fleet bootstrap', () => {
 
     const bootstrapper = new FleetBootstrapper({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       rpcUrl: 'http://127.0.0.1:8545',
       stakingMode: 'standard',
     });
@@ -313,7 +313,7 @@ describe('Fleet bootstrap', () => {
 
     const bootstrapper = new FleetBootstrapper({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       rpcUrl: 'http://127.0.0.1:8545',
     });
 
@@ -340,13 +340,13 @@ describe('Fleet bootstrap', () => {
     // Pre-create state with master address
     const masterAddr = deriveMasterAddress(mnemonic);
     await store.save({
-      ...createDefaultFleetState('base'),
+      ...createDefaultFleetState('base-sepolia'),
       master_address: masterAddr,
     });
 
     const bootstrapper = new FleetBootstrapper({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       rpcUrl: 'http://127.0.0.1:8545',
     });
 
@@ -358,12 +358,12 @@ describe('Fleet bootstrap', () => {
     // Stage 1 mocks — bootstrap() now calls ensureStage1 first (nghf).
     vi.spyOn(bootstrapper as any, 'stepFleetSafePredict').mockImplementation(async () => {
       await store.patchFleet({ fleet_safe_address: '0xF1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1' });
-      return store.load('base');
+      return store.load('base-sepolia');
     });
-    vi.spyOn(bootstrapper as any, 'stepFleetSafeDeploy').mockImplementation(async () => store.load('base'));
+    vi.spyOn(bootstrapper as any, 'stepFleetSafeDeploy').mockImplementation(async () => store.load('base-sepolia'));
     vi.spyOn(bootstrapper as any, 'stepFleetIdentityRegister').mockImplementation(async () => {
       await store.patchFleet({ fleet_agent_id: '1', fleet_stage: 'stage1' });
-      return store.load('base');
+      return store.load('base-sepolia');
     });
 
     // Mock the service bootstrap steps.
@@ -401,13 +401,13 @@ describe('Fleet bootstrap', () => {
 
     const masterAddr = deriveMasterAddress(mnemonic);
     await store.save({
-      ...createDefaultFleetState('base'),
+      ...createDefaultFleetState('base-sepolia'),
       master_address: masterAddr,
     });
 
     const bootstrapper = new FleetBootstrapper({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       rpcUrl: 'http://127.0.0.1:8545',
       targetServices: 3,
     });
@@ -422,12 +422,12 @@ describe('Fleet bootstrap', () => {
     // Stage 1 mocks — bootstrap() now calls ensureStage1 first (nghf).
     vi.spyOn(bootstrapper as any, 'stepFleetSafePredict').mockImplementation(async () => {
       await store.patchFleet({ fleet_safe_address: '0xF2F2F2F2F2F2F2F2F2F2F2F2F2F2F2F2F2F2F2F2' });
-      return store.load('base');
+      return store.load('base-sepolia');
     });
-    vi.spyOn(bootstrapper as any, 'stepFleetSafeDeploy').mockImplementation(async () => store.load('base'));
+    vi.spyOn(bootstrapper as any, 'stepFleetSafeDeploy').mockImplementation(async () => store.load('base-sepolia'));
     vi.spyOn(bootstrapper as any, 'stepFleetIdentityRegister').mockImplementation(async () => {
       await store.patchFleet({ fleet_agent_id: '2', fleet_stage: 'stage1' });
-      return store.load('base');
+      return store.load('base-sepolia');
     });
 
     let serviceCounter = 100;
@@ -464,7 +464,7 @@ describe('Fleet bootstrap', () => {
     const masterAddr = deriveMasterAddress(mnemonic);
     const agentAddr = deriveAgentAddress(mnemonic, 1);
     await store.save({
-      ...createDefaultFleetState('base'),
+      ...createDefaultFleetState('base-sepolia'),
       master_address: masterAddr,
       services: [
         {
@@ -473,7 +473,7 @@ describe('Fleet bootstrap', () => {
           safe_address: '0x2222222222222222222222222222222222222222',
           service_id: 42,
           mech_address: '0x3333333333333333333333333333333333333333',
-          staking_address: '0x51c5f4982b9b0b3c0482678f5847ea6228cc8e54',
+          staking_address: null,
           step: 'complete',
           error: null,
         },
@@ -482,7 +482,7 @@ describe('Fleet bootstrap', () => {
 
     const bootstrapper = new FleetBootstrapper({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       rpcUrl: 'http://127.0.0.1:8545',
       stakingMode: 'standard',
     });
@@ -504,7 +504,7 @@ describe('Fleet bootstrap', () => {
       return store.updateService(index, {
         safe_address: '0x2222222222222222222222222222222222222222',
         service_id: 100,
-        staking_address: '0x51c5f4982b9b0b3c0482678f5847ea6228cc8e54',
+        staking_address: null,
         step: 'staked',
       });
     });
@@ -624,13 +624,13 @@ describe('Fleet bootstrap', () => {
 
     const masterAddr = deriveMasterAddress(mnemonic);
     await store.save({
-      ...createDefaultFleetState('base'),
+      ...createDefaultFleetState('base-sepolia'),
       master_address: masterAddr,
     });
 
     const bootstrapper = new FleetBootstrapper({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       rpcUrl: 'http://127.0.0.1:8545',
       stakingMode: 'standard',
     });
@@ -644,14 +644,14 @@ describe('Fleet bootstrap', () => {
     // legacy mint path (no fleet identity to reuse), exercising the ERC-8004 mint spy.
     vi.spyOn(bootstrapper as any, 'stepFleetSafePredict').mockImplementation(async () => {
       await store.patchFleet({ fleet_safe_address: '0xF3F3F3F3F3F3F3F3F3F3F3F3F3F3F3F3F3F3F3F3' });
-      return store.load('base');
+      return store.load('base-sepolia');
     });
-    vi.spyOn(bootstrapper as any, 'stepFleetSafeDeploy').mockImplementation(async () => store.load('base'));
+    vi.spyOn(bootstrapper as any, 'stepFleetSafeDeploy').mockImplementation(async () => store.load('base-sepolia'));
     vi.spyOn(bootstrapper as any, 'stepFleetIdentityRegister').mockImplementation(async () => {
       // Do NOT set fleet_agent_id here — this test asserts that stepRegisterAgent
       // is called for the service row (legacy mint path when fleet_agent_id is absent).
       await store.patchFleet({ fleet_stage: 'stage1' });
-      return store.load('base');
+      return store.load('base-sepolia');
     });
 
     // Stub the upstream OLAS steps; let the real `stepRegisterAgent` run.
@@ -1831,7 +1831,7 @@ describe('structured error envelope (jinn-mono-hjex.6)', () => {
 
     const bootstrapper = new FleetBootstrapper({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       rpcUrl: 'http://127.0.0.1:8545',
       stakingMode: 'standard',
     });
@@ -1856,7 +1856,7 @@ describe('structured error envelope (jinn-mono-hjex.6)', () => {
 
     const bootstrapper = new FleetBootstrapper({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       rpcUrl: 'http://127.0.0.1:8545',
       stakingMode: 'standard',
     });
@@ -1878,7 +1878,7 @@ describe('structured error envelope (jinn-mono-hjex.6)', () => {
 
     const bootstrapper = new FleetBootstrapper({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       rpcUrl: 'http://127.0.0.1:8545',
       stakingMode: 'standard',
     });
@@ -1902,7 +1902,7 @@ describe('structured error envelope (jinn-mono-hjex.6)', () => {
 
     const bootstrapper = new FleetBootstrapper({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       rpcUrl: 'http://127.0.0.1:8545',
       stakingMode: 'standard',
     });
@@ -1926,7 +1926,7 @@ describe('structured error envelope (jinn-mono-hjex.6)', () => {
 
     const bootstrapper = new FleetBootstrapper({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       rpcUrl: 'http://127.0.0.1:8545',
       stakingMode: 'standard',
     });

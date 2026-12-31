@@ -8,6 +8,7 @@ import { resolveCliPassword as defaultResolveCliPassword } from '../password.js'
 import {
   createCliSignerContext as defaultCreateCliSignerContext,
 } from '../execution-context.js';
+import { BASE_ONBOARDING_CLOSED } from '../../earning/base-onboarding.js';
 import { FleetBootstrapper } from '../../earning/bootstrap.js';
 import { retireFleetServiceOnChain as defaultRetireFleetServiceOnChain } from '../../earning/fleet-retire.js';
 import { findServiceByDisplayIndex as defaultFindServiceByDisplayIndex } from '../../earning/fleet-display-index.js';
@@ -154,7 +155,11 @@ export function createFleetScaleCommand(deps: FleetScaleDeps = PRODUCTION_DEPS):
       return;
     }
 
-    const { earningDir } = deps.loadConfig(parsed.values.config as string | undefined);
+    const { earningDir, network } = deps.loadConfig(parsed.values.config as string | undefined);
+    if (to > current && network === 'mainnet') {
+      emitEnvelope({ code: 'fatal', message: BASE_ONBOARDING_CLOSED }, { writer: ctx.writer, exit: ctx.exit });
+      return;
+    }
     const pw = deps.resolveCliPassword(ctx.argv, ctx.env, { earningDir });
     if (!pw.ok) {
       emitEnvelope(

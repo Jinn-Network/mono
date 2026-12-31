@@ -53,10 +53,12 @@ The SPA at `src/dashboard/spa/` has two distinct modes, switched by `App.tsx` ba
 
 ### 3.1 Onboarding — bootstrap not yet running
 
+[Base mainnet onboarding closed on December 31, 2026](../docs/operator-mainnet.md). The marketplace is parked, new staking is restricted and rewards are exhausted. The flow below describes the design. A funding prompt does not establish that a new service can stake.
+
 Full-screen takeover that narrates the [11-step fleet bootstrap state machine](../docs/superpowers/specs/2026-04-09-hd-wallet-fleet-design.md) as three operator-meaningful phases:
 
 1. **Provisioning your wallet** — `wallet`, `safe_predicted` substeps. Generates the encrypted keystore + predicts the Safe address.
-2. **Fund your wallet** — `awaiting_funding`. The blocking step. The daemon polls every 15s and surfaces the funding gate via `/v1/bootstrap`; the panel renders the address card. On testnet, the daemon can drain the Coinbase Developer Platform faucet automatically; on mainnet, the operator funds manually.
+2. **Fund your wallet** — `awaiting_funding`. The blocking step. The daemon polls every 15s and surfaces the funding gate via `/v1/bootstrap`; the panel renders the address card. On testnet, the daemon can request funds from the Coinbase Developer Platform faucet.
 3. **Joining Jinn** — everything from `safe_deployed` through `mech_deployed`, `agent_registered`, `safe_binding_pending`. Non-blocking; the panel shows progress.
 
 When bootstrap reaches `complete`, the daemon flips into running mode and the SPA transitions to Operating. There is no Phase 4 — onboarding is one-time, not a permanent dashboard region.

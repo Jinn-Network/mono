@@ -2,7 +2,7 @@
 
 The Jinn operator daemon: a headless program built to take on tasks from the Jinn task marketplace, solve them through Harnesses, and evaluate other operators' Solutions.
 
-**Status: parked.** The operator network and the task marketplace it served are parked until there is demand for them. The marketplace on Base Sepolia is not running tasks. Its last settled work was on 13 August 2026, and every settled task and verdict up to then is on the [Jinn network explorer](https://jinn-indexer-production.up.railway.app/). A daemon started today finds no work and earns nothing. There is no mainnet operator flow ([`docs/operator-mainnet.md`](https://github.com/Jinn-Network/mono/blob/next/docs/operator-mainnet.md)).
+**Status: parked.** The operator network and the task marketplace it served are parked until there is demand for them. The marketplace on Base Sepolia is not running tasks. Its last settled work was on 13 August 2026, and every settled task and verdict up to then is on the [Jinn network explorer](https://jinn-indexer-production.up.railway.app/). A daemon started today finds no work and earns nothing. New operators cannot join Base mainnet ([`docs/operator-mainnet.md`](https://github.com/Jinn-Network/mono/blob/next/docs/operator-mainnet.md)).
 
 The software is retained, not offered. Nothing in this README is an invitation to run an operator, fund a wallet, stake OLAS, or move to mainnet. Do not fund any account because of it.
 
@@ -378,7 +378,7 @@ JINN_PASSWORD=secret jinn run --config ./my-config.json
 
 | Config key | Env override | Default |
 |---|---|---|
-| network | JINN_NETWORK | `testnet` (Base Sepolia). `mainnet` selects Base mainnet, where there is no operator flow. |
+| network | JINN_NETWORK | `testnet` (Base Sepolia). `mainnet` selects Base mainnet, where new staking is closed. |
 | rpcUrl | BASE_RPC_URL / JINN_RPC_URL | testnet: five-provider fallback chain headed by `base-sepolia.publicnode.com` (`DEFAULT_TESTNET_RPC_URLS`); mainnet: five-provider fallback chain headed by `mainnet.base.org` (`DEFAULT_MAINNET_RPC_URLS`). Accepts string OR array; env values split on commas. See "RPC fallback chain" below. |
 | claudeModel | JINN_CLAUDE_MODEL | claude-haiku-4-5-20251001 |
 | claudePath | JINN_CLAUDE_PATH | claude |
@@ -466,10 +466,10 @@ operates beneath both.
 
 ### Tokens
 
-| Role | Testnet (Base Sepolia) | Mainnet (Base), design only |
+| Role | Testnet (Base Sepolia) | Mainnet (Base), new staking closed |
 |---|---|---|
 | Gas (native) | ETH (CDP auto-funded on testnet) | ETH |
-| Staking bond | Pooled, protocol-managed via stOLAS distributor (operators hold nothing) | OLAS (operator-held) |
+| Staking bond | Pooled, protocol-managed via stOLAS distributor (operators hold nothing) | OLAS from the distributor in standard mode |
 | Reward | stOLAS | OLAS |
 
 **Important:** under stOLAS standard mode (the testnet default), operators
@@ -483,7 +483,7 @@ only once the pool was refilled.
 
 ### Mainnet
 
-There is no mainnet operator flow, and nothing here is an invitation to move an operator to mainnet, where the ETH and OLAS involved are real. [`docs/operator-mainnet.md`](https://github.com/Jinn-Network/mono/blob/next/docs/operator-mainnet.md) is a placeholder, not a runbook.
+[New operator staking on Base mainnet closed on December 31, 2026](https://github.com/Jinn-Network/mono/issues/2335#issuecomment-8261098990). The marketplace is parked, contracts restrict new stakes and staking rewards ran out on November 27. This applies to both standard and self-bond mode. Existing staked services can resume. Do not send ETH or OLAS to join, even if a published build asks for funding. See the [mainnet runbook](https://github.com/Jinn-Network/mono/blob/next/docs/operator-mainnet.md) for the contract checks and reopening conditions.
 
 Whichever network a daemon points at, give each network its own `JINN_EARNING_DIR`
 so keystore and fleet state stay isolated. Mixing them on the same directory is an easy way to

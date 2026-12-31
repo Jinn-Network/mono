@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { spawnAnvilFork, jsonRpc as anvilJsonRpc, type AnvilHarness } from '../../_support/chain/anvil.js';
-import { FleetBootstrapper } from '../../../src/earning/bootstrap.js';
+import { AnvilFleetBootstrapper as FleetBootstrapper } from '../../_support/chain/anvil-fleet-bootstrapper.js';
 import { runScenario, type ScenarioVerdict, type ScenarioOptions } from '../../../scripts/release/scenario-types.js';
 
 const BASE_RPC_URL = process.env['BASE_RPC_URL'] ?? 'https://mainnet.base.org';

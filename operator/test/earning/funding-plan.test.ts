@@ -19,7 +19,7 @@ describe('planFleetFunding (read-only funding plan)', () => {
 
   function fakeChainConfig(): any {
     return {
-      chainId: 8453,
+      chainId: 84532,
       rpcUrl: 'http://127.0.0.1:8545',
       minEoaGasEth: 5_000_000_000_000_000n,
       minSafeEth: 2_000_000_000_000_000n,
@@ -32,7 +32,7 @@ describe('planFleetFunding (read-only funding plan)', () => {
 
     const plan = await planFleetFunding({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       chainConfigResolver: () => fakeChainConfig(),
       publicClientFactory: () => ({ getBalance: vi.fn() }) as any,
     });
@@ -52,7 +52,7 @@ describe('planFleetFunding (read-only funding plan)', () => {
 
     await planFleetFunding({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       chainConfigResolver: () => fakeChainConfig(),
       publicClientFactory: () => ({ getBalance: vi.fn() }) as any,
     });
@@ -70,7 +70,7 @@ describe('planFleetFunding (read-only funding plan)', () => {
 
     const plan = await planFleetFunding({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       chainConfigResolver: () => fakeChainConfig(),
       publicClientFactory: () => ({ getBalance: vi.fn() }) as any,
     });
@@ -89,7 +89,7 @@ describe('planFleetFunding (read-only funding plan)', () => {
 
     const plan = await planFleetFunding({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       password: 'wrong',
       chainConfigResolver: () => fakeChainConfig(),
       publicClientFactory: () => ({ getBalance: vi.fn() }) as any,
@@ -110,7 +110,7 @@ describe('planFleetFunding (read-only funding plan)', () => {
     const getBalance = vi.fn(async () => { throw new Error('connect ECONNREFUSED'); });
     const plan = await planFleetFunding({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       password: 'pw',
       chainConfigResolver: () => fakeChainConfig(),
       publicClientFactory: () => ({ getBalance }) as any,
@@ -127,7 +127,7 @@ describe('planFleetFunding (read-only funding plan)', () => {
     const mnemonic = generateMnemonic();
     const masterAddress = deriveMasterAddress(mnemonic);
     await store.saveMnemonicKeystore(await encryptMnemonic(mnemonic, 'pw'));
-    await store.save({ ...createDefaultFleetState('base'), master_address: masterAddress });
+    await store.save({ ...createDefaultFleetState('base-sepolia'), master_address: masterAddress });
 
     // Pre-Stage-1 (fleet_stage === 'none') the gate is the FULL bootstrap
     // budget: STAGE1_AGENT_ETH (0.010) + minEoaGasEth*2 (0.010) = 0.020 ETH
@@ -136,7 +136,7 @@ describe('planFleetFunding (read-only funding plan)', () => {
     const getBalance = vi.fn(async () => 20_000_000_000_000_000n); // 0.020 ETH
     const plan = await planFleetFunding({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       password: 'pw',
       chainConfigResolver: () => fakeChainConfig(),
       publicClientFactory: () => ({ getBalance }) as any,
@@ -155,12 +155,12 @@ describe('planFleetFunding (read-only funding plan)', () => {
     const mnemonic = generateMnemonic();
     const masterAddress = deriveMasterAddress(mnemonic);
     await store.saveMnemonicKeystore(await encryptMnemonic(mnemonic, 'pw'));
-    await store.save({ ...createDefaultFleetState('base'), master_address: masterAddress });
+    await store.save({ ...createDefaultFleetState('base-sepolia'), master_address: masterAddress });
 
     const getBalance = vi.fn(async () => 1_000_000_000_000_000n); // 0.001 ETH < 0.020
     const plan = await planFleetFunding({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       password: 'pw',
       chainConfigResolver: () => fakeChainConfig(),
       publicClientFactory: () => ({ getBalance }) as any,
@@ -186,7 +186,7 @@ describe('planFleetFunding (read-only funding plan)', () => {
     const mnemonic = generateMnemonic();
     const masterAddress = deriveMasterAddress(mnemonic);
     await realStore.saveMnemonicKeystore(await encryptMnemonic(mnemonic, 'pw'));
-    await realStore.save({ ...createDefaultFleetState('base'), master_address: masterAddress });
+    await realStore.save({ ...createDefaultFleetState('base-sepolia'), master_address: masterAddress });
 
     // Wrap the store; throw on any mutator.
     const mutatorCalls: string[] = [];
@@ -215,7 +215,7 @@ describe('planFleetFunding (read-only funding plan)', () => {
     const getBalance = vi.fn(async () => 10_000_000_000_000_000n);
     await planFleetFunding({
       earningDir,
-      chain: 'base',
+      chain: 'base-sepolia',
       password: 'pw',
       chainConfigResolver: () => fakeChainConfig(),
       storeFactory: () => wrappedStore,

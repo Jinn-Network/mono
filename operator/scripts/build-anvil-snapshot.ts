@@ -69,7 +69,7 @@ import {
 import { base } from 'viem/chains';
 import { privateKeyToAccount } from 'viem/accounts';
 import { getChainConfig } from '../src/earning/contracts.js';
-import { FleetBootstrapper } from '../src/earning/bootstrap.js';
+import { AnvilFleetBootstrapper as FleetBootstrapper } from '../test/_support/chain/anvil-fleet-bootstrapper.js';
 import { baseSnapshotMechFactory } from '../test/_support/chain/anvil.js';
 // CJS package; keep it as a direct client dependency because this builder runs
 // inside the client dependency boundary.
