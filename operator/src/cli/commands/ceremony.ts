@@ -2314,9 +2314,14 @@ function shellWord(value: string): string {
 }
 
 /** The rotate command that revokes the keys of `stores` in every catalog rotate reads (§4.5). */
-function retireStoresCommand(dir: string, stores: readonly (readonly [RoleSetName, string])[], catalog?: string): string {
+function retireStoresCommand(
+  dir: string,
+  stores: readonly (readonly [RoleSetName, string])[],
+  proofCatalog: string,
+  catalogAfterRun: string,
+): string {
   return `jinn ceremony rotate --dir ${shellWord(dir)} --role-sets ${stores.map(([family]) => family).join(',')} `
-    + (catalog === undefined ? '' : `--catalog ${shellWord(catalog)} `)
+    + (sameCatalogFile(proofCatalog, catalogAfterRun) ? '' : `--catalog ${shellWord(proofCatalog)} `)
     + `${stores.map(([family, store]) => `--retiring-store ${family}=${shellWord(store)}`).join(' ')} --execute`;
 }
 
@@ -2342,6 +2347,9 @@ async function leftBoundByStore(input: {
   readonly configuredStores: Partial<Record<RoleSetName, unknown>>;
   /** The keys of each store the config names, or will name once this run is complete, that is on disk and opened. */
   readonly currentKeys: ReadonlyMap<RoleSetName, ReadonlyMap<NativeRoleIdentityRole, RoleSigner>>;
+  /** The config's default catalog once this run is complete. Cleanup leaves it alone. */
+  readonly catalogAfterRun: string;
+  readonly retirementRefusal: (keys: Iterable<{ readonly keyId: string }>) => string | undefined;
   /** The families this run rotates, whose new keys the catalog binds once it is complete. */
   readonly rotating: readonly RoleSetName[];
   readonly retiredByReceipt: Partial<Record<RoleSetName, string>>;
@@ -2406,6 +2414,8 @@ async function leftBoundByStore(input: {
   const validFrom = (bindings: ReturnType<typeof bindingsOfKey>): number[] => bindings.map(({ binding }) => Date.parse(binding.validFrom));
   /** Why a run with `--retiring-store` naming this store would refuse it, whatever else it names. */
   const refusalOf = ({ family, keys }: Found, rotatedIn: CatalogRead): string | undefined => {
+    const refusal = input.retirementRefusal(keys.values());
+    if (refusal !== undefined) return refusal;
     if (typeof configuredStores[family] !== 'string') return `${configPath} names no ${family} store, and --retiring-store needs one.`;
     if ([...keys].some(([role, { keyId }]) => bindingsOfKey(rotatedIn, role, keyId).length === 0)) {
       return `${rotatedIn.catalogPath} does not bind that store's keys, and --retiring-store needs it to.`;
@@ -2474,7 +2484,7 @@ async function leftBoundByStore(input: {
     }
     // In one order, so that the groups one run revokes carry one command.
     const stores = found.filter((entry) => named.includes(entry)).map(({ family, storePath }) => [family, storePath] as const);
-    return { step: retireStoresCommand(dir, stores, rotatedIn === primary ? undefined : rotatedIn.catalogPath), noStep: null };
+    return { step: retireStoresCommand(dir, stores, rotatedIn.catalogPath, input.catalogAfterRun), noStep: null };
   };
   const groups: LeftBound[] = [];
   for (const group of found) {
@@ -3093,13 +3103,22 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
       storesNotOpened.push({ family, storePath, reason: cause instanceof Error ? cause.message : String(cause) });
     }
   }
-  if (revocationOnly) {
-    const configured = new Set([...currentKeys.values()].flatMap((keys) => [...keys.values()].map(({ keyId }) => keyId)));
-    const heldKey = retiring.find(({ keyId }) => configured.has(keyId));
-    if (heldKey !== undefined) refuseRetiringStore(`A store in ${configPath} still holds key ${heldKey.keyId}.`);
-    if (storesNotOpened.length > 0) {
-      refuseRetiringStore(`Cannot rule out keys still in use because ${storesNotOpened[0]!.storePath} could not be opened.`);
+  // Apply the same check before suggesting a cleanup as before executing it. Even an unrelated
+  // configured store must open to rule out sharing a key with the store being retired.
+  const configured = new Set([...currentKeys.values()].flatMap((keys) => [...keys.values()].map(({ keyId }) => keyId)));
+  const retirementRefusal = (keys: Iterable<{ readonly keyId: string }>): string | undefined => {
+    const unreadable = storesNotOpened[0];
+    if (unreadable !== undefined) {
+      return `Cannot rule out keys still in use because the ${unreadable.family} store at ${unreadable.storePath} could not be opened.`;
     }
+    for (const { keyId } of keys) {
+      if (configured.has(keyId)) return `A store in ${configPath} still holds key ${keyId}.`;
+    }
+    return undefined;
+  };
+  if (revocationOnly) {
+    const refusal = retirementRefusal(retiring);
+    if (refusal !== undefined) refuseRetiringStore(refusal);
   }
   if (!resuming) {
     const remaining = unaccountedBindings({ catalog, retiring, voucherDids, revokedByVoucher, held });
@@ -3172,10 +3191,14 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
   // The step that revokes the retired keys in such a catalog after this rotation, once it is back at
   // its path. A receipt that records no retiring store, once its rotation wrote the config, leaves
   // that store unknown here (above), so the step names none rather than the store now in use.
-  const revokeOnceBack = retireStoresCommand(dir, roleSets.map((family) => [
-    family,
-    retiringStores[family] === newStores[family] ? '<the store that rotation retired>' : retiringStores[family]!,
-  ])) + RETIRE_STORES_FLAGS;
+  const catalogAfterRun = revocationOnly ? defaultCatalog : catalogPath;
+  const refusal = retirementRefusal(retiring);
+  const revokeOnceBack = refusal === undefined
+    ? 'run ' + retireStoresCommand(dir, roleSets.map((family) => [
+      family,
+      retiringStores[family] === newStores[family] ? '<the store that rotation retired>' : retiringStores[family]!,
+    ]), catalogPath, catalogAfterRun) + RETIRE_STORES_FLAGS + '.'
+    : `resolve the store problem before cleanup. ${refusal}`;
   const elsewhereRecords = elsewhere.filter((path) => existsSync(path)).map((path) => {
     const records = catalogRecords(loadCatalogFile(
       ctx,
@@ -3214,7 +3237,9 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
     services,
     configuredStores,
     currentKeys,
-    rotating: roleSets,
+    catalogAfterRun,
+    retirementRefusal,
+    rotating: revocationOnly ? [] : roleSets,
     retiredByReceipt: prior?.retiring ?? {},
     catalogs: catalogsRead,
     unheld,
@@ -3483,7 +3508,7 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
         ...catalogsNotRead.flatMap((path) => [
           `${notReadText(path)}, so this run revokes nothing there: a copy of it that binds the retiring keys keeps them `
             + `bound. To revoke them there, ${putBackText(path)} before re-running with --execute. Or do so once this `
-            + `rotation is complete and run ${revokeOnceBack}.`,
+            + `rotation is complete and ${revokeOnceBack}`,
           '',
         ]),
         ...[...catalogsUnknown, ...leftBoundText('Once this rotation is complete, run')].flatMap((text) => [text, '']),
@@ -3753,7 +3778,7 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
           ...[...new Set(otherRevocations.map(({ catalogPath: path }) => path))].filter((path) => path !== catalogPath).map((path) => `Copy ${path} to the trustRootsPath of every operator that holds it: it `
             + `now revokes the retired keys too. rotate bound their replacements in ${catalogPath} only.`),
           ...catalogsNotRead.map((path) => `${notReadText(path)}, so rotate revoked nothing there: a copy of it that binds `
-            + `the retired keys keeps them bound. To revoke them there, ${putBackText(path)} and run ${revokeOnceBack}.`),
+            + `the retired keys keeps them bound. To revoke them there, ${putBackText(path)} and ${revokeOnceBack}`),
           ...catalogsUnknown,
           ...leftBoundText('Run'),
           'Restart every daemon: assertFresh makes a changed catalog under a running daemon a hard refusal.',
