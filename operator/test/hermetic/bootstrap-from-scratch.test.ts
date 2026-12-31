@@ -45,10 +45,12 @@ import { createPublicClient, http, parseAbi, type Address } from 'viem';
 import { base } from 'viem/chains';
 import {
   spawnAnvilFromState,
+  baseSnapshotMechFactory,
   jsonRpc as anvilJsonRpc,
   type AnvilHarness,
 } from '../_support/chain/anvil.js';
 import { FleetBootstrapper } from '../../src/earning/bootstrap.js';
+import { NATIVE_PAYMENT_TYPE } from '../../src/adapters/mech/types.js';
 import { SERVICE_REGISTRY_L2_ABI, getChainConfig } from '../../src/earning/contracts.js';
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
@@ -113,7 +115,8 @@ describeMaybe('hermetic bootstrap-from-scratch (spec §3.1 / §6 Home 1)', () =>
       })).map(Number);
 
       // ── awaiting_funding: generate the master EOA (ETH-only gate) ───────────
-      const bootstrapper1 = new FleetBootstrapper({ earningDir: earningDir!, chain: 'base', rpcUrl });
+      const snapshotMechFactory = baseSnapshotMechFactory(await publicClient.getBlockNumber());
+      const bootstrapper1 = new FleetBootstrapper({ earningDir: earningDir!, chain: 'base', rpcUrl, snapshotMechFactory });
       const phase2 = await bootstrapper1.bootstrap(PASSWORD);
       expect(phase2.funding, `expected awaiting_funding gate, got ok=${phase2.ok} message=${phase2.message}`).toBeTruthy();
       const eoaAddress = phase2.funding!.master_address as Address;
@@ -127,7 +130,7 @@ describeMaybe('hermetic bootstrap-from-scratch (spec §3.1 / §6 Home 1)', () =>
       expect(ethBalance, 'master EOA ETH balance still 0 after anvil_setBalance').toBeGreaterThan(0n);
 
       // ── re-bootstrap to completion (fresh provider avoids stale balance cache) ─
-      const bootstrapper2 = new FleetBootstrapper({ earningDir: earningDir!, chain: 'base', rpcUrl });
+      const bootstrapper2 = new FleetBootstrapper({ earningDir: earningDir!, chain: 'base', rpcUrl, snapshotMechFactory });
       const phase4 = await bootstrapper2.bootstrap(PASSWORD);
       expect(phase4.ok, `bootstrap did not complete: ${phase4.message}`).toBe(true);
 
@@ -136,6 +139,12 @@ describeMaybe('hermetic bootstrap-from-scratch (spec §3.1 / §6 Home 1)', () =>
       const safeAddress = firstService?.safe_address as Address | undefined;
       expect(serviceId, 'no service_id after bootstrap complete').toBeDefined();
       expect(safeAddress, 'no safe_address after bootstrap complete').toBeTruthy();
+
+      expect(await publicClient.readContract({
+        address: firstService.mech_address as Address,
+        abi: parseAbi(['function paymentType() view returns (bytes32)']),
+        functionName: 'paymentType',
+      })).toBe(NATIVE_PAYMENT_TYPE);
 
       // ── prove the flow actually reached STAKED state on-chain (staking.ts §5) ─
       // Service state must be Deployed (4) — the terminal of service_deployed.

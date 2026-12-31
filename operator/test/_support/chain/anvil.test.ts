@@ -1,8 +1,13 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { spawnAnvilFork, jsonRpc } from '@test/chain/anvil.js';
+import { baseSnapshotMechFactory, spawnAnvilFork, jsonRpc } from '@test/chain/anvil.js';
 import type { ChainTestHarness } from '@test/chain/interface.js';
+
+it('uses the historical native factory only for Base snapshots before the marketplace upgrade', () => {
+  expect(baseSnapshotMechFactory(58_973_591)).toBe('0x2E008211f34b25A7d7c102403c6C2C3B665a1abe');
+  expect(baseSnapshotMechFactory(58_973_592n)).toBeUndefined();
+});
 
 // This test requires Foundry (anvil) on PATH and internet connectivity for the fork.
 const RUN_ANVIL = process.env['JINN_TEST_SKIP_ANVIL'] !== '1';
