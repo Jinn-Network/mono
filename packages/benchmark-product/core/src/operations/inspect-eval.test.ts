@@ -1,10 +1,12 @@
-import { parseBenchmark } from "@jinn-network/benchmarking-records";
+import { parseBenchmark, parseRun } from "@jinn-network/benchmarking-records";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { cellKey } from "@jinn-network/benchmarking-records";
-import { createDraft, updateDraft } from "./drafts.js";
+import type { Assurance } from "../domain/draft.js";
+import { createDraft, readDraftDocument, updateDraft } from "./drafts.js";
+import { inspectDraft } from "./inspect.js";
 import { initWorkspace } from "./init.js";
 import { selectInspectEvaluation } from "./inspect-runtime.js";
 import { CLI_VERB_NAMES } from "../cli/main.js";
@@ -29,6 +31,8 @@ import {
 import { InspectEvalSelectionManifestSchema } from "../runtime/inspect-eval/manifest.js";
 import { suiteFactsFromAccountedInspectRun } from "../runtime/suite-protocol/from-inspect.js";
 import { getSealedBytes, putSealedBytes, sha256Hex } from "../workspace/sealed-store.js";
+import { deriveInspectEvaluationStrategy, type InspectEvaluationStrategy } from "../runtime/inspect/assurance.js";
+import { inspectRuntimeMethodForBinding } from "../runtime/inspect/disclosure.js";
 import { INSPECT_TASK_PROFILE_URI } from "../runtime/inspect/artifacts.js";
 import type { LocalProvisionerInput } from "@jinn-network/task-execution-backend-local";
 import { createEvaluationCellRegistry, createLocalProvisioner } from "../venue/provisioner.js";
@@ -193,6 +197,73 @@ describe("decideInspectViewExportMode", () => {
     expect(decideInspectViewExportMode({
       executionConformance: false, coverage: "full", leaderboardSubmitReady: false,
     })).toBe("refused");
+  });
+});
+
+describe.each(["task", "eval"])("Inspect %s lock", (kind) => {
+  const draftId = "inspect-lock";
+
+  async function selectAndQuote(assurance: Assurance, strategy: InspectEvaluationStrategy) {
+    const context = setup(draftId);
+    expect(updateDraft(context, { draftId, patch: { assurance } }).ok).toBe(true);
+    const input = {
+      draftId,
+      pythonPath: "/usr/bin/python3",
+      projectDir: "/tmp/inspect-project",
+      taskReference: "eval.py@hermetic",
+      arms: inspectManifest.arms,
+      scorer: { name: "match", passValue: "C" },
+    };
+    const selected = kind === "task"
+      ? await selectInspectEvaluation(context, { ...input, runOptions: { sampleId: "s01", maxSamples: 1 } })
+      : await selectInspectEvalRuntime(context, { ...input, coverage: "one_task" });
+    if (!selected.ok) throw new Error(selected.error.detail);
+    const { runtimeMethod } = selected.result;
+    expect(runtimeMethod.officialEvaluationRelationship).toBe(
+      strategy === "embedded" ? "same-execution-scorer" : "separate-log-verifier",
+    );
+    expect(inspectDraft(context, { draftId })).toMatchObject({ ok: true, result: { inspection: { runtimeMethod } } });
+    const quoted = await runQuote(context, { draftId }, {
+      createVenue: (options) => {
+        expect(options.inspectEvaluationStrategy).toBe(strategy);
+        return quoteVenue();
+      },
+    });
+    expect(quoted.ok, JSON.stringify(quoted)).toBe(true);
+    return { context, runtimeMethod };
+  }
+
+  test.each([
+    { preset: "direct-check", overrides: { independence: "gating" } },
+    { preset: "direct-check", overrides: { verdictRule: "majority" } },
+    { preset: "strict-agreement", overrides: { independence: "disclosed", distinctEvaluator: false, minVerdicts: 1 } },
+  ] as const)("refuses a separate verifier that would become embedded for %j", async (assurance) => {
+    const { context } = await selectAndQuote(assurance, "separate-log-verification");
+    expect(runLock(context, { draftId })).toMatchObject({
+      ok: false,
+      error: { code: "validation", issues: [{ path: "spec.assurance" }] },
+    });
+    expect(readDraftDocument(context.workspaceDir, draftId).state).toBe("quoted");
+    expect(requireRunState(context.workspaceDir, draftId).runSha256).toBeUndefined();
+  });
+
+  test.each([
+    [{ preset: "direct-check" }, "embedded"],
+    [{ preset: "separate-evaluator", overrides: { independence: "disclosed", distinctEvaluator: false } }, "embedded"],
+    [{ preset: "direct-check", overrides: { independence: "gating", distinctEvaluator: true } }, "separate-log-verification"],
+    [{ preset: "direct-check", overrides: { verdictRule: "majority", minVerdicts: 2 } }, "separate-log-verification"],
+  ] as const)("preserves the quoted strategy and disclosure for %j", async (assurance, strategy) => {
+    const { context, runtimeMethod } = await selectAndQuote(assurance, strategy);
+    const locked = runLock(context, { draftId });
+    if (!locked.ok) throw new Error(locked.error.detail);
+    expect(locked.result.runtimeMethod).toEqual(runtimeMethod);
+    const run = parseRun(getSealedBytes(context.workspaceDir, locked.result.runSha256));
+    expect(deriveInspectEvaluationStrategy(run.policy.evaluation)).toBe(strategy);
+    expect(inspectRuntimeMethodForBinding(
+      context.workspaceDir,
+      locked.result.draft.spec.evaluationRuntime,
+      run.policy.evaluation,
+    )).toEqual(runtimeMethod);
   });
 });
 
