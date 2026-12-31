@@ -258,6 +258,16 @@ describe("settling a previous attempt", () => {
     expect(chain.submittedNonces()).toEqual([0, 1]);
   });
 
+  test("an occupied nonce reported during preparation also survives restart", async () => {
+    vi.spyOn(chain.walletClient, "prepareTransactionRequest")
+      .mockRejectedValueOnce(new Error("replacement transaction underpriced"));
+    await expect(startProcess().execute(CLAIM)).rejects.toThrow(SenderBusyError);
+    chain.setFeeEstimate(5_000_000_000n);
+    await chain.sleep(STALE_MS * 2);
+    await expect(startProcess().execute(VERDICT)).rejects.toThrow(SenderBusyError);
+    expect(chain.writeCount()).toBe(0);
+  });
+
   test("a refused fee bump blocks any further bid while its predecessor may still mine", async () => {
     await die(CLAIM, "receipt");
     const original = firstRow()!;

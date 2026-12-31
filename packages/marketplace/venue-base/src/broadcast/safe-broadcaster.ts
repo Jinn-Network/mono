@@ -361,6 +361,12 @@ export function createSafeBroadcaster(input: {
           if (reconciled !== undefined) return reconciled;
           pinnedNonce = undefined;
         } else if (isReplacementRefused(writeError)) {
+          // Preparation can report the conflict before recordAndSend has written a row.
+          const key = { chainId: input.chainId, from, nonce: pinnedNonce };
+          const current = input.ledger.get(key);
+          if (current === undefined || current.resolvedAtMs !== undefined) {
+            input.ledger.record({ ...key, submittedAtMs: now(), fees: {}, sendFailure: "occupied" });
+          }
           throw new SenderBusyError(`account nonce ${pinnedNonce} is occupied by an unknown transaction`, {
             cause: writeError,
           });
