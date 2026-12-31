@@ -20,11 +20,9 @@
 # decision — not the §9 Option B above, which means runs-in-CI). The scheduled/manual
 # native-e2e-rig.yml run is supplemental advisory evidence only.
 #
-# Cadence (§8): the AUTHORITATIVE run is a workflow_dispatch on the EXACT
-# candidate SHA (triggered by release-readiness for the Monday cut). A single
-# Thursday 07:00 UTC pre-flight run on `next` HEAD is the early-warning signal,
-# skip-if-unchanged, with a fix runway before the cut. There is NO daily run and
-# NO per-push run — subscription rate limits + warm-operator wear bound it.
+# Run only on a maintainer's request before an operator release (#5502).
+# Each run uses the Claude subscription and two warm testnet operators.
+# Dispatch on the exact candidate SHA so the publish guard can use the verdict.
 #
 # Security posture (§9, ENFORCED — not assumed):
 #   - testnet-gate is a HUMAN-CREATED protected GitHub Actions Environment; its
@@ -33,8 +31,7 @@
 #     CONSUMES them. NB: there is intentionally NO funder private key — the
 #     preflight self-tops-up the operator's gas from the CDP testnet faucet
 #     (shipped creds), removing that stored-key requirement entirely.
-#   - This workflow NEVER runs on pull_request from forks. Triggers are
-#     schedule / workflow_dispatch only, and the dispatch run is checked out on a
+#   - The only trigger is workflow_dispatch. The suite checks out a
 #     candidate SHA that must be an ancestor of `next` or a `release/*` branch
 #     (enforced in the resolve step). An untrusted PR must never execute a job
 #     that can read the keystore. This is non-negotiable.
@@ -47,10 +44,6 @@ on:
         description: 'Exact release-candidate commit SHA to validate (the authoritative gate run). Defaults to next HEAD if blank.'
         required: false
         type: string
-  schedule:
-    # Thursday 07:00 UTC — pre-flight on `next` HEAD, skip-if-unchanged. Thursday
-    # (not Saturday) so it never collides with the Friday/Saturday readiness run.
-    - cron: '0 7 * * 4'
 
 # GITHUB_TOKEN scope for the check-run + commit-status posting. Not a stored
 # secret; the env-suite verdict is written via these permissions (§9).
@@ -61,8 +54,7 @@ permissions:
 
 # The warm operator is a SINGLETON (§9, §11). Serialize every run — two suites
 # hitting the same keystore / nonce / staking checkpoint would corrupt each
-# other. cancel-in-progress: false so an in-flight authoritative run is never
-# pre-empted by the Thursday pre-flight.
+# other. Keep an active run going if another request arrives.
 concurrency:
   group: environment-suite-warm-operator
   cancel-in-progress: false
@@ -99,27 +91,20 @@ jobs:
     # ceiling; the suite aborts its own scenarios on their wall-clock budgets.
     timeout-minutes: 75
     steps:
-      # Initial full-history checkout of the triggering ref so the resolve step
-      # below has a git repo + branch history to validate the candidate SHA
-      # against. (The default checkout ref is `next` for the schedule and the
-      # branch the dispatch was launched from for workflow_dispatch.)
+      # Fetch history from the dispatch ref for the ancestry check below.
       - name: Checkout (for SHA resolution)
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       # ── Resolve + guard the candidate SHA ────────────────────────────────
-      # Dispatch carries an explicit SHA (the authoritative gate run); the
-      # Thursday schedule resolves `next` HEAD. We REFUSE any SHA that is not an
-      # ancestor of `next` or a `release/*` branch (§9 — the suite only ever runs
-      # on integration / release lines, never on an arbitrary fork SHA).
+      # A blank input defaults to the tip of `next`. Only ancestors of `next`
+      # or a `release/*` branch can run with the keystore (§9).
       - name: Resolve candidate SHA
         id: resolve
         working-directory: ${{ github.workspace }}
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_SHA: ${{ github.event.inputs.candidate_sha }}
-          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           # Fetch next + every release/* head so the ancestry guard can see them.
@@ -147,74 +132,34 @@ jobs:
           fi
           echo "candidate_sha=${CANDIDATE_SHA}" >> "${GITHUB_OUTPUT}"
 
-          # Skip-if-unchanged (§8): the Thursday SCHEDULE run is a pre-flight, not
-          # the gate — if an `environment-suite` check-run already exists on this
-          # SHA (from a prior schedule run or the readiness dispatch), `next` HEAD
-          # hasn't moved since we last validated it, so skip and don't burn warm-
-          # operator / subscription budget. A workflow_dispatch is the
-          # authoritative run and NEVER skips (it re-validates the exact SHA on
-          # demand). Check-runs are SHA-bound, so this is the natural primitive.
-          SKIP=false
-          if [ "${EVENT_NAME}" = "schedule" ]; then
-            EXISTING="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${CANDIDATE_SHA}/check-runs" \
-              --jq '[.check_runs[] | select(.name == "environment-suite" and .status == "completed")] | length' 2>/dev/null || echo 0)"
-            if [ "${EXISTING}" != "0" ]; then
-              echo "::notice::environment-suite already completed on ${CANDIDATE_SHA}; next HEAD unchanged — skipping the Thursday pre-flight (spec §8)."
-              SKIP=true
-            fi
-          fi
-          echo "skip=${SKIP}" >> "${GITHUB_OUTPUT}"
-
       # Re-checkout the working tree at the exact candidate SHA — this is the code
       # the suite actually validates and binds its verdict to.
       - name: Checkout candidate SHA
-        if: steps.resolve.outputs.skip != 'true'
         uses: actions/checkout@v7
         with:
           ref: ${{ steps.resolve.outputs.candidate_sha }}
           fetch-depth: 0
 
-      # NOTE: every step below carries `if: steps.resolve.outputs.skip != 'true'`
-      # so the Thursday skip-if-unchanged short-circuit (§8) cleanly no-ops the
-      # whole run when next HEAD already has an environment-suite verdict.
       - name: Enable Corepack before the Yarn cache lookup
-        if: steps.resolve.outputs.skip != 'true'
         # setup-node resolves the Yarn cache folder by shelling out to `yarn`.
         # Without Corepack that is the runner image's global Yarn 1, which
         # refuses every project pinned to `packageManager: yarn@4.13.0`.
         run: corepack enable
-      - if: steps.resolve.outputs.skip != 'true'
-        uses: actions/setup-node@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: yarn
           cache-dependency-path: |
             operator/yarn.lock
             contracts/yarn.lock
-      - if: steps.resolve.outputs.skip != 'true'
-        run: corepack enable
-      - if: steps.resolve.outputs.skip != 'true'
-        run: yarn install --immutable
+      - run: corepack enable
+      - run: yarn install --immutable
 
-      # warm-operator-preflight imports the production evaluator harness when
-      # repairing evaluator readiness. That harness imports @jinn-network/sdk
-      # through package exports, which resolve to packages/sdk/dist; build the
-      # SDK before preflight so tsx can load the harness on a clean runner.
-      - name: Build SDK package for preflight harness imports
-        if: steps.resolve.outputs.skip != 'true'
-        run: yarn build:sdk
-
-      # Since the layer extraction (#1914), client source (e.g.
-      # src/util/canonical-json.ts) imports @jinn-network/core,
-      # which resolves to packages/core/dist and itself imports
-      # @jinn-network/plugin (packages/plugin/dist). tsx loads client source on a
-      # clean runner in both the preflight and the suite, so build plugin then
-      # core (order matters — core depends on plugin) or the import ERR_MODULE_NOT_FOUNDs.
-      - name: Build layer packages for preflight client imports
-        if: steps.resolve.outputs.skip != 'true'
-        run: |
-          yarn build:plugin
-          yarn build:core
+      # Preflight and both tiers load operator source through tsx. Linked
+      # packages like @jinn-network/trust-core resolve to dist/ even then.
+      # Build them and the compiled operator used by the tiers together.
+      - name: Build operator and linked packages
+        run: yarn build
 
       # The tier-2 scenario deploys the JinnRouterV3 stack onto its Anvil fork
       # by compiling contracts at runtime (`yarn compile` in `contracts/` — see
@@ -223,27 +168,23 @@ jobs:
       # it; without this the harness fails with "Couldn't find the node_modules
       # state file" and T2.2 false-reds the gate (#1018).
       - name: Install contracts workspace deps (for the tier-2 harness compile)
-        if: steps.resolve.outputs.skip != 'true'
         working-directory: ${{ github.workspace }}/contracts
         run: yarn install --immutable
 
       - name: Compile contracts (for tier-2 harness)
-        if: steps.resolve.outputs.skip != 'true'
         working-directory: ${{ github.workspace }}/contracts
         run: yarn compile
 
       # Foundry: the real-harness loop spawns a local Anvil for the deterministic
       # settlement scaffolding inside the consolidated suite, and `cast` is used
       # by the top-up path. Required just like CI / npm-publish.
-      - if: steps.resolve.outputs.skip != 'true'
-        uses: foundry-rs/foundry-toolchain@v1
+      - uses: foundry-rs/foundry-toolchain@v1
         with:
           version: nightly-1c7c4bebce1e075989780fd401bf6bffcb424746
 
       # The `claude-code` harness spawns the `claude` CLI as a subprocess (§8) —
       # install it globally so the daemon can find it on PATH.
       - name: Install Claude Code CLI
-        if: steps.resolve.outputs.skip != 'true'
         run: npm install -g @anthropic-ai/claude-code
 
       # ── Restore the warm operator state from the testnet-gate secrets (§9, §11)
@@ -251,7 +192,6 @@ jobs:
       # are a base64 blob of the operator's `~/.jinn-client/` tree. Decode it into
       # place; the daemon and the preflight both read from ~/.jinn-client.
       - name: Restore warm operator state
-        if: steps.resolve.outputs.skip != 'true'
         env:
           JINN_WARM_OPERATOR_STATE: ${{ secrets.JINN_WARM_OPERATOR_STATE }}
           JINN_WARM_OPERATOR_B_STATE: ${{ secrets.JINN_WARM_OPERATOR_B_STATE }}
@@ -309,7 +249,6 @@ jobs:
       # the op-b fallback password written here, so the workflow finalizes the
       # runtime gold passwords again after preflight.
       - name: Bridge warm operators into substrate gold paths
-        if: steps.resolve.outputs.skip != 'true'
         env:
           JINN_PASSWORD: ${{ secrets.JINN_PASSWORD }}
         run: |
@@ -351,7 +290,6 @@ jobs:
       # mystery regression.
       - name: Warm operator preflight
         id: preflight
-        if: steps.resolve.outputs.skip != 'true'
         env:
           JINN_PASSWORD: ${{ secrets.JINN_PASSWORD }}
           BASE_SEPOLIA_RPC_URL: ${{ secrets.BASE_SEPOLIA_RPC_URL }}
@@ -411,7 +349,7 @@ jobs:
       # post-preflight gold home. This must happen AFTER preflight; doing it
       # only in the initial bridge step gets wiped by adoptOperator().
       - name: Finalize gold operator runtime secrets
-        if: steps.resolve.outputs.skip != 'true' && steps.preflight.outputs.infra_blocked != 'true'
+        if: steps.preflight.outputs.infra_blocked != 'true'
         env:
           JINN_PASSWORD: ${{ secrets.JINN_PASSWORD }}
         run: |
@@ -495,7 +433,7 @@ jobs:
       # run-tier scripts separates real-bug from flake-infra/timing, and only a
       # `real-bug` exits non-zero.
       - name: Run environment suite
-        if: steps.resolve.outputs.skip != 'true' && steps.preflight.outputs.infra_blocked != 'true'
+        if: steps.preflight.outputs.infra_blocked != 'true'
         id: suite
         env:
           JINN_PASSWORD: ${{ secrets.JINN_PASSWORD }}
@@ -517,10 +455,6 @@ jobs:
           unset ANTHROPIC_API_KEY
           export RESULT_DIR="${RUNNER_TEMP}/env-suite"
           mkdir -p "${RESULT_DIR}"
-          # The run-tier scripts call `node dist/scripts/...` paths for some
-          # phases; build once so the dist tree exists. Output is NOT suppressed —
-          # a build failure here must be immediately visible in the step log.
-          yarn build
 
           set +e
           # 1. Producer/evaluator loops (T2.2 + T2.4) on port-isolated Anvil forks.
@@ -546,7 +480,7 @@ jobs:
       # the scenario notes, not the conclusion. always() so a crashed suite step
       # still posts a verdict rather than leaving the SHA with no check-run.
       - name: Post environment-suite verdict
-        if: always() && steps.resolve.outputs.skip != 'true' && steps.preflight.outputs.infra_blocked != 'true'
+        if: always() && steps.preflight.outputs.infra_blocked != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CANDIDATE_SHA: ${{ steps.resolve.outputs.candidate_sha }}

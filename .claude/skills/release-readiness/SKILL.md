@@ -1,6 +1,6 @@
 # release-readiness
 
-Meta-skill. **Orchestration + judgment + verdict-reading** — it does not run tests on a laptop. It resolves the candidate SHA, audits it against canon (C1–C12), triages gaps, **drives every fixable blocker to closure on a single `release/<version>` integration branch** (test-infrastructure bugs included), dispatches the **environment-suite** workflow on the candidate SHA, reads the resulting SHA-bound check-runs (`hermetic-gate` + `environment-suite`), debugs any red gate, and emits a structured handoff doc.
+This skill resolves the candidate SHA, audits it against canon (C1–C12), triages gaps, and **drives every fixable blocker to closure on a single `release/<version>` integration branch**, including test infrastructure bugs. It reads both SHA-bound check-runs (`hermetic-gate` and `environment-suite`), debugs red gates and writes a handoff. It dispatches `environment-suite` only when a maintainer explicitly requests a run.
 
 **Two gates verify the release; this skill never re-runs them.** Per the two-gate redesign (`docs/superpowers/specs/2026-05-31-release-pipeline-two-gate-redesign.md`), validation lives in CI: the **hermetic gate** (`.github/workflows/hermetic-gate.yml`, deterministic, per-PR) proves the code is correct; the **environment suite** (`.github/workflows/environment-suite.yml`, real testnet, gates the cut) proves it works in the real world. Each posts a check-run bound to the commit SHA. release-readiness *reads* those verdicts; it does not execute the tests itself. The Tier 1/2/3 ladder is retired.
 
@@ -12,9 +12,9 @@ Spec: `docs/superpowers/specs/2026-05-31-release-pipeline-two-gate-redesign.md` 
 
 ## When to use
 
-- Manually invoked when a candidate version is in view (Friday evening / Saturday for a Monday cut) — this is the authoritative env-suite run on the candidate SHA (spec §8).
-- (Future) auto-triggered by a weekend GitHub Actions cron — separate follow-up.
-- It dispatches `environment-suite.yml` and reads check-runs; it does not invoke `release-prep` (whose mechanical run-role is retired — see that skill's superseded note).
+- Invoke when an operator release candidate is in view.
+- The [maintainer decision](https://github.com/Jinn-Network/mono/issues/5502#issuecomment-8261100056) supersedes the cadence in spec §8. In either mode, every `environment-suite.yml` dispatch, including retries, needs an explicit maintainer request. Each run uses the Claude subscription and two testnet operators. An audit request alone does not authorize a run.
+- Read existing check-runs. The mechanical run-role of `release-prep` is retired.
 
 ## Input contract
 
@@ -98,9 +98,11 @@ Phase 5: Validate — read two SHA-bound check-runs; drive any red to GREEN
   │   Phase 4 added commits — a new SHA rebinds the gates, by design)
   ├─ hermetic-gate: confirm it is present-and-green ON THE CANDIDATE SHA. It runs
   │   per-PR/push, so it should already exist; if missing/red, drive it first.
-  ├─ environment-suite: workflow_dispatch .github/workflows/environment-suite.yml
-  │   on the EXACT candidate SHA — this is the authoritative readiness run (spec
-  │   §8). Then POLL for the `environment-suite` check-run on that SHA:
+  ├─ environment-suite: look for a verdict on the exact candidate SHA first.
+  │   If a run or retry is needed without a maintainer request, record the
+  │   missing evidence and proceed to Phase 6. For an explicitly requested run,
+  │   dispatch .github/workflows/environment-suite.yml with that candidate_sha
+  │   via workflow_dispatch and poll the check-run on that SHA:
   │     gh run watch <id>  /  gh api .../commits/<sha>/check-runs
   │   It executes no laptop tests — the warm operator + secrets live in CI's
   │   testnet-gate Environment (spec §9/§11).
@@ -109,22 +111,23 @@ Phase 5: Validate — read two SHA-bound check-runs; drive any red to GREEN
   │   • classify the verdict's failClass first (the verdict JSON carries it):
   │       – infra-blocked (warm operator unhealthy, OAuth expired, RPC 429 after
   │         retry, agent-transport error) → NOT a product red (spec §10/§11).
-  │         Retry once; if persistent it blocks the cut as an INFRA problem to fix
+  │         Retry once on request. Persistent failures block the cut until fixed
   │         in the harness / warm operator — escalate to the warm-operator owner,
   │         never silently pass or fail it as product.
   │       – agent-answer-quality → hard only where ground truth exists; else soft.
   │         A flaky LLM never blocks.
   │       – product-red → debug it.
   │   • a `flake` classification is a HYPOTHESIS, not a verdict — PROVE it by
-  │     isolated re-dispatch on the same SHA. Green → flake. Red again → real.
+  │     a requested retry on the same SHA. Green → flake. Red again → real.
   │   • dispatch a gate-failure debug subagent: root-cause against GROUND TRUTH
   │     (indexer, on-chain, the real interfaces) BEFORE touching code; then fix on
-  │     release/<v>; push (new SHA) and re-dispatch the env suite on the new SHA.
+  │     release/<v>, push and repeat the verdict check above on the new SHA.
   │   • a product-red may be classified DEFERRABLE *only* with a debug-subagent
   │     root-cause report proving the cause is external / non-code. No root-cause
   │     report → it cannot be deferred. 3 failed fix attempts → BLOCKING-ESCALATED.
   └─ exit only when BOTH check-runs are green-for-the-candidate-SHA, or a proven
-     flake with a filed follow-up, or a distinctly-reported infra-blocked stop
+     flake with a filed follow-up, a distinctly-reported infra-blocked stop,
+     or a needed environment-suite run awaiting a maintainer request
 
 Phase 6: Synthesize
   ├─ dispatch handoff-doc-drafting subagent with all inputs
@@ -136,7 +139,8 @@ Phase 6: Synthesize
   │            integration branch is genuinely ship-ready (spec §12). A
   │            check-run on a stale SHA does NOT count; the SHA must match.
   │     DEFER  only if a blocker is BLOCKING-ESCALATED (agent provably cannot
-  │            close it) OR a persistent infra-blocked stop the warm-operator
+  │            close it) OR a needed environment-suite run awaits a maintainer
+  │            request OR a persistent infra-blocked stop the warm-operator
   │            owner must resolve. A DEFER must name exactly what was not finished
   │            and why an agent could not finish it (and, for infra-blocked, who
   │            owns the fix).
@@ -164,12 +168,11 @@ Phase 7: Terminal
 ## Invocation
 
 ```bash
-# Human-invoked (audit + closure; dispatches environment-suite.yml on the SHA,
+# Human-invoked (audit + closure, dispatches only on explicit request,
 # reads the two check-runs, debugs any red, synthesizes a recommendation)
 Skill release-readiness --candidateVersion v0.1.7 --mode human-invoked
 
-# Autonomous (same flow; the real-world suite runs in CI either way, so no
-# laptop daemon mutex to manage — see references/autonomous-vs-invoked.md)
+# Autonomous (same request requirement, see references/autonomous-vs-invoked.md)
 Skill release-readiness --candidateVersion v0.1.7 --mode autonomous
 
 # Emergency override (logs forceShip in handoff)
@@ -180,7 +183,7 @@ Skill release-readiness --candidateVersion v0.1.7 --mode human-invoked --forceSh
 
 - **Publish the release.** Always advisory.
 - **Modify canon docs unilaterally.** Audit findings → GH issue, never silent rewrite.
-- **Run any test on a laptop.** Validation is two CI check-runs (hermetic-gate + environment-suite); this skill dispatches the env workflow and reads verdicts, it does not execute tests itself (spec §7/§12).
+- **Run any test on a laptop.** Read both CI verdicts and only dispatch the environment suite on request (spec §7/§12).
 - **Re-run a gate that is already green-for-the-candidate-SHA.** Verify, don't re-run.
 - **Hand-type the evidence marker.** The verdict is the projection of two SHA-bound check-runs; the marker is at most a human-readable artifact in the handoff.
 - **Block on infra-blocked.** Warm-operator / OAuth / RPC-429 failures are reported distinctly and routed to the warm-operator owner, never misclassified as a product red (spec §10/§11).

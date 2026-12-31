@@ -80,4 +80,5 @@ yarn vitest run src/venue-conformance.test.ts
 The Anvil slice needs Foundry's `anvil` on `PATH` and loads the repository's committed Base-state
 fixture. It performs no live RPC calls. Without `anvil`, local runs report those blocks skipped;
 Marketplace CI installs the pinned Anvil version and always executes them. Live Base Sepolia
-coverage belongs to the separately scheduled environment suite.
+coverage comes from the [environment suite](../../../.github/workflows/environment-suite.yml),
+which runs on request before an operator release.
