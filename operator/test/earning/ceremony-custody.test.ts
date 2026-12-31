@@ -53,6 +53,34 @@ describe('listCeremonyChainCustodies', () => {
     }
   });
 
+  it('keeps only the latest custody for a reused index and prefers a current service', async () => {
+    const store = new FleetStateStore(join(dir, 'earning'));
+    const service = { ...createDefaultServiceState(1, SAFE), safe_address: SAFE, step: 'complete' } as const;
+    await store.save({ ...createDefaultFleetState('base-sepolia'), services: [service] });
+    await store.removeService(1);
+    expect(await listCeremonyChainCustodies({ dir })).toEqual([{ serviceIndex: 1, agentEoa: SAFE, safeAddress: SAFE }]);
+    const replacement = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
+    // Scale up can reuse the index before bootstrap has deployed the new Safe.
+    await store.addService(createDefaultServiceState(1, SAFE));
+    const retired = { serviceIndex: 1, agentEoa: SAFE, safeAddress: SAFE };
+    expect(await listCeremonyChainCustodies({ dir })).toEqual([retired]);
+    expect(await readCeremonyChainCustody({ dir, rotation: true })).toEqual(retired);
+    expect(await readCeremonyChainCustody({ dir, serviceIndex: 1, rotation: true })).toEqual(retired);
+    await expect(readCeremonyChainCustody({ dir, serviceIndex: 1 })).rejects.toThrow('no deployed Safe');
+    await store.updateService(1, { agent_address: replacement });
+    expect(await listCeremonyChainCustodies({ dir })).toEqual([]);
+    await expect(readCeremonyChainCustody({ dir, serviceIndex: 1, rotation: true })).rejects.toThrow('no deployed Safe');
+
+    await store.updateService(1, { ...service, safe_address: replacement });
+    const expected = [{ serviceIndex: 1, agentEoa: SAFE, safeAddress: replacement }];
+    expect(await listCeremonyChainCustodies({ dir })).toEqual(expected);
+    await store.removeService(1);
+    expect(await listCeremonyChainCustodies({ dir })).toEqual(expected);
+    expect((await store.load()).services).toEqual([]);
+    await expect(readCeremonyChainCustody({ dir })).rejects.toThrow('no operational service');
+    expect(await readCeremonyChainCustody({ dir, rotation: true })).toEqual(expected[0]);
+  });
+
   it('lists none where there is no earning state', async () => {
     expect(await listCeremonyChainCustodies({ dir })).toEqual([]);
   });

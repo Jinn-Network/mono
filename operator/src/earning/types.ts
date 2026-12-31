@@ -133,6 +133,8 @@ export const FleetStateSchema = z.object({
   chain: z.enum(['base', 'base-sepolia']),
   staking_mode: StakingModeSchema.default('standard'),
   services: z.array(ServiceStateSchema),
+  // Only ceremony rotate reads these. A retired voucher must never become a service to bootstrap.
+  retired_custodies: z.array(ServiceStateSchema.pick({ index: true, agent_address: true, safe_address: true })).optional(),
   updated_at: z.string(),
 
   // ── Fleet-level Stage 1 identity (nghf) ─────────────────────────────────

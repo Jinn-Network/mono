@@ -16,6 +16,7 @@ import {
   TRUST_REVOCATION_FORMAT,
   validateKeyBinding,
   validateTrustPolicy,
+  type KeyBinding,
   type TrustPolicy,
 } from "@jinn-network/trust-core";
 import { describe, expect, it } from "vitest";
@@ -1330,11 +1331,11 @@ describe.each(["authorCatalog", "appendOperator", "rebindRoles"] as const)("%s r
     const signers = await openRoleSigners({
       storePath: join(root, "written.enc.json"), password: PASSWORD, ownedRoles: ROLES, create: true,
     });
-    /** `entry` with its record sealed again over `anchors`, and its digest the new record's. */
-    const resealed = async (entry: SealedBindingEntry, anchors: readonly string[]): Promise<SealedBindingEntry> => {
+    /** Change the sealed record and update its digest, leaving the entry's other fields alone. */
+    const resealed = async (entry: SealedBindingEntry, patch: Partial<KeyBinding>): Promise<SealedBindingEntry> => {
       const { value } = validateKeyBinding(entry.envelopeBytes);
       const { envelopeBytes } = await sealKeyBinding(
-        { ...value!, anchors: anchors.map((digest) => ({ digest })) },
+        { ...value!, ...patch },
         signers.get(entry.role)!.dsseSigner,
       );
       return { ...entry, envelopeBytes, digest: recordDigest(envelopeBytes) };
@@ -1357,6 +1358,23 @@ describe.each(["authorCatalog", "appendOperator", "rebindRoles"] as const)("%s r
     await refuses([first!, { ...second!, digest: first!.digest }], /is not the record digest of its sealed envelope/u);
   });
 
+  it("refuses a non-EOA ceremony in the envelope and writes nothing", async () => {
+    const { entries: [first, second], refuses, resealed } = await setup();
+    const { ceremony } = validateKeyBinding(first!.envelopeBytes).value!;
+    const changed = await resealed(first!, { ceremony: { ...ceremony, type: "safe" } });
+    await refuses([changed, second!], /ceremony type "safe"/u);
+  });
+
+  it("refuses ceremony evidence from another binding and writes nothing", async () => {
+    const { entries: [first, second], refuses } = await setup();
+    await refuses([{ ...first!, ceremony: second!.ceremony }, second!], /ceremony evidence/u);
+  });
+
+  it("refuses a role with another scope and writes nothing", async () => {
+    const { entries: [first, second], refuses } = await setup();
+    await refuses([{ ...first!, role: second!.role }, second!], /scope/u);
+  });
+
   it("refuses an entry whose anchorDigest its envelope does not reference, and writes nothing", async () => {
     const { authored, entries: [, second], refuses } = await setup();
     const [elsewhere] = await authored(ANCHOR_A);
@@ -1365,7 +1383,7 @@ describe.each(["authorCatalog", "appendOperator", "rebindRoles"] as const)("%s r
 
   it("refuses an envelope that references an anchor beside the write's own, and writes nothing", async () => {
     const { entries: [first, second], refuses, resealed } = await setup();
-    await refuses([await resealed(first!, [ANCHOR, ANCHOR_C]), second!], new RegExp(`undeclared anchor ${ANCHOR_C}`, "u"));
+    await refuses([await resealed(first!, { anchors: [{ digest: ANCHOR }, { digest: ANCHOR_C }] }), second!], new RegExp(`undeclared anchor ${ANCHOR_C}`, "u"));
   });
 
   it("refuses an entry whose envelope is not a conforming sealed KeyBinding, and writes nothing", async () => {
