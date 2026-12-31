@@ -3638,13 +3638,46 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       expect(revokedIn(h.catalogPath, retiredKeys)).toEqual(all(true));
     }
 
-    it('prints a working revocation after a join into a third catalog without the solver family', async () => {
-      const { h, second, retiredStore, retiredKeys } = await leftByAnEarlierRotation();
+    async function joinRequesterOnly(h: Harness) {
       const third = await secondCatalog(h, '.jinn-operator-c');
       expect((await run(h, [
         'join', '--dir', h.dir, '--role-sets', 'requester', '--catalog', third.path, '--genesis', third.genesis,
         '--authority-store', h.authorityStore, '--execute',
       ])).kind).toBe('ceremony_join_complete');
+      return third;
+    }
+
+    it('preserves proof recorded only by a completed rotation after another join and rotation', async () => {
+      const h = await provisioned();
+      const proof = join(h.home, 'proof.json');
+      const moved = join(h.home, 'moved.json');
+      const retired = config(h).identityStores.solver!;
+      const keys = await solverKeysIn(retired);
+      copyFileSync(h.catalogPath, proof);
+      renameSync(h.catalogPath, moved);
+      expect(await run(h, rotateArgv(h, ['--catalog', proof, '--execute']))).toMatchObject({
+        kind: 'ceremony_rotate_complete', catalogsNotRead: [h.catalogPath],
+      });
+      renameSync(moved, h.catalogPath);
+      await joinRequesterOnly(h);
+      expect(readFileSync(runReceiptPathOf(h), 'utf8')).not.toContain(proof);
+      expect(rotationReceipt(h)).toMatchObject({ catalogPath: proof });
+
+      const [left] = leftBoundOf(await run(h, requesterArgv(h)));
+      expect(left!.step).toContain(`--catalog ${proof}`);
+      expect(await run(h, rotateArgv(h, ['--catalog', proof, '--retiring-store', `solver=${retired}`])))
+        .toMatchObject({ kind: 'ceremony_rotate_plan' });
+      const completion = await run(h, requesterArgv(h, ['--execute']));
+      expect((completion.nextSteps as string[]).join(' ')).toContain(left!.step!);
+      const configured = readFileSync(h.configPath);
+      expect(await run(h, stepArgv(leftBoundOf(completion)[0]!.step!))).toMatchObject({ kind: 'ceremony_rotate_complete' });
+      expect(revokedIn(h.catalogPath, keys)).toEqual(all(true));
+      expect(readFileSync(h.configPath)).toEqual(configured);
+    });
+
+    it('prints a working revocation after a join into a third catalog without the solver family', async () => {
+      const { h, second, retiredStore, retiredKeys } = await leftByAnEarlierRotation();
+      const third = await joinRequesterOnly(h);
       const currentKeys = await solverKeysIn(config(h).identityStores.solver!);
 
       const [left] = leftBoundOf(await run(h, requesterArgv(h)));

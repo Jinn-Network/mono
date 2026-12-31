@@ -1980,12 +1980,11 @@ interface RotationReceipt {
    * the rotation binds the new keys in; one for a second voucher there is recorded here as well.
    */
   readonly otherRevocationAnchors?: Readonly<Record<string, RecordedRotationAnchor>>;
-  /** The catalog this rotation binds the new keys in (#5427). Absent from a receipt written before. */
+  /** The catalog that binds the replacement keys, also used to prove an earlier rebind during cleanup. */
   readonly catalogPath?: string;
   /**
-   * Every catalog the config named when a rotation in this directory ran with `--catalog` naming
-   * another file (#5426), carried from one receipt to the next. The rotation points the config away
-   * from it and the run receipt may not record it, so only this does.
+   * Other catalogs the config or a rotation named, carried from one receipt to the next. A join
+   * can replace trustRootsPath without recording the catalog a rotation wrote (#5426, #5462).
    */
   readonly configCatalogs?: readonly string[];
   readonly completedAt?: string;
@@ -2812,7 +2811,8 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
     invalid(ctx, `ceremony rotate --role-sets names "admission", but ${configPath} has no admissionAgent`);
   }
   const configCatalog = typeof config.trustRootsPath === 'string' ? config.trustRootsPath : undefined;
-  const catalogPath = catalogPathFlag(ctx, parsed, 'catalog') ?? configCatalog ?? join(dir, 'trust.json');
+  const defaultCatalog = configCatalog ?? join(dir, 'trust.json');
+  const catalogPath = catalogPathFlag(ctx, parsed, 'catalog') ?? defaultCatalog;
 
   const serviceIndexRaw = parsed.values['service-index'];
   const serviceIndex = serviceIndexRaw === undefined ? undefined : Number(serviceIndexRaw);
@@ -2958,8 +2958,12 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
   // A normal rotation writes trustRootsPath, so the genesis must agree (#5427). A --retiring-store
   // run may instead use a recorded catalog to prove a past rebind. It never writes the config.
   const recorded = recordedCatalogs(dir);
-  const historical = revocationOnly && !sameCatalogFile(catalogPath, configCatalog ?? join(dir, 'trust.json'))
-    && [...recorded, ...prior?.configCatalogs ?? []].some((path) => sameCatalogFile(path, catalogPath));
+  const rotationCatalogs = [
+    ...prior?.configCatalogs ?? [],
+    ...(prior?.catalogPath === undefined ? [] : [prior.catalogPath]),
+  ];
+  const historical = revocationOnly && !sameCatalogFile(catalogPath, defaultCatalog)
+    && [...recorded, ...rotationCatalogs].some((path) => sameCatalogFile(path, catalogPath));
   if (catalogFile.policyGenesisDigest !== genesisPin && !historical) {
     const message = `the catalog at ${catalogPath} has genesis ${catalogFile.policyGenesisDigest}, and ${configPath} pins `
       + `${genesisPin} (trustPolicyGenesisDigest)`;
@@ -3145,7 +3149,7 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
   // catalog and voucher. It binds no replacement there. A catalog no longer at the path recorded for it is not
   // read, and the plan and the completion name it.
   const configCatalogs = [...new Set([
-    ...prior?.configCatalogs ?? [],
+    ...rotationCatalogs.filter((path) => path !== catalogPath),
     ...(configCatalog === undefined || sameCatalogFile(configCatalog, catalogPath) ? [] : [configCatalog]),
   ])];
   const elsewhere = [...recorded, ...configCatalogs].filter((path, index, all) => !sameCatalogFile(path, catalogPath)
