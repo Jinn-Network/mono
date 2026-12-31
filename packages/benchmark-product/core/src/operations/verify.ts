@@ -376,7 +376,7 @@ export async function verifyRunWorkspace(
                   runSha256,
                   armId: arm.armId,
                   matrix: matrixRecord,
-                  imported: runState.externalImportSha256 !== undefined,
+                  imported: importedCarriage !== undefined,
                 }),
               })),
             })

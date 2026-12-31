@@ -21,6 +21,7 @@ import type { OperationContext } from "./context.js";
 import { readDraftDocument } from "./drafts.js";
 import { operate } from "./operate.js";
 import type { OperationResult } from "./result.js";
+import { externalRunImportMarker } from "../run/imported-run.js";
 import { requireRunState } from "../run/state.js";
 
 export type HarborHubExportMode = "leaderboard-submit" | "inspection-upload";
@@ -145,7 +146,7 @@ export function executeExportHarborHubPackage(
             runSha256: runState.runSha256,
             armId: input.armId,
             matrix,
-            imported: runState.externalImportSha256 !== undefined,
+            imported: externalRunImportMarker(context.workspaceDir, input.draftId, runState) !== undefined,
             plannedJobOnly: true,
           }),
         }) ?? { executionConformance: quote.executionConformance, coverage: quote.coverage, leaderboardSubmitReady: false };

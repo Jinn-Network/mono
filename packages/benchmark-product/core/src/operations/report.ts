@@ -327,7 +327,7 @@ export function runReport(
               runSha256,
               armId: arm.armId,
               matrix: matrixRecord,
-              imported: runState.externalImportSha256 !== undefined,
+              imported: importedRun,
             }),
           })),
         })

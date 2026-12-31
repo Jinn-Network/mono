@@ -771,7 +771,7 @@ function recordClosure(input: MaterializeBundleInput): {
             runSha256,
             armId: arm.armId,
             matrix,
-            imported: runState.externalImportSha256 !== undefined,
+            imported: importedCarriage !== undefined,
           }))
           : directory === undefined ? { paths: () => [], read: () => undefined } : suiteEvidenceTreeFromDirectory(directory);
         trees.set(root, tree);
