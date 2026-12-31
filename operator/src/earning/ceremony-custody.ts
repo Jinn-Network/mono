@@ -24,7 +24,7 @@ import {
 } from '@jinn-network/trust-authoring';
 import { privateKeyToAccount } from 'viem/accounts';
 
-import { FleetStateStore } from './store.js';
+import { FleetStateStore, STATE_FILE } from './store.js';
 import { decryptMnemonic, walletPrivateKeyAtIndex } from './wallet.js';
 import { SAFE_ABI } from '../contracts/abis.js';
 import { isOperationalServiceStep } from './types.js';
@@ -35,6 +35,10 @@ import {
 
 export class CeremonyCustodyError extends Error {
   override readonly name = 'CeremonyCustodyError';
+
+  constructor(message: string, readonly hint?: string) {
+    super(message);
+  }
 }
 
 export interface CeremonyChainCustody {
@@ -66,6 +70,12 @@ export async function readCeremonyChainCustody(input: {
   const store = new FleetStateStore(earningDirFor(input.dir));
   const state = await store.tryLoadExisting();
   if (state === null) {
+    if (store.hasStateFile()) {
+      throw new CeremonyCustodyError(
+        `${store.dir}/${STATE_FILE} contains invalid JSON or does not match the fleet state schema`,
+        'Keep a copy of the file and repair it or restore a valid backup before retrying.',
+      );
+    }
     throw new CeremonyCustodyError(
       `no earning state at ${earningDirFor(input.dir)}; run \`jinn bootstrap\` before the ceremony`,
     );

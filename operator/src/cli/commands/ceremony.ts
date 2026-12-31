@@ -1093,8 +1093,10 @@ async function buildProvisionPlan(input: {
     return invalid(
       ctx,
       `the operator's earning state at ${dir} could not be read: ${cause instanceof Error ? cause.message : String(cause)}`,
-      'The ceremony binds role keys to the agent EOA and service Safe the OLAS earning bootstrap already created. '
-        + 'Run `jinn bootstrap` to completion first.',
+      cause instanceof Error && 'hint' in cause && typeof cause.hint === 'string'
+        ? cause.hint
+        : 'The ceremony binds role keys to the agent EOA and service Safe the OLAS earning bootstrap already created. '
+          + 'Run `jinn bootstrap` to completion first.',
     );
   }
 
@@ -2828,7 +2830,9 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
     return invalid(
       ctx,
       `the operator's earning state at ${dir} could not be read: ${cause instanceof Error ? cause.message : String(cause)}`,
-      'Rotation re-vouches with the agent EOA the earning bootstrap created.',
+      cause instanceof Error && 'hint' in cause && typeof cause.hint === 'string'
+        ? cause.hint
+        : 'Rotation re-vouches with the agent EOA the earning bootstrap created.',
     );
   }
   const rpcUrl = parsed.values['rpc-url'];

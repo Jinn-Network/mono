@@ -15,7 +15,7 @@ import { validateTrustPolicy } from '@jinn-network/trust-core';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { runCli } from '../../src/cli/index.js';
-import {
+import ceremony, {
   ceremonyAnchorDigest,
   createCeremonyCommand,
   resolveCeremonyPassword,
@@ -175,6 +175,30 @@ describe('ceremony CLI registration', () => {
     await createCeremonyCommand(h.deps).run(ctx);
     expect(lastEnvelope(io.writes).code).toBe('invalid_invocation');
     expect(String(lastEnvelope(io.writes).message)).toContain('`init`, `join`, `rotate`, or `show`');
+  });
+});
+
+describe.each(['init', 'join', 'rotate'])('ceremony %s with unreadable earning state', (verb) => {
+  it.each(['{', '{"services": []}'])('refuses %s without suggesting bootstrap or changing the file', async (raw) => {
+    const h = harness();
+    const genesis = `sha256:${'a'.repeat(64)}`;
+    writeFileSync(h.configPath, JSON.stringify({
+      agentIri: 'urn:test:agent', trustPolicyGenesisDigest: genesis, identityStores: { requester: 'requester.enc.json' },
+    }));
+    mkdirSync(join(h.dir, 'earning'));
+    const path = join(h.dir, 'earning', 'earning_state.json');
+    writeFileSync(path, raw);
+    const argv = [verb, '--dir', h.dir, '--role-sets', 'requester'];
+    if (verb !== 'rotate') argv.push('--authority-store', h.authorityStore);
+    if (verb === 'join') argv.push('--catalog', join(h.dir, 'trust.json'), '--genesis', genesis);
+    const { ctx, io } = context({ argv, home: h.home });
+    await ceremony.run(ctx);
+    const refusal = lastEnvelope(io.writes);
+    expect(refusal.code).toBe('invalid_invocation');
+    expect(String(refusal.message)).toContain(path);
+    expect(String(refusal.message)).toMatch(/invalid JSON|schema/u);
+    expect(io.writes.join('')).not.toContain('jinn bootstrap');
+    expect(readFileSync(path, 'utf8')).toBe(raw);
   });
 });
 
