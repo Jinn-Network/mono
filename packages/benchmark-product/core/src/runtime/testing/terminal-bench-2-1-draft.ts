@@ -35,7 +35,11 @@ import { readDraftDocument } from "../../operations/drafts.js";
 import { operateAsync } from "../../operations/operate-async.js";
 import type { OperationResult } from "../../operations/result.js";
 
-export type SelectTerminalBench21RuntimeInput = { readonly draftId: string } & TerminalBench21SelectionRequest;
+export type SelectTerminalBench21RuntimeInput = {
+  readonly draftId: string;
+  /** Imported runs on the official slate must keep each Task at its published digest. */
+  readonly keepOfficialTasks?: boolean;
+} & TerminalBench21SelectionRequest;
 export interface SelectTerminalBench21RuntimeResult {
   readonly draft: DraftDocument;
   readonly selectionManifestSha256: string;
@@ -74,6 +78,10 @@ async function executeSelectTerminalBench21Runtime(context: OperationContext, in
       // stored once and serves both.
       putSealedBytes(context.workspaceDir, task.evaluationSpec.bytes);
       putSealedBytes(context.workspaceDir, task.bytes);
+      if (input.keepOfficialTasks) {
+        authoredTasks.push({ taskName: task.taskName, taskSha256: task.sha256, bytes: task.bytes });
+        continue;
+      }
       const authored = deriveWorkspaceAuthoredTask({
         sourceBytes: task.bytes,
         author,
