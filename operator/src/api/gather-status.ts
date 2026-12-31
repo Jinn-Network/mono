@@ -28,7 +28,7 @@ import {
 import { stage1MinMasterEth } from '../earning/bootstrap.js';
 import { JINN_STAKING_ABI } from '../earning/stolas-staking.js';
 import { isRequesterPersona, type FleetState } from '../earning/types.js';
-import { BASE_ONBOARDING_CLOSED, hasSavedBaseStake } from '../earning/base-onboarding.js';
+import { BASE_ONBOARDING_CLOSED, hasSavedBaseStake } from '../earning/base-onboarding-guidance.js';
 import { displayFleetServiceIndex } from '../earning/fleet-display-index.js';
 import {
   assembleStatusV1,

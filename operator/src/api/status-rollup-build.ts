@@ -4,7 +4,7 @@
  * Contract: spec/2026-04-14-client-surface.md §4.1.
  */
 
-import { BASE_ONBOARDING_CLOSED } from '../earning/base-onboarding.js';
+import { BASE_ONBOARDING_CLOSED } from '../earning/base-onboarding-guidance.js';
 import { BASE_GAS_WARNING, fleetActions, type GatheredStatusRaw } from './status-build.js';
 import { isOperationalServiceStep } from '../earning/types.js';
 import { readFileSync } from 'node:fs';

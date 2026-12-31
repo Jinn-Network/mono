@@ -7,7 +7,7 @@ import {
   isStakedLikeServiceStep,
   type FleetState,
 } from '../earning/types.js';
-import { BASE_ONBOARDING_CLOSED } from '../earning/base-onboarding.js';
+import { BASE_ONBOARDING_CLOSED } from '../earning/base-onboarding-guidance.js';
 import { displayFleetServiceIndex } from '../earning/fleet-display-index.js';
 import type { EarningMigrationArchive } from '../earning/store.js';
 import type { PortfolioV0Status } from './portfolio-v0-build.js';

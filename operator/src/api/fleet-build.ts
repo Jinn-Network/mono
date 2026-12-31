@@ -5,7 +5,7 @@
  * Slices GatheredStatusRaw (same source as /v1/status) into per-service detail.
  */
 
-import { hasSavedBaseStake } from '../earning/base-onboarding.js';
+import { hasSavedBaseStake } from '../earning/base-onboarding-guidance.js';
 import type { GatheredStatusRaw } from './status-build.js';
 import { isOperationalServiceStep, isStakedLikeServiceStep, type ServiceState } from '../earning/types.js';
 import { displayFleetServiceIndex } from '../earning/fleet-display-index.js';

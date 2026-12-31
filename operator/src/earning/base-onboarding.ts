@@ -1,21 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 import { getAddress, type PublicClient } from 'viem';
 import { SERVICE_REGISTRY_L2_ABI, STAKING_ABI, type ChainConfig } from './contracts.js';
-import { isStakedLikeServiceStep, type FleetState, type ServiceState, type StakingMode } from './types.js';
+import type { FleetState, ServiceState, StakingMode } from './types.js';
+import { BASE_ONBOARDING_CLOSED, hasSavedBaseStake } from './base-onboarding-guidance.js';
 
-/** Maintainer decision and dated contract evidence in #2335 and #5475. */
-export const BASE_ONBOARDING_CLOSED =
-  'Base mainnet onboarding is closed as of 2026-12-31. The task marketplace is parked, staking is restricted and rewards are exhausted. Do not fund a wallet to join. See #2335.';
+export { BASE_ONBOARDING_CLOSED, hasSavedBaseStake };
 
 const VERIFY_STAKE = 'Could not verify the existing Base mainnet stake. Check the RPC and retry.';
 
 type StakeReader = Pick<PublicClient, 'readContract' | 'getCode'>;
 type StakeContracts = Pick<ChainConfig, 'stakingContract' | 'serviceRegistry'>;
-
-// In self-bond mode service_staked is saved after deployment, before staking.
-export function hasSavedBaseStake(svc: ServiceState): boolean {
-  return svc.service_id !== null && isStakedLikeServiceStep(svc.step) && svc.step !== 'service_staked';
-}
 
 /** Saved steps survive a halt. Check the recorded stake on its own proxy before spending. */
 export async function baseServiceRefusal(
