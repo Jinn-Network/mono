@@ -4,13 +4,14 @@
  * Validates the complete stOLAS earning bootstrap on a Base mainnet fork:
  *   wallet -> awaiting_funding (ETH only) -> stOLAS stake() -> mech_deployed -> complete
  *
- * The stOLAS ExternalStakingDistributor funds the OLAS bond from LemonTree
- * capital — the operator only needs ETH for gas.
+ * The fork setup supplies the distributor's OLAS bond and the staking
+ * rewards. The operator only needs ETH for gas.
  *
  * Usage: yarn stolas   (or `yarn exec tsx scripts/stolas-validate.ts`)
  */
 
 import { spawnAnvilFork, jsonRpc as anvilJsonRpc, type AnvilHarness } from '../_support/chain/anvil.js';
+import { prepareStakingOnFork } from '../_support/chain/base-staking.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -165,6 +166,9 @@ async function main(): Promise<void> {
     results.push(
       await runPhase('Phase 4: Fund agent EOA with ETH only', async () => {
         if (!eoaAddress) throw new Error('Missing EOA from Phase 3');
+
+        if (!chain) throw new Error('Missing Anvil fork from Phase 1');
+        await prepareStakingOnFork(chain, eoaAddress as Address);
 
         // Fund with 1 ETH — way more than needed but ensures no gas issues
         await anvilJsonRpc(ANVIL_RPC, 'anvil_setBalance', [
