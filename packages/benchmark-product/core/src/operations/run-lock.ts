@@ -43,6 +43,7 @@ import { HARBOR_RUN_IMPORT_VERSIONS } from "../intake/harbor-run-records.js";
 import { TERMINAL_BENCH_21_OFFICIAL_SLATE_EXTENSION } from "../intake/terminal-bench-2-1.js";
 import { compileDraft } from "../run/compile.js";
 import { sampleSizeAdvisory, type DeclaredAnalysis, type SampleSizeAdvisory } from "../run/sample-size-advisory.js";
+import { deriveInspectEvaluationStrategy } from "../runtime/inspect/assurance.js";
 import {
   inspectRuntimeMethodForBinding,
   type InspectRuntimeMethodDisclosure,
@@ -250,10 +251,11 @@ export function runLock(context: OperationContext, input: RunLockInput): Operati
           `draft ${input.draftId} is in state "${document.state}" — only a quoted draft can be locked`,
         );
       }
+      const resolvedAssurance = resolveAssurance(document.spec.assurance);
       const runtimeMethod = inspectRuntimeMethodForBinding(
         clockedContext.workspaceDir,
         document.spec.evaluationRuntime,
-        resolveAssurance(document.spec.assurance),
+        resolvedAssurance,
       );
 
       // Written only with the seal below, so a refusal before it leaves no RunState behind.
@@ -367,6 +369,22 @@ export function runLock(context: OperationContext, input: RunLockInput): Operati
         owner: runState.owner,
         closeAt,
       });
+
+      // Launch and the public checker derive the strategy from policy.evaluation alone.
+      // The Run stores independence and verdictRule elsewhere, so either can change the
+      // draft's strategy without changing the one a reader will derive after lock.
+      if (
+        runtimeMethod !== undefined
+        && deriveInspectEvaluationStrategy(resolvedAssurance)
+          !== deriveInspectEvaluationStrategy(compiled.plannedRun.record.policy.evaluation)
+      ) {
+        refuse(
+          "validation",
+          "spec.assurance",
+          "This Inspect draft requires separate log verification, but the locked run would use the embedded scorer. "
+            + "Set assurance.overrides.distinctEvaluator to true and quote again.",
+        );
+      }
 
       const runWithPublicationAuthorization = withRunPublicationExtension(
         compiled.plannedRun.record as unknown as Record<string, unknown>,
