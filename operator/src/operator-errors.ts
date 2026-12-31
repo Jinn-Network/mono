@@ -78,6 +78,13 @@ export function formatBootstrapOperatorMessage(error: unknown): OperatorErrorPar
   const msg = stringifyUnknown(error);
   const lower = msg.toLowerCase();
 
+  // The reason is already in plain words. Must come before the reStake branch:
+  // stake() can revert with the same UnauthorizedAccount error, and that branch's
+  // advice (find the original master wallet) is wrong for a new service.
+  if (msg.startsWith('stOLAS stake()')) {
+    return { summary: msg, rawMessage: msg };
+  }
+
   if (isUnauthorizedAccountError(msg) || msg.includes('not authorized to reStake')) {
     // Surfaces from `recoverEvictedService` when distributor.reStake reverts
     // because the current master EOA is not the recorded service operator on

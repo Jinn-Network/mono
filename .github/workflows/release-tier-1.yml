@@ -17,15 +17,16 @@ name: release-tier-1
 # code lives in hermetic-gate.yml against the pinned Anvil snapshot. A red here
 # means "investigate before the next release cut", not "block this PR".
 #
-# KNOWN RED — T1.1, as of 2026-08-04:
-#   `distributor.stake()` reverts `UnauthorizedMultisig(0xFbBEc0C8b13B38a9aC0499694A69a10204c5E2aB)`.
-#   The stOLAS ExternalStakingDistributor (0x40abf47B926181148000DbCC7c8DE76A3a61a66f)
-#   returns that address from `safeSameAddressMultisig()`, and the OLAS
-#   ServiceRegistry (0x3C1fF68f5aa342D296d4DEe4Bb1cACCA912D95fE) reports
-#   `mapMultisigs(0xFbBEc0C8…) == false` at live Base mainnet head. It is live
-#   third-party registry state, reproducible with two `cast call`s, and not
-#   fixable from this repo. Do NOT "fix" T1.1 by weakening its assertion — the
-#   scenario is reporting the truth about mainnet.
+# KNOWN RED — T1.1, as of 2026-12-28:
+#   A new operator cannot stake on Base mainnet. `distributor.stake()` reverts
+#   `UnauthorizedAccount(<master wallet>)`, because the stOLAS
+#   ExternalStakingDistributor (0x40abf47B926181148000DbCC7c8DE76A3a61a66f) now
+#   turns away wallets missing from its access list. Three more refusals wait
+#   behind it; operator/src/contracts/addresses.ts lists them with their blocks.
+#   It is live third-party contract state, not fixable from this repo, and the
+#   failure message names the refusal. Do NOT "fix" T1.1 by weakening its
+#   assertion or by pinning the fork to an old block — the scenario is reporting
+#   the truth about mainnet. Issue #5475 has the evidence and the open choice.
 
 on:
   schedule:

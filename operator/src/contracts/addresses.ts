@@ -71,11 +71,21 @@ export const STAKING_CONTRACT: Address = '0x51c5f4982b9b0b3c0482678f5847ea6228cc
 /**
  * stOLAS ExternalStakingDistributor (LemonTree, Base mainnet).
  *
- * KNOWN LIMITATION (since Base block 48626242 / 2026-07-14): fresh `stake()`
- * onboarding (serviceId = 0) reverts UnauthorizedMultisig because the
- * distributor's immutable same-address implementation (0xFbBE…E2aB) is no
- * longer whitelisted by ServiceRegistryL2. Existing service redeploy and
- * `reStake()` paths use the still-whitelisted RecoveryModule (0x359d…E74c)
- * and remain available. Base Sepolia is unaffected.
+ * KNOWN LIMITATION: a new operator cannot onboard with a fresh `stake()`
+ * (serviceId = 0) on Base mainnet. Checked at block 76492076 (2026-12-28), four
+ * things refuse it, in this order:
+ *  1. UnauthorizedAccount: since block 51655799 (2026-09-22) only the
+ *     distributor's owner and wallets its staking guard (0x860F…F88e) has added
+ *     may stake on STAKING_CONTRACT. The owner can change that.
+ *  2. Overflow: the distributor has held no OLAS since block 69487152 (2026-12-12).
+ *  3. UnauthorizedMultisig: ServiceRegistryL2 stopped allowing the distributor's
+ *     Safe implementation (0x22bE…6B83) at block 58973592 (2026-11-18).
+ *  4. NoRewardsAvailable: STAKING_CONTRACT has had no rewards since block
+ *     63001776 (2026-11-27).
+ * The mech step after it is refused too: at block 58973592 the Mech Marketplace
+ * stopped allowing the `mechFactory` in `earning/contracts.ts`.
+ * This is live contract state, not a fault in the call. Bootstrap asks before it
+ * sends and reports the first refusal (`earning/stake-revert.ts`). Base Sepolia
+ * has its own distributor, which held no OLAS on the same day.
  */
 export const STOLAS_DISTRIBUTOR: Address = '0x40abf47B926181148000DbCC7c8DE76A3a61a66f';
