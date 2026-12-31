@@ -10,6 +10,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createPublicClient,
+  createWalletClient,
   custom,
   ExecutionRevertedError,
   HttpRequestError,
@@ -240,6 +241,28 @@ describe('buildFallbackTransport', () => {
     const transport = buildFallbackTransport(['https://a.example']);
     const client = createPublicClient({ chain: mainnet, transport });
     expect(client.transport.type).toBe('fallback');
+  });
+
+  it.each([-32000, -32003])('keeps a timeout before the final raw transaction rejection (%i)', async (code) => {
+    const timeout = vi.fn(async () => { throw new Error('request timed out'); });
+    const refuse = vi.fn(async () => {
+      throw new RpcRequestError({
+        body: { method: 'eth_sendRawTransaction', params: [] },
+        error: { code, message: 'transaction underpriced' },
+        url: 'https://b.example',
+      });
+    });
+    const transport = buildFallbackTransportFromMocks([timeout, refuse], ['https://a.example', 'https://b.example']);
+    const client = createWalletClient({ chain: mainnet, transport });
+    const error = await client.sendRawTransaction({ serializedTransaction: '0x02' }).catch((err: unknown) => err);
+    expect(timeout).toHaveBeenCalledTimes(1);
+    expect(refuse).toHaveBeenCalledTimes(1);
+    const attempts = error instanceof AllRpcsFailedError ? error.cause : error;
+    expect(attempts).toBeInstanceOf(AggregateError);
+    expect((attempts as AggregateError).errors).toMatchObject([
+      { message: expect.stringContaining('request timed out') },
+      { message: expect.stringContaining('transaction underpriced') },
+    ]);
   });
 
   it('falls through to secondary when primary throws a network error', async () => {

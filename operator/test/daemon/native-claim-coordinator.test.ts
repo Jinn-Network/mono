@@ -5,6 +5,7 @@ import type { NativeDiscoveryQueuedCard } from '../../src/daemon/native-discover
 import type { NativeClaimDecision } from '../../src/daemon/native-claim-policy.js';
 import {
   NativeClaimCoordinator,
+  createNativeClaimBroadcastPort,
   type NativeClaimCanonicalReader,
 } from '../../src/daemon/native-claim-coordinator.js';
 import {
@@ -207,6 +208,35 @@ describe('NativeClaimCoordinator', () => {
     expect(subject.broadcast.mock.calls[0]![0].operationId).toBe(subject.broadcast.mock.calls[1]![0].operationId);
     expect(subject.state.listOperations()[0]).toMatchObject({ status: 'finalized' });
   });
+
+  it.each(['observed-safe', 'finalized'] as const)(
+    'reads the chain again before signing and adopts a claim that is %s by then',
+    async (kind) => {
+      const claim = { txHash: TX, blockHash: BLOCK, blockNumber: 11n, attemptIndex: 0, requestId: REQUEST };
+      const facts: Array<Awaited<ReturnType<NativeClaimCanonicalReader['read']>>> = [
+        { kind: 'absent', checkedAtBlock: 10n },
+        { kind, ...claim },
+        { kind: 'finalized', ...claim },
+      ];
+      const signed = vi.fn();
+      const subject = setup({
+        read: async () => facts.shift()!,
+        broadcast: createNativeClaimBroadcastPort({
+          priorityMech: BASE_SEPOLIA_TODAY.mechMarketplace,
+          claimTask: async ({ beforeSign }) => {
+            await beforeSign?.();
+            signed();
+            return claim;
+          },
+        }).broadcast,
+      });
+      await expect(subject.coordinator.process(subject.item, { taskBytes: new Uint8Array([1]), submissionBytes: new Uint8Array([2]) }))
+        .resolves.toMatchObject({ kind: kind === 'finalized' ? 'claim-finalized' : 'claim-pending' });
+      await subject.coordinator.reconcileStartup();
+      expect(signed).not.toHaveBeenCalled();
+      expect(subject.state.listOperations()).toMatchObject([{ status: 'finalized', txHash: TX }]);
+    },
+  );
 
   it('reconciles replacement, orphan, and race loss without creating another operation identity', async () => {
     const facts: Array<Awaited<ReturnType<NativeClaimCanonicalReader['read']>>> = [

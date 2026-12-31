@@ -77,6 +77,9 @@ describe("venue state database", () => {
       ALTER TABLE submission_scopes DROP COLUMN posting_intent_key;
       ALTER TABLE submission_scopes DROP COLUMN legacy_scope_unrecoverable;
     `);
+    old.db.exec("ALTER TABLE tx_submissions DROP COLUMN send_failure");
+    old.db.exec("ALTER TABLE tx_submissions DROP COLUMN prior_tx_hashes");
+    old.db.exec("ALTER TABLE tx_submissions DROP COLUMN raw_transaction");
     old.db.exec("DROP TABLE scanned_block_hashes");
     old.db.prepare("UPDATE venue_state_metadata SET schema_version = 3 WHERE singleton = 1").run();
     old.close();
@@ -91,6 +94,43 @@ describe("venue state database", () => {
       expect(migrated.db.prepare("SELECT COUNT(*) AS n FROM posting_intents").get()).toMatchObject({ n: 1 });
       expect(migrated.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'scanned_block_hashes'").get())
         .toBeDefined();
+    } finally { migrated.close(); }
+  });
+
+  test("migrates v5 state additively, retaining submissions that have no signed transaction", () => {
+    const old = openVenueState(path);
+    old.db.prepare(
+      "INSERT INTO tx_submissions (chain_id, from_address, nonce, tx_hash, submitted_at_ms) VALUES (?,?,?,?,?)",
+    ).run(84532, "0xfrom", 7, "0xhash", 1);
+    old.db.exec("ALTER TABLE tx_submissions DROP COLUMN send_failure");
+    old.db.exec("ALTER TABLE tx_submissions DROP COLUMN prior_tx_hashes");
+    old.db.exec("ALTER TABLE tx_submissions DROP COLUMN raw_transaction");
+    old.db.prepare("UPDATE venue_state_metadata SET schema_version = 5 WHERE singleton = 1").run();
+    old.close();
+
+    const migrated = openVenueState(path);
+    try {
+      expect(migrated.db.prepare("SELECT schema_version FROM venue_state_metadata").get())
+        .toMatchObject({ schema_version: VENUE_STATE_SCHEMA_VERSION });
+      expect(migrated.db.prepare("SELECT nonce, tx_hash, prior_tx_hashes, raw_transaction FROM tx_submissions").all())
+        .toEqual([{ nonce: 7, tx_hash: "0xhash", prior_tx_hashes: null, raw_transaction: null }]);
+    } finally { migrated.close(); }
+  });
+
+  test("migrates v6 without changing the saved bytes or earlier hashes", () => {
+    const old = openVenueState(path);
+    old.db.exec("ALTER TABLE tx_submissions DROP COLUMN send_failure");
+    old.db.prepare(
+      "INSERT INTO tx_submissions (chain_id, from_address, nonce, tx_hash, prior_tx_hashes, raw_transaction, submitted_at_ms)"
+      + " VALUES (?,?,?,?,?,?,?)",
+    ).run(84532, "0xfrom", 7, "0xhash", "0xprior", "0xsigned", 1);
+    old.db.prepare("UPDATE venue_state_metadata SET schema_version = 6 WHERE singleton = 1").run();
+    old.close();
+
+    const migrated = openVenueState(path);
+    try {
+      expect(migrated.db.prepare("SELECT tx_hash, prior_tx_hashes, raw_transaction, send_failure FROM tx_submissions").all())
+        .toEqual([{ tx_hash: "0xhash", prior_tx_hashes: "0xprior", raw_transaction: "0xsigned", send_failure: null }]);
     } finally { migrated.close(); }
   });
 

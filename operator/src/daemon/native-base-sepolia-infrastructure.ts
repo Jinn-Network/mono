@@ -62,7 +62,7 @@ import type {
 import type { CanonicalTaskCreated, CanonicalTaskCreatedRead } from '../native-requester/requester.js';
 import { createJinnPublicClient, createJinnWalletClient } from '../earning/viem-clients.js';
 import { decryptMnemonic, deriveAgentSigner, deriveMasterSigner } from '../earning/wallet.js';
-import type { NativeClaimBroadcastPort } from './native-claim-coordinator.js';
+import { createNativeClaimBroadcastPort } from './native-claim-coordinator.js';
 
 export interface NativeBaseSepoliaTargetReadClient {
   chainId(): Promise<number>;
@@ -1870,16 +1870,7 @@ export async function createNativeInfrastructure(
       const writes = input.role === 'solver'
         ? {
             role: 'solver' as const,
-            claim: {
-              priorityMech: input.marketplaceAgentAddress,
-              async broadcast(request: Parameters<NativeClaimBroadcastPort['broadcast']>[0]) {
-                return baseVenue.claim.claimTask({
-                  taskId: request.taskId,
-                  priorityMech: request.priorityMech,
-                  operationId: request.operationId,
-                });
-              },
-            },
+            claim: createNativeClaimBroadcastPort(baseVenue.claim),
             deliveryBroadcaster: baseVenue.safe,
             settlement: baseVenue.settlement,
           }

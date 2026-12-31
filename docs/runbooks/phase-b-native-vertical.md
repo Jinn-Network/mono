@@ -230,7 +230,7 @@ remain canonical history, not a local tally.
 
 CI runs `yarn drill:native-restart:verify` on a nightly/manual Foundry-provisioned lane
 (`.github/workflows/native-restart-drill.yml`). That lane is not a pull-request gate: the drill
-spawns twelve Anvil nodes and eighteen role-host processes. A red job there is a real regression
+spawns eighteen Anvil nodes and thirty role-host processes. A red job there is a real regression
 (hermetic Anvil, no public RPC) rather than a flake.
 
 ## Public artifact capture

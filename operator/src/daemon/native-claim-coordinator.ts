@@ -1,4 +1,4 @@
-import type { MarketplaceChainConfig } from '@jinn-network/marketplace-binding';
+import type { ClaimPorts, MarketplaceChainConfig } from '@jinn-network/marketplace-binding';
 import type { Hex } from 'viem';
 import type { NativeDiscoveryQueuedCard } from './native-discovery.js';
 import type { NativeClaimDecision } from './native-claim-policy.js';
@@ -29,6 +29,11 @@ export interface NativeClaimBroadcastPort {
     readonly operationId: NativeOperationId;
     readonly taskId: bigint;
     readonly priorityMech: `0x${string}`;
+    /**
+     * To be awaited immediately before a claim is signed. It reads the chain once more and throws
+     * when the claim is already there.
+     */
+    readonly beforeSign: () => Promise<void>;
   }): Promise<{
     readonly txHash: Hex;
     readonly blockHash?: Hex;
@@ -36,6 +41,15 @@ export interface NativeClaimBroadcastPort {
     readonly attemptIndex: number;
     readonly requestId?: Hex;
   }>;
+}
+
+export function createNativeClaimBroadcastPort(
+  ports: Pick<ClaimPorts, 'priorityMech' | 'claimTask'>,
+): NativeClaimBroadcastPort {
+  return {
+    priorityMech: ports.priorityMech,
+    broadcast: (claim) => ports.claimTask(claim),
+  };
 }
 
 export type NativeClaimCanonicalFact =
@@ -51,6 +65,15 @@ export interface NativeClaimCanonicalReader {
     readonly operation: NativeOperationRow;
     readonly engagement: NativeEngagementRow;
   }): Promise<NativeClaimCanonicalFact>;
+}
+
+/** The claim turned up on chain between the coordinator's first look and the signature. */
+class NativeClaimAlreadyOnChain extends Error {
+  override readonly name = 'NativeClaimAlreadyOnChain';
+
+  constructor(readonly fact: Exclude<NativeClaimCanonicalFact, { readonly kind: 'absent' }>) {
+    super(`the claim is already on chain (${fact.kind})`);
+  }
 }
 
 export type NativeClaimCoordinatorResult =
@@ -231,6 +254,8 @@ export class NativeClaimCoordinator {
         this.input.state.recordClaimReplacement(id, fact.priorTxHash, fact.txHash);
         return { kind: 'claim-pending', operationId: id, reason: 'replaced' };
       case 'observed-safe':
+        // A claim sent by a process that died before it noted the hash is found here first.
+        if (this.current(id).operation.status === 'intent') this.input.state.recordClaimBroadcast(id, fact.txHash);
         this.input.state.recordClaimObservedSafe(id, fact);
         return { kind: 'claim-pending', operationId: id, reason: 'observed-safe' };
       case 'finalized': {
@@ -277,8 +302,15 @@ export class NativeClaimCoordinator {
         operationId: id,
         taskId: current.engagement.taskId,
         priorityMech: this.input.claim.priorityMech,
+        // The broadcast can wait minutes for the sender: a killed process keeps its lock until the
+        // lease ends, and the claim it sent may be mined in the meantime.
+        beforeSign: async () => {
+          const latest = await this.input.canonical.read(this.current(id));
+          if (latest.kind !== 'absent') throw new NativeClaimAlreadyOnChain(latest);
+        },
       });
     } catch (error) {
+      if (error instanceof NativeClaimAlreadyOnChain) return (await this.applyCanonical(id, error.fact))!;
       this.input.state.recordClaimBroadcast(id, undefined, {
         error: error instanceof Error ? error.message : String(error),
       });

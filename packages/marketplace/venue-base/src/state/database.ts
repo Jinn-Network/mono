@@ -11,6 +11,8 @@ import {
   VENUE_STATE_SCHEMA_VERSION,
   VENUE_STATE_V4_MIGRATION_SQL,
   VENUE_STATE_V5_MIGRATION_SQL,
+  VENUE_STATE_V6_MIGRATION_SQL,
+  VENUE_STATE_V7_MIGRATION_SQL,
 } from "./schema.js";
 
 export { VENUE_STATE_SCHEMA_VERSION };
@@ -65,13 +67,15 @@ export function openVenueState(stateDbPath: string): VenueStateDatabase {
         db.exec("ROLLBACK");
         throw cause;
       }
-    } else if (version === 3 || version === 4) {
+    } else if (version === 3 || version === 4 || version === 5 || version === 6) {
       // v4 is deliberately additive: prior cursors/outbox state must survive so a restarted
       // operator can still identify and correct a reorged suffix.
       db.exec("BEGIN IMMEDIATE");
       try {
         if (version === 3) db.exec(VENUE_STATE_V4_MIGRATION_SQL);
-        db.exec(VENUE_STATE_V5_MIGRATION_SQL);
+        if (version <= 4) db.exec(VENUE_STATE_V5_MIGRATION_SQL);
+        if (version <= 5) db.exec(VENUE_STATE_V6_MIGRATION_SQL);
+        db.exec(VENUE_STATE_V7_MIGRATION_SQL);
         db.prepare(
           "UPDATE venue_state_metadata SET schema_version = ? WHERE singleton = 1",
         ).run(VENUE_STATE_SCHEMA_VERSION);

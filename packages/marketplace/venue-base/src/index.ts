@@ -22,8 +22,7 @@ export { createSubmissionLedger } from "./broadcast/ledger.js";
 export type { SubmissionKey, SubmissionLedger, SubmissionRecord } from "./broadcast/ledger.js";
 export { createBroadcastLock } from "./broadcast/lock.js";
 export type { BroadcastLock, BroadcastLockOptions } from "./broadcast/lock.js";
-export { evictStuckNonce } from "./broadcast/stuck-nonce.js";
-export type { EvictStuckNonceInput } from "./broadcast/stuck-nonce.js";
+export { SenderBusyError } from "./broadcast/open-submissions.js";
 export {
   createSafeBroadcaster,
   encodePreValidatedSignature,

@@ -13,11 +13,12 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  createPublicClient, createWalletClient, http,
-  type Address, type Hex, type Log, type PublicClient, type WalletClient,
+  TransactionReceiptNotFoundError, createPublicClient, createWalletClient, encodeFunctionData, http, keccak256,
+  parseTransaction, serializeTransaction, zeroAddress,
+  type Address, type Hex, type Log, type PublicClient, type TransactionSerializable, type WalletClient,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { BASE_SEPOLIA_TODAY, keccakEvidenceHash } from "@jinn-network/marketplace-binding";
+import { BASE_SEPOLIA_TODAY, SAFE_ABI, keccakEvidenceHash } from "@jinn-network/marketplace-binding";
 import {
   classifyBroadcastError,
   createBroadcastLock,
@@ -74,15 +75,22 @@ function buildBroadcastSubject(): { subject: BroadcastConformanceSubject; chain:
   let hashCounter = 0;
   let currentLogicalTx: string | undefined;
 
+  let orphan: RecordedAttempt | undefined;
   const attempts: RecordedAttempt[] = [];
   const attemptsByNonce = new Map<number, Hex[]>();
   const minedHashes: Hex[] = [];
-  const receiptsByHash = new Map<Hex, { status: "success"; blockNumber: bigint; blockHash: Hex; logs: readonly Log[] }>();
+  const receiptsByHash = new Map<Hex, { transactionHash: Hex; status: "success"; blockNumber: bigint; blockHash: Hex; logs: readonly Log[] }>();
   const failQueue: unknown[] = [];
 
-  function nextHash(): Hex {
+  /** The double's only signature. `s` counts, so that no two transactions share a hash. */
+  function sign(transaction: Record<string, unknown>): Hex {
+    const { to, data, value, gas, nonce, maxFeePerGas, maxPriorityFeePerGas, gasPrice } = transaction;
     hashCounter += 1;
-    return `0x${hashCounter.toString(16).padStart(64, "0")}` as Hex;
+    return serializeTransaction(
+      { to, data, value, gas, nonce, maxFeePerGas, maxPriorityFeePerGas, gasPrice, chainId: 84532 } as
+        TransactionSerializable,
+      { r: `0x${"1".repeat(64)}`, s: `0x${hashCounter.toString(16).padStart(64, "0")}`, yParity: 0 },
+    );
   }
 
   let queue: Promise<unknown> = Promise.resolve();
@@ -113,8 +121,22 @@ function buildBroadcastSubject(): { subject: BroadcastConformanceSubject; chain:
     async estimateFeesPerGas() {
       return { maxFeePerGas: 1_000_000_000n, maxPriorityFeePerGas: 100_000_000n };
     },
-    async getTransactionCount({ blockTag }: { readonly blockTag: "pending" | "latest" }) {
-      if (blockTag === "pending" && pendingOverride !== undefined) return pendingOverride;
+    async getTransaction({ hash }: { readonly hash: Hex }) {
+      if (orphan?.txHash !== hash) throw new Error("not pending");
+      return { from: FROM, hash, nonce: orphan.nonce, blockNumber: null };
+    },
+    async getBlockNumber() { return 1n; },
+    async getBlock() {
+      const hash = `0x${"f".repeat(64)}` as Hex;
+      const blockHash = `0x${"9".repeat(64)}` as Hex;
+      receiptsByHash.set(hash, { transactionHash: hash, status: "success", blockNumber: 1n, blockHash, logs: [] });
+      return { number: 1n, hash: blockHash, transactions: [
+        { from: FROM, nonce: latestCounter - 1, hash, to: FROM, input: "0x", value: 0n },
+      ] };
+    },
+    async getTransactionCount({ blockTag, blockNumber }: { blockTag?: "pending" | "latest"; blockNumber?: bigint }) {
+      if (blockNumber === 0n) return 0;
+      if (pendingOverride !== undefined) return pendingOverride;
       return blockTag === "pending" ? pendingCounter : latestCounter;
     },
     async waitForTransactionReceipt({ hash }: { readonly hash: Hex }) {
@@ -124,7 +146,7 @@ function buildBroadcastSubject(): { subject: BroadcastConformanceSubject; chain:
     },
     async getTransactionReceipt({ hash }: { readonly hash: Hex }) {
       const entry = receiptsByHash.get(hash);
-      if (entry === undefined) throw new Error(`venue-subjects broadcast chain: no receipt for ${hash}`);
+      if (entry === undefined) throw new TransactionReceiptNotFoundError({ hash });
       return entry;
     },
     async call() {
@@ -134,7 +156,7 @@ function buildBroadcastSubject(): { subject: BroadcastConformanceSubject; chain:
 
   function mine(hash: Hex, nonce: number): void {
     minedHashes.push(hash);
-    receiptsByHash.set(hash, { status: "success", blockNumber: 1n, blockHash: `0x${"9".repeat(64)}` as Hex, logs: [] });
+    receiptsByHash.set(hash, { transactionHash: hash, status: "success", blockNumber: 1n, blockHash: `0x${"9".repeat(64)}` as Hex, logs: [] });
     safeNonceCounter += 1n;
     latestCounter = Math.max(latestCounter, nonce + 1);
     pendingCounter = Math.max(pendingCounter, nonce + 1);
@@ -146,25 +168,32 @@ function buildBroadcastSubject(): { subject: BroadcastConformanceSubject; chain:
     async signMessage() {
       return FIXED_SIGNATURE;
     },
-    async writeContract(request: {
-      readonly nonce: number;
-      readonly maxFeePerGas?: bigint;
-      readonly maxPriorityFeePerGas?: bigint;
-      readonly gasPrice?: bigint;
-    }) {
-      const nonce = request.nonce;
+    async prepareTransactionRequest(request: Record<string, unknown>) {
+      return { ...request, gas: 21_000n };
+    },
+    async signTransaction(request: Record<string, unknown>) {
+      return sign(request);
+    },
+    async sendRawTransaction({ serializedTransaction }: { readonly serializedTransaction: Hex }) {
+      const request = parseTransaction(serializedTransaction);
+      const nonce = request.nonce ?? 0;
       const fees = {
         ...(request.maxFeePerGas === undefined ? {} : { maxFeePerGas: request.maxFeePerGas }),
         ...(request.maxPriorityFeePerGas === undefined ? {} : { maxPriorityFeePerGas: request.maxPriorityFeePerGas }),
         ...(request.gasPrice === undefined ? {} : { gasPrice: request.gasPrice }),
       };
-      const attemptHash = nextHash();
+      const attemptHash = keccak256(serializedTransaction);
       const list = attemptsByNonce.get(nonce) ?? [];
       list.push(attemptHash);
       attemptsByNonce.set(nonce, list);
-      attempts.push({
-        nonce, txHash: attemptHash, logicalTx: currentLogicalTx, submittedAtMs: clockMs, fees,
-      });
+      const attempt: RecordedAttempt = {
+        nonce, txHash: attemptHash, submittedAtMs: clockMs, fees,
+        // The one submission `execute` did not ask for keeps its own identity when it is resent.
+        ...(nonce === orphan?.nonce
+          ? { logicalTx: orphan.logicalTx, to: request.to!, data: request.data!, value: request.value ?? 0n }
+          : { logicalTx: currentLogicalTx }),
+      };
+      attempts.push(attempt);
 
       if (failQueue.length > 0) {
         const error = failQueue.shift();
@@ -177,24 +206,8 @@ function buildBroadcastSubject(): { subject: BroadcastConformanceSubject; chain:
       }
 
       mine(attemptHash, nonce);
-      const row = attempts.at(-1);
-      if (row !== undefined) { row.resolvedAtMs = clockMs; }
+      attempt.resolvedAtMs = clockMs;
       return attemptHash;
-    },
-    async sendTransaction(request: { readonly nonce: number; readonly to: Address; readonly value: bigint }) {
-      // The stuck-nonce self-send (`stuck-nonce.ts`): tracked directly, WITHOUT touching
-      // `currentLogicalTx` -- that variable belongs to the in-flight `writeContract` caller, and
-      // eviction runs nested inside it (at the top of `executeInner`, before any write).
-      const hash = nextHash();
-      const list = attemptsByNonce.get(request.nonce) ?? [];
-      list.push(hash);
-      attemptsByNonce.set(request.nonce, list);
-      mine(hash, request.nonce);
-      attempts.push({
-        nonce: request.nonce, txHash: hash, logicalTx: "stuck-nonce-recovery", to: request.to,
-        value: request.value, submittedAtMs: clockMs, resolvedAtMs: clockMs, fees: {},
-      });
-      return hash;
     },
   } as unknown as WalletClient;
 
@@ -265,11 +278,18 @@ function buildBroadcastSubject(): { subject: BroadcastConformanceSubject; chain:
         // stale by the time this test's `advanceClock` runs.
         const nonce = pendingCounter;
         pendingCounter += 1;
-        const hash = nextHash();
+        const fees = { maxFeePerGas: 1_000_000_000n, maxPriorityFeePerGas: 100_000_000n };
+        const data = encodeFunctionData({
+          abi: SAFE_ABI, functionName: "execTransaction",
+          args: [SAFE, 0n, "0x01", 0, 0n, 0n, 0n, zeroAddress, zeroAddress, FIXED_SIGNATURE],
+        });
+        const rawTransaction = sign({ to: SAFE, data, value: 0n, gas: 21_000n, nonce, ...fees });
+        const txHash = keccak256(rawTransaction);
+        orphan = { nonce, txHash, logicalTx: "orphaned-network-failure", to: SAFE, data, value: 0n, submittedAtMs: clockMs, fees };
+        attempts.push(orphan);
         ledger.record({
-          chainId: 84532, from: FROM, nonce, txHash: hash, logicalTx: "orphaned-network-failure",
-          to: SAFE, value: 0n, data: "0x" as Hex, fees: { maxFeePerGas: 1_000_000_000n, maxPriorityFeePerGas: 100_000_000n },
-          submittedAtMs: clockMs,
+          chainId: 84532, from: FROM, nonce, txHash, rawTransaction, logicalTx: "orphaned-network-failure",
+          to: SAFE, value: 0n, data: "0x01", fees, submittedAtMs: clockMs,
         });
         return;
       }

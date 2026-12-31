@@ -86,6 +86,22 @@ describe("Safe broadcaster (design §6.1 Safe broadcast, §7 ruling 1)", () => {
     expect(chain.writeCount()).toBe(1);
   });
 
+  test.for([
+    { preparedGas: 21_001n, preparedMaxFee: 1_000_000_000n },
+    { preparedGas: 21_000n, preparedMaxFee: 1_000_000_001n },
+  ])("enforces the cap on prepared gas $preparedGas and fee $preparedMaxFee before signing", async (prepared) => {
+    const chain = buildScriptedChain(prepared);
+    const sign = vi.spyOn(chain.walletClient, "signTransaction");
+    const cap = prepared.preparedGas * prepared.preparedMaxFee;
+    const request = { to: TO, value: 0n, data: DATA, logicalTx: "claim" };
+    await expect(broadcaster(chain, cap - 1n).execute(request)).rejects.toThrow(/exceeds configured cap/u);
+    expect(sign).not.toHaveBeenCalled();
+    await broadcaster(chain, cap).execute(request);
+    expect(chain.lastWrite()).toMatchObject({ gas: prepared.preparedGas, maxFeePerGas: prepared.preparedMaxFee });
+    const row = createSubmissionLedger(state).get({ chainId: 84532, from: chain.from, nonce: 0 });
+    expect(row?.fees.maxFeePerGas).toBe(prepared.preparedMaxFee);
+  });
+
   test("defaults execTransaction to operation 0 (Call) and forwards operation 1 for a delegatecall batch", async () => {
     const plain = buildScriptedChain();
     await broadcaster(plain).execute({ to: TO, value: 0n, data: DATA, logicalTx: "claim" });
@@ -112,24 +128,24 @@ describe("Safe broadcaster (design §6.1 Safe broadcast, §7 ruling 1)", () => {
 
   test("nonce too low refreshes the pinned nonce and re-signs at the fresh value", async () => {
     const chain = buildScriptedChain();
-    chain.failNextWriteWith(new Error("nonce too low"));
-    chain.setPendingNonce(4);
-    await broadcaster(chain).execute({ to: TO, value: 0n, data: DATA, logicalTx: "claim" });
-    expect(chain.submittedNonces().at(-1)).toBe(4);
+    await broadcaster(chain).execute({
+      to: TO, value: 0n, data: DATA, logicalTx: "claim",
+      beforeSign: async () => chain.mineForeignUpTo(4),
+    });
+    expect(chain.submittedNonces()).toEqual([0, 4]);
   });
 
-  test("nonce too low reconciles against this call's own mined ledger tx instead of re-signing", async () => {
+  test("nonce too low from a node behind the ledger adopts this call's own mined tx instead of re-signing", async () => {
     const chain = buildScriptedChain();
-    const ledger = createSubmissionLedger(state);
-    const priorHash = `0x${"c".repeat(64)}` as Hex;
-    chain.seedMinedTx(priorHash, 0);
-    ledger.record({
-      chainId: 84532, from: chain.from, nonce: 0, txHash: priorHash,
-      logicalTx: "settle", to: SAFE.toLowerCase() as Address, value: 0n, data: DATA,
-      fees: { maxFeePerGas: 100n, maxPriorityFeePerGas: 10n }, submittedAtMs: 1,
+    const previous = buildScriptedChain();
+    const { txHash: priorHash } = await broadcaster(previous).execute({
+      to: TO, value: 0n, data: DATA, logicalTx: "settle",
     });
+    chain.seedMinedTx(priorHash);
+    chain.setFeeEstimate(2_000_000_000n);
     chain.failNextWriteWith(new Error("nonce too low"));
     const receipt = await broadcaster(chain).execute({ to: TO, value: 0n, data: DATA, logicalTx: "settle" });
+    expect(chain.lastWrite()?.hash).not.toBe(priorHash);
     expect(receipt.txHash).toBe(priorHash);
     expect(chain.writeCount()).toBe(1); // the failed attempt only; no re-sign
   });
@@ -138,24 +154,26 @@ describe("Safe broadcaster (design §6.1 Safe broadcast, §7 ruling 1)", () => {
     const chain = buildScriptedChain();
     const ledger = createSubmissionLedger(state);
     const foreignHash = `0x${"d".repeat(64)}` as Hex;
-    chain.seedMinedTx(foreignHash, 0);
+    chain.seedMinedTx(foreignHash);
     ledger.record({
       chainId: 84532, from: chain.from, nonce: 0, txHash: foreignHash,
       logicalTx: "identity.setMetadata", to: SAFE.toLowerCase() as Address, value: 0n,
       data: "0xfeedface" as Hex, fees: {}, submittedAtMs: 1,
     });
-    chain.failNextWriteWith(new Error("nonce too low"));
-    chain.setPendingNonce(1);
+    chain.mineForeignUpTo(1);
     const receipt = await broadcaster(chain).execute({ to: TO, value: 0n, data: DATA, logicalTx: "settle" });
     expect(receipt.txHash).not.toBe(foreignHash);
   });
 
-  test("replacement underpriced re-submits at the same nonce with at least a 15% bump", async () => {
+  test("a send whose answer was lost is retried at the same nonce with at least a 15% bump", async () => {
     const chain = buildScriptedChain();
-    chain.failNextWriteWith(new Error("replacement transaction underpriced"));
+    chain.holdMining();
+    chain.loseNextAnswerWith(new Error("socket hang up"));
+    chain.resumeMining(1_000);
     await broadcaster(chain).execute({ to: TO, value: 0n, data: DATA, logicalTx: "claim" });
     const fees = chain.submittedFees();
-    expect(fees).toHaveLength(2);
+    expect(chain.submittedNonces()).toEqual([0, 0]);
+    expect(chain.minedTxHashes()).toHaveLength(1);
     expect(fees[1]!.maxFeePerGas! * 10_000n).toBeGreaterThanOrEqual(fees[0]!.maxFeePerGas! * 11_500n);
   });
 
@@ -166,6 +184,7 @@ describe("Safe broadcaster (design §6.1 Safe broadcast, §7 ruling 1)", () => {
     await expect(
       broadcaster(chain).execute({ to: TO, value: 0n, data: DATA, logicalTx: "claim" }),
     ).rejects.toThrow(/TCMaxClaimsReached/u);
+    expect(createSubmissionLedger(state).unresolvedBetween(84532, chain.from, 0, 1)).toEqual([]);
     expect(chain.writeCount()).toBe(1);
   });
 
@@ -175,6 +194,7 @@ describe("Safe broadcaster (design §6.1 Safe broadcast, §7 ruling 1)", () => {
     chain.failEveryWriteWith(new Error("execution reverted: GS013"));
     const receipt = await broadcaster(chain).execute({ to: TO, value: 0n, data: DATA, logicalTx: "settle" });
     expect(receipt.alreadySettled).toBe(true);
+    expect(createSubmissionLedger(state).unresolvedBetween(84532, chain.from, 0, 1)).toEqual([]);
   });
 
   test("GS026 with a non-owner signer is terminal and names the repair", async () => {
@@ -183,6 +203,7 @@ describe("Safe broadcaster (design §6.1 Safe broadcast, §7 ruling 1)", () => {
     await expect(
       broadcaster(chain).execute({ to: TO, value: 0n, data: DATA, logicalTx: "claim" }),
     ).rejects.toThrow(/signing key is not a Safe owner/u);
+    expect(createSubmissionLedger(state).unresolvedBetween(84532, chain.from, 0, 1)).toEqual([]);
   });
 
   test("a mined-but-reverted receipt with no inner revert re-reads the nonce and re-signs", async () => {
