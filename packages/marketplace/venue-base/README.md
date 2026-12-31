@@ -45,7 +45,7 @@ but `createBaseVenue` is the surface the composition design and the venue confor
 | Design §6.1 deliverable | Port it fills | Module |
 | --- | --- | --- |
 | Chain log source — chunked `getLogs`, durable `(blockNumber, blockHash)` cursor, reorg handling per §7.2 | the projector's event feed | `src/log-source/chain-log-source.ts`, `src/log-source/cursor-store.ts` |
-| Safe broadcast — `execTransaction` with shared nonce ledger, cross-process lock, stuck-nonce eviction, inner-revert decode | `SafeBroadcastPort` | `src/broadcast/{classify,fees,ledger,lock,stuck-nonce,safe-broadcaster}.ts` |
+| Safe broadcast — `execTransaction` with shared nonce ledger, cross-process lock, recovery of transactions that are still open (a stuck one is sent again with a higher fee), inner-revert decode | `SafeBroadcastPort` | `src/broadcast/{classify,fees,ledger,lock,open-submissions,safe-broadcaster}.ts` |
 | Claim writer | `ClaimPorts.claimTask` | `src/writers/claim.ts` |
 | Settlement reads and writes — delivery-facts readers, `claimSolutionDelivery`, revised-generation settle | `SettlementPorts` | `src/writers/settlement.ts` |
 | Lifecycle writes — resolve / cancel / withdraw / refund / close / release | `MarketplaceLifecyclePorts`, `ReleaseAttemptPort` | `src/writers/lifecycle.ts` |
