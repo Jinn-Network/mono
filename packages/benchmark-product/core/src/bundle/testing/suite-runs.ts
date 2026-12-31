@@ -57,6 +57,7 @@ import {
 } from "../../runtime/terminal-bench-3-0/manifest.js";
 import { prepareApexAgentsDraft } from "../../runtime/testing/apex-agents-draft.js";
 import { prepareApexSweDevDraft } from "../../runtime/testing/apex-swe-dev-draft.js";
+import { createRuntimeVenue } from "../../runtime/adapter.js";
 import { prepareDeepSweV11Draft } from "../../runtime/testing/deep-swe-v1.1-draft.js";
 import { prepareSwebenchVerifiedDraft } from "../../runtime/testing/swe-bench-verified-draft.js";
 import { prepareTerminalBench21Draft } from "../../runtime/testing/terminal-bench-2-1-draft.js";
@@ -201,13 +202,19 @@ function writeTaskMaterial(materialPath: string, names: readonly string[]): void
 /** Seals a Terminal-Bench 2.1 or 3.0 selection over a one-task registry snapshot, as its full
  * official dataset (the leaderboard pins the revision, not the size), so the method is
  * leaderboard-eligible. */
-async function prepareTerminalBenchRun(protocol: "terminal-bench-2.1" | "terminal-bench-3.0", root: string): Promise<SuiteRun> {
+async function prepareTerminalBenchRun(
+  protocol: "terminal-bench-2.1" | "terminal-bench-3.0",
+  root: string,
+  executor: { readonly harbor: string; readonly outputs: HarborSelectionManifest["outputs"] } = {
+    harbor: fakeBatchedHarbor(root, "harbor", "0.21.4", false),
+    outputs: OUTPUTS,
+  },
+): Promise<SuiteRun> {
   const run = workspace(root, ["one", "two"]);
   const materialPath = join(root, "tasks");
   // Terminal-Bench 2.1 selects from its official slate by name; the material is the fixture's own.
   const names = protocol === "terminal-bench-2.1" ? [officialTerminalBench21TaskNames()[0]!] : ["task-alpha"];
   writeTaskMaterial(materialPath, names);
-  const harbor = fakeBatchedHarbor(root, "harbor", "0.21.4", false);
   const metadataPath = join(root, "dataset-metadata.json");
   const terminalBench21 = protocol === "terminal-bench-2.1";
   writeFileSync(metadataPath, JSON.stringify({
@@ -222,13 +229,13 @@ async function prepareTerminalBenchRun(protocol: "terminal-bench-2.1" | "termina
   }));
   const request = {
     draftId: run.draftId,
-    executable: harbor,
+    executable: executor.harbor,
     registryMetadataPath: metadataPath,
     taskMaterialPath: materialPath,
     nConcurrent: 1,
     arms: harborArms("terminus"),
     environment: { type: "docker" as const, image: IMAGE, configuration: {} },
-    outputs: OUTPUTS,
+    outputs: executor.outputs,
     coverage: "full" as const,
   };
   if (terminalBench21) {
@@ -275,6 +282,111 @@ export async function launchedHarborSuiteRun(
   ok("runQuote", await runQuote(run.context, { draftId: run.draftId }));
   ok("runLock", runLock(run.context, { draftId: run.draftId }));
   ok("runLaunch", await runLaunch(run.context, { draftId: run.draftId }));
+  ok("runCollect", await runCollect(run.context, { draftId: run.draftId }));
+  return run;
+}
+
+/** One trial a {@link drivenTerminalBench30Run} fake Harbor writes. */
+export interface ScriptedTrial {
+  /** The seven characters Harbor 0.21.0 draws for the trial's directory name. */
+  readonly suffix: string;
+  readonly atif: boolean;
+  /** `timeout` records an `AgentTimeoutError`, which Colophon replaces with a follow-up job;
+   * `ungradeable` delivers an output the venue refuses to evaluate, so its cell is unscorable. */
+  readonly outcome: "graded" | "ungradeable" | "timeout";
+}
+
+/** A fake batched Harbor 0.21 that writes the planned job's trials in the order given, and
+ * `followUp` as the one trial of any one-attempt job. It writes each planned trial only once the
+ * run's observer has mapped the one before, so the order the observer meets them in is the order
+ * given, and never the order a directory listing happens to return. */
+function scriptedHarbor(root: string, planned: readonly ScriptedTrial[], followUp: ScriptedTrial | undefined): string {
+  return executable(join(root, "harbor"), `#!/usr/bin/env node
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const args = process.argv.slice(2);
+if (args[0] === "--version" && args.length === 1) { process.stdout.write("harbor 0.21.4\\n"); process.exit(0); }
+if (args[0] !== "run" || args[1] !== "-c" || args.length !== 3) process.exit(64);
+const config = JSON.parse(readFileSync(args[2], "utf8"));
+const [taskName] = config.datasets[0].task_names;
+const isPlanned = config.n_attempts > 1;
+const trials = isPlanned ? ${JSON.stringify(planned)} : [${JSON.stringify(followUp ?? null)}];
+if (trials.length !== config.n_attempts || trials[0] === null) throw new Error("unscripted Harbor job");
+const job = join(config.jobs_dir, config.job_name);
+mkdirSync(job, { recursive: true });
+writeFileSync(join(job, "config.json"), JSON.stringify(config));
+const sleep = (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+const mappings = join(config.jobs_dir, "..", "..", "mappings", "by-dispatch");
+const mapped = (trialName) => existsSync(mappings) && readdirSync(mappings).some((name) => {
+  const text = readFileSync(join(mappings, name), "utf8");
+  return text.includes(config.job_name) && text.includes(trialName);
+});
+for (const trial of trials) {
+  const trialName = taskName + "__" + trial.suffix;
+  const directory = join(job, trialName);
+  for (const child of ["agent", "verifier", "artifacts"]) mkdirSync(join(directory, child), { recursive: true });
+  if (trial.atif) writeFileSync(join(directory, "agent", "trajectory.json"), JSON.stringify({ schema: "ATIF", trialName }));
+  writeFileSync(join(directory, "verifier", "reward.txt"), "1\\n");
+  writeFileSync(join(directory, "ctrf.json"), JSON.stringify({ results: [] }));
+  writeFileSync(join(directory, "artifacts", "manifest.json"), JSON.stringify({ files: ["prediction.json"] }));
+  writeFileSync(join(directory, "artifacts", "prediction.json"), JSON.stringify({
+    probabilityYes: "0.5", submittedAt: "2026-01-01T00:00:00Z", outcome: trial.outcome,
+  }));
+  writeFileSync(join(directory, "config.json"), JSON.stringify({
+    task: { path: join(process.cwd(), config.datasets[0].path, taskName), source: "local" },
+    trial_name: trialName,
+    trials_dir: job,
+    agent: config.agents[0],
+    job_id: config.job_name,
+  }, null, 4));
+  if (isPlanned) {
+    const deadline = Date.now() + 60_000;
+    while (!mapped(trialName)) {
+      if (Date.now() >= deadline) throw new Error("the observer never mapped " + trialName);
+      sleep(10);
+    }
+  }
+  writeFileSync(join(directory, "result.json"), JSON.stringify({
+    id: trialName,
+    exception_info: trial.outcome === "timeout" ? { exception_type: "AgentTimeoutError", exception_message: "timed out" } : null,
+    finished_at: new Date().toISOString(),
+  }));
+}
+writeFileSync(join(job, "result.json"), JSON.stringify({
+  id: config.job_name, finished_at: new Date().toISOString(), n_total_trials: trials.length, stats: { n_retries: 0 },
+}));
+`);
+}
+
+/**
+ * A run bound to Terminal-Bench 3.0 over a one-task full snapshot, launched against a fake Harbor
+ * whose five planned trials per arm are `planned`, in the order the run's observer meets them, so
+ * `planned[n - 1]` is the trial of the cell with replicate `n`; then collected. A cell whose trial
+ * is `graded` is judged. A `timeout` is replaced by a follow-up job holding `followUp`.
+ */
+export async function drivenTerminalBench30Run(
+  root: string,
+  planned: readonly ScriptedTrial[],
+  followUp?: ScriptedTrial,
+): Promise<SuiteRun> {
+  const run = await prepareTerminalBenchRun("terminal-bench-3.0", root, {
+    harbor: scriptedHarbor(root, planned, followUp),
+    outputs: OUTPUTS.map((output) => ({ ...output, name: "prediction" })),
+  });
+  const runtime = readDraftDocument(run.workspaceDir, run.draftId).spec.evaluationRuntime;
+  ok("runLaunch", await runLaunch(run.context, { draftId: run.draftId }, {
+    createVenue: (options) => {
+      const venue = createRuntimeVenue(runtime, options, run.context.runtimeHost);
+      return {
+        ...venue,
+        prepareEvaluationCell: (input) => {
+          const outputs = input.resultArtifacts.map((artifact) => new TextDecoder().decode(artifact.bytes));
+          if (outputs.some((output) => output.includes('"ungradeable"'))) throw new Error("scripted ungradeable output");
+          return venue.prepareEvaluationCell(input);
+        },
+      };
+    },
+  }));
   ok("runCollect", await runCollect(run.context, { draftId: run.draftId }));
   return run;
 }

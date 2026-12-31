@@ -73,12 +73,12 @@ export function assessArmRunComplete(input: {
   readonly matrix: { readonly cells: readonly MatrixCellAccount[] };
   readonly suite: SuiteProtocolSelection;
   readonly armId: string;
-  readonly jobDir: string;
+  readonly tree: SuiteEvidenceTree;
 }): ArmRunComplete {
   return assessArmRunCompleteInTree({
     matrix: input.matrix,
     suite: input.suite,
     armId: input.armId,
-    tree: suiteEvidenceTreeFromDirectory(input.jobDir),
+    tree: input.tree,
   });
 }

@@ -1,4 +1,4 @@
-import { harborSuiteMethodFacts, type SuiteMethodFacts } from "@colophon-claims/check";
+import { harborSuiteMethodFacts, type SuiteEvidenceTree, type SuiteMethodFacts } from "@colophon-claims/check";
 import type { HarborSelectionManifest } from "../harbor/manifest.js";
 import {
   deriveSuiteComparability,
@@ -114,7 +114,7 @@ export function suiteFactsFromAccountedRun(input: {
   readonly itemCount: number;
   readonly replicates: number;
   readonly matrix: { readonly cells: readonly MatrixCellAccount[] };
-  readonly armJobs: readonly { readonly armId: string; readonly jobDir: string }[];
+  readonly armJobs: readonly { readonly armId: string; readonly tree: SuiteEvidenceTree }[];
 }): { readonly quote: SuiteQuotePresentation; readonly limitation: string | undefined } | undefined {
   const suite = suiteSelectionFromHarbor(input.manifest);
   if (suite === undefined) return undefined;
@@ -123,7 +123,7 @@ export function suiteFactsFromAccountedRun(input: {
     matrix: input.matrix,
     suite,
     armId: arm.armId,
-    jobDir: arm.jobDir,
+    tree: arm.tree,
   })));
   const bits = deriveSuiteComparability({ ...method, ...complete });
   const quote = presentSuiteQuote(input, suite, bits, methodLeaderboardEligible(method));
@@ -134,7 +134,7 @@ export function suiteComparabilityForArm(input: {
   readonly manifest: HarborSelectionManifest;
   readonly matrix: { readonly cells: readonly MatrixCellAccount[] };
   readonly armId: string;
-  readonly jobDir: string;
+  readonly tree: SuiteEvidenceTree;
 }): SuiteComparability | undefined {
   const suite = suiteSelectionFromHarbor(input.manifest);
   if (suite === undefined) return undefined;
@@ -143,7 +143,7 @@ export function suiteComparabilityForArm(input: {
     matrix: input.matrix,
     suite,
     armId: input.armId,
-    jobDir: input.jobDir,
+    tree: input.tree,
   });
   return deriveSuiteComparability({ ...method, ...complete });
 }

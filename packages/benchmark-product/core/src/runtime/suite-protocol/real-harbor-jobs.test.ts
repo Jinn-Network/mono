@@ -145,7 +145,7 @@ describe("the suite flag places a real Harbor 0.21.0 trial as the Harbor import 
     test("every cell judged, every trial with ATIF", () => {
       const jobs = withAtif();
       for (const arm of ARMS) {
-        expect(assessArmRunComplete({ matrix: judged(arm.armId), suite, armId: arm.armId, jobDir: join(jobs, arm.job) }), arm.armId)
+        expect(assessArmRunComplete({ matrix: judged(arm.armId), suite, armId: arm.armId, tree: suiteEvidenceTreeFromDirectory(join(jobs, arm.job)) }), arm.armId)
           .toEqual({ cellsAccounted: true, atifOnRetainedJob: true, rewardOnRetainedJob: true });
       }
     });
@@ -153,14 +153,14 @@ describe("the suite flag places a real Harbor 0.21.0 trial as the Harbor import 
     test("the trial the import numbers attempt 2 of a task has no ATIF, so that arm is not ready", () => {
       // `__EZiYZgD` sorts before `__eiRCBED` by code point, so the second is attempt 2.
       const jobs = withAtif("oracle/cancel-async-tasks__eiRCBED");
-      expect(assessArmRunComplete({ matrix: judged("oracle"), suite, armId: "oracle", jobDir: join(jobs, "oracle") }).atifOnRetainedJob)
+      expect(assessArmRunComplete({ matrix: judged("oracle"), suite, armId: "oracle", tree: suiteEvidenceTreeFromDirectory(join(jobs, "oracle")) }).atifOnRetainedJob)
         .toBe(false);
       const secondUnscorable = {
         cells: judged("oracle").cells.map((cell) => cell.taskDigest === digestOf("cancel-async-tasks") && cell.replicate === 2
           ? { ...cell, outcome: "unscorable" }
           : cell),
       };
-      expect(assessArmRunComplete({ matrix: secondUnscorable, suite, armId: "oracle", jobDir: join(jobs, "oracle") }).atifOnRetainedJob)
+      expect(assessArmRunComplete({ matrix: secondUnscorable, suite, armId: "oracle", tree: suiteEvidenceTreeFromDirectory(join(jobs, "oracle")) }).atifOnRetainedJob)
         .toBe(true);
     });
   });

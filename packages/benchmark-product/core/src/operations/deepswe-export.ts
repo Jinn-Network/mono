@@ -11,6 +11,7 @@ import {
   exportCompletenessCertification,
   type SuiteCoverage,
 } from "../runtime/suite-protocol/comparability.js";
+import { harborArmEvidenceTree } from "../runtime/suite-protocol/arm-evidence.js";
 import { suiteComparabilityForArm, suiteSelectionFromHarbor } from "../runtime/suite-protocol/from-harbor.js";
 import { artifactsDir } from "../workspace/layout.js";
 import { getSealedBytes } from "../workspace/sealed-store.js";
@@ -105,7 +106,16 @@ export function exportDeepSwePackage(
           manifest,
           matrix,
           armId: input.armId,
-          jobDir,
+          // The package is the planned job alone, so a cell judged on a follow-up job's trial leaves
+          // it without a judged trial, and so for inspection only.
+          tree: harborArmEvidenceTree({
+            workspaceDir: context.workspaceDir,
+            runSha256: runState.runSha256,
+            armId: input.armId,
+            matrix,
+            imported: runState.externalImportSha256 !== undefined,
+            plannedJobOnly: true,
+          }),
         }) ?? { executionConformance: quote.executionConformance, coverage: quote.coverage, leaderboardSubmitReady: false };
       const mode = decideDeepSweExportMode(assessed);
       if (mode === "refused") {
