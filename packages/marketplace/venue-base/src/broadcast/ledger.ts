@@ -17,7 +17,7 @@ export interface SubmissionKey {
 
 export interface SubmissionRecord extends SubmissionKey {
   readonly txHash?: Hex;
-  /** Hashes of the same call sent earlier at this nonce with a lower fee; one of them may mine. */
+  /** Other hashes of the same call at this nonce, including a replacement discovered on chain. */
   readonly priorTxHashes?: readonly Hex[];
   /** The signed transaction behind `txHash`, so that it can be sent again unchanged. */
   readonly rawTransaction?: Hex;

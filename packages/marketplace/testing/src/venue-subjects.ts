@@ -127,7 +127,12 @@ function buildBroadcastSubject(): { subject: BroadcastConformanceSubject; chain:
     },
     async getBlockNumber() { return 1n; },
     async getBlock() {
-      return { number: 1n, transactions: [{ from: FROM, nonce: latestCounter - 1, hash: `0x${"f".repeat(64)}` }] };
+      const hash = `0x${"f".repeat(64)}` as Hex;
+      const blockHash = `0x${"9".repeat(64)}` as Hex;
+      receiptsByHash.set(hash, { transactionHash: hash, status: "success", blockNumber: 1n, blockHash, logs: [] });
+      return { number: 1n, hash: blockHash, transactions: [
+        { from: FROM, nonce: latestCounter - 1, hash, to: FROM, input: "0x", value: 0n },
+      ] };
     },
     async getTransactionCount({ blockTag, blockNumber }: { blockTag?: "pending" | "latest"; blockNumber?: bigint }) {
       if (blockNumber === 0n) return 0;

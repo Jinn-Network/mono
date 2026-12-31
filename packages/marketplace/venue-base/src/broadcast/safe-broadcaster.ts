@@ -44,6 +44,7 @@ import {
   hashesOf,
   lookUpReceipt,
   recordAndSend,
+  resolveMinedNonce,
   settleOpenSubmissions,
   type OutgoingTransaction,
 } from "./open-submissions.js";
@@ -225,6 +226,12 @@ export function createSafeBroadcaster(input: {
     return { to, value, data, operation, logicalTx };
   }
 
+  function matchesInnerCall(calldata: Hex, request: SafeBroadcastRequest): boolean {
+    const inner = decodeCall(calldata, request.logicalTx);
+    return inner.to.toLowerCase() === request.to.toLowerCase() && inner.operation === (request.operation ?? 0)
+      && inner.value === request.value && inner.data.toLowerCase() === request.data.toLowerCase();
+  }
+
   async function isSameCall(row: SubmissionRecord, request: SafeBroadcastRequest): Promise<boolean> {
     if (row.logicalTx !== request.logicalTx || row.to?.toLowerCase() !== input.safeAddress.toLowerCase()
       || row.value !== request.value || row.data?.toLowerCase() !== request.data.toLowerCase()) return false;
@@ -241,9 +248,7 @@ export function createSafeBroadcaster(input: {
       if (tx.to?.toLowerCase() !== input.safeAddress.toLowerCase() || tx.nonce !== row.nonce) {
         throw new Error("ledger transaction does not match the recorded Safe and nonce");
       }
-      const inner = decodeCall("input" in tx ? tx.input : tx.data!, row.logicalTx);
-      return inner.to.toLowerCase() === request.to.toLowerCase() && inner.operation === (request.operation ?? 0)
-        && inner.value === request.value && inner.data.toLowerCase() === request.data.toLowerCase();
+      return matchesInnerCall("input" in tx ? tx.input : tx.data!, request);
     } catch (cause) {
       throw new SenderBusyError(`cannot verify the Safe call at nonce ${row.nonce}; nothing was sent`, { cause });
     }
@@ -268,6 +273,10 @@ export function createSafeBroadcaster(input: {
   async function executeInner(request: SafeBroadcastRequest): Promise<SafeBroadcastReceipt> {
     /** Undefined whenever this sender's open transactions have to be settled (again) first. */
     let pinnedNonce: number | undefined;
+    const recovery = {
+      publicClient: input.publicClient, ledger: input.ledger, now,
+      matchesInnerCall: (data: Hex) => matchesInnerCall(data, request),
+    };
     let refusedFees: FeeSnapshot | undefined;
     let retryHash: Hex | undefined;
     // One stale window to wait for a transaction, one after it was sent again, one to spare.
@@ -277,8 +286,7 @@ export function createSafeBroadcaster(input: {
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       if (pinnedNonce === undefined) {
         const settled = await settleOpenSubmissions({
-          chainId: input.chainId, signer, publicClient: input.publicClient,
-          walletClient: input.walletClient, ledger: input.ledger,
+          ...recovery, chainId: input.chainId, signer, walletClient: input.walletClient,
           isSameCall: (row) => isSameCall(row, request), assertWithinCost: assertResendWithinCost,
           staleAfterMs: stuckNonceAfterMs, budget, now, sleep, retryHash,
         });
@@ -385,16 +393,21 @@ export function createSafeBroadcaster(input: {
       }
 
       const receipt = await input.publicClient.waitForTransactionReceipt({ hash: txHash });
-      // The wait follows a nonce, not a hash, so it can end with a different transaction. One that
-      // carried this call at a lower fee is as good; anything else means the call never happened.
       const sent = input.ledger.get({ chainId: input.chainId, from, nonce: pinnedNonce });
-      if (sent === undefined || !hashesOf(sent).includes(receipt.transactionHash)) {
-        lastError = new Error(`account nonce ${pinnedNonce} was used by ${receipt.transactionHash}, not by ${txHash}`);
-        pinnedNonce = undefined;
-        continue;
+      if (!sent) throw new SenderBusyError(`missing submission at account nonce ${pinnedNonce}`);
+      if (!hashesOf(sent).includes(receipt.transactionHash)) {
+        if (!await resolveMinedNonce(recovery, sent, receipt)) {
+          lastError = new Error(`account nonce ${pinnedNonce} was used by another call`);
+          pinnedNonce = undefined;
+          continue;
+        }
+      } else {
+        if (receipt.status !== "success" && receipt.status !== "reverted") {
+          throw new SenderBusyError(`unknown outcome at account nonce ${pinnedNonce}`);
+        }
+        input.ledger.markResolved(sent, now());
       }
       txHash = receipt.transactionHash;
-      input.ledger.markResolved({ chainId: input.chainId, from, nonce: pinnedNonce }, now());
       if (receipt.status === "success") return minedReceipt(receipt);
 
       await assertSignerIsOwner();

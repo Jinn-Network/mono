@@ -50,6 +50,8 @@ export interface OpenSubmissionsInput {
   readonly ledger: SubmissionLedger;
   /** True for a row that carries the exact call about to be sent. */
   readonly isSameCall: (row: SubmissionRecord) => Promise<boolean>;
+  /** A replacement may carry a new signature over the same action. Throws for unreadable input. */
+  readonly matchesInnerCall: (input: Hex) => boolean;
   /** A send in this execution just lost its response. Retry that hash without another stale window. */
   readonly retryHash?: Hex;
   /** Throws when `transaction` would cost more than its operation is allowed to. */
@@ -145,7 +147,9 @@ export async function lookUpReceipt(
   for (const hash of hashesOf(row)) {
     try {
       const receipt = await publicClient.getTransactionReceipt({ hash });
-      if (receipt?.transactionHash === hash) return receipt;
+      if (receipt?.transactionHash === hash && (receipt.status === "success" || receipt.status === "reverted")) {
+        return receipt;
+      }
     } catch {
       // Neither a failed read nor a missing receipt establishes who used this nonce.
     }
@@ -165,26 +169,69 @@ async function pendingAtNode(client: PublicClient, row: SubmissionRecord): Promi
   }
 }
 
-/** Find the first canonical block in which this nonce was used. A missing receipt is never proof. */
-async function displaced(client: PublicClient, row: SubmissionRecord): Promise<boolean> {
+/** Find the first canonical block in which this nonce was used. */
+async function blockAtNonce(client: PublicClient, row: SubmissionRecord): Promise<bigint> {
+  let high = await client.getBlockNumber();
+  let low = 0n;
+  while (low < high) {
+    const middle = (low + high) / 2n;
+    const count = await client.getTransactionCount({ address: row.from, blockNumber: middle });
+    if (count > row.nonce) high = middle;
+    else low = middle + 1n;
+  }
+  return high;
+}
+
+/**
+ * Viem can follow a replacement during a receipt wait. A restart can discover the same
+ * replacement through account history. Both paths need the canonical transaction and a
+ * matching receipt. Only a proven different action returns undefined.
+ */
+export async function resolveMinedNonce(
+  input: Pick<OpenSubmissionsInput, "publicClient" | "matchesInnerCall" | "ledger" | "now">,
+  row: SubmissionRecord,
+  waited?: TransactionReceipt,
+): Promise<TransactionReceipt | undefined> {
+  const { publicClient: client, ledger } = input;
+  let receipt: TransactionReceipt;
+  let sameCall: boolean;
   try {
-    let high = await client.getBlockNumber();
-    let low = 0n;
-    while (low < high) {
-      const middle = (low + high) / 2n;
-      const count = await client.getTransactionCount({ address: row.from, blockNumber: middle });
-      if (count > row.nonce) high = middle;
-      else low = middle + 1n;
-    }
-    const block = await client.getBlock({ blockNumber: high, includeTransactions: true });
+    const number = waited?.blockNumber ?? await blockAtNonce(client, row);
+    const block = await client.getBlock({ blockNumber: number, includeTransactions: true });
     const mined = block.transactions.find((tx) =>
       tx.from.toLowerCase() === row.from.toLowerCase() && tx.nonce === row.nonce);
-    return block.number === high && mined?.hash !== undefined
-      && !hashesOf(row).some((hash) => hash.toLowerCase() === mined.hash.toLowerCase());
-  } catch {
-    // Historical state may not be available on this endpoint.
-    return false;
+    if (block.number !== number || !block.hash || !mined?.hash) throw new Error("missing transaction at nonce");
+    receipt = waited ?? await client.getTransactionReceipt({ hash: mined.hash });
+    if (receipt.transactionHash !== mined.hash || receipt.blockHash !== block.hash || receipt.blockNumber !== number
+      || (receipt.status !== "success" && receipt.status !== "reverted")) {
+      throw new Error("receipt does not confirm the mined transaction");
+    }
+
+    if (!mined.to || !row.to) throw new Error("missing destination");
+    sameCall = mined.to.toLowerCase() === row.to.toLowerCase();
+    if (sameCall) {
+      if (mined.value !== row.value) throw new Error("unexpected outer Safe value");
+      const original = row.rawTransaction && parseTransaction(row.rawTransaction).data;
+      sameCall = mined.input.toLowerCase() === original?.toLowerCase() || input.matchesInnerCall(mined.input);
+    }
+  } catch (cause) {
+    throw new SenderBusyError(
+      `account nonce ${row.nonce} is used, and no endpoint could say whether the call executed`, { cause },
+    );
   }
+
+  if (!sameCall) {
+    ledger.markResolved(row, input.now());
+    return undefined;
+  }
+  // Keep the signed bytes paired with their hash and remember the observed replacement too.
+  if (!hashesOf(row).includes(receipt.transactionHash)) {
+    ledger.record({ ...row, priorTxHashes: [...(row.priorTxHashes ?? []), receipt.transactionHash],
+      resolvedAtMs: input.now() });
+  } else {
+    ledger.markResolved(row, input.now());
+  }
+  return receipt;
 }
 
 /** Resend the original bytes unless the node confirms our pending hash and the cap allows a bump. */
@@ -273,14 +320,9 @@ export async function settleOpenSubmissions(input: OpenSubmissionsInput): Promis
     if (used !== undefined) {
       const key = `used:${used.nonce}`;
       if (!waitedOut(key, REPLICA_LAG_MS)) { await wait(key); continue; }
-      if (!(await displaced(publicClient, used))) {
-        throw new SenderBusyError(
-          `account nonce ${used.nonce} is used, and no endpoint could say whether by `
-          + `${hashesOf(used).join(" or ")}; nothing was sent`,
-        );
-      }
-      // Something else took the nonce, so none of our transactions can be mined any more.
-      ledger.markResolved({ chainId, from, nonce: used.nonce }, input.now());
+      const receipt = await resolveMinedNonce(input, used);
+      if (receipt?.status === "success") return { kind: "mined", receipt };
+      // The mined call either differed or reverted.
       continue;
     }
 
