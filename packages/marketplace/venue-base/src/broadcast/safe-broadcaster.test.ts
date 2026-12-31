@@ -142,8 +142,10 @@ describe("Safe broadcaster (design §6.1 Safe broadcast, §7 ruling 1)", () => {
       to: TO, value: 0n, data: DATA, logicalTx: "settle",
     });
     chain.seedMinedTx(priorHash);
+    chain.setFeeEstimate(2_000_000_000n);
     chain.failNextWriteWith(new Error("nonce too low"));
     const receipt = await broadcaster(chain).execute({ to: TO, value: 0n, data: DATA, logicalTx: "settle" });
+    expect(chain.lastWrite()?.hash).not.toBe(priorHash);
     expect(receipt.txHash).toBe(priorHash);
     expect(chain.writeCount()).toBe(1); // the failed attempt only; no re-sign
   });

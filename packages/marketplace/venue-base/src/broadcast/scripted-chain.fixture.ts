@@ -11,6 +11,7 @@ import {
   decodeFunctionData,
   encodeAbiParameters,
   encodeEventTopics,
+  encodeFunctionData,
   keccak256,
   parseAbiParameters,
   parseTransaction,
@@ -55,7 +56,11 @@ interface FailureConfig {
   readonly accepted: boolean;
 }
 
+type Replacement = "fee" | "signature" | "other call" | "unknown input" | "outer value";
+
 export interface ScriptedChain {
+  /** An outside wallet replaces the next transaction at the same sender nonce. */
+  replaceNext(kind: Replacement): void;
   readonly from: Address;
   readonly publicClient: PublicClient;
   readonly walletClient: WalletClient;
@@ -134,7 +139,9 @@ export function buildScriptedChain(options: {
   let feeEstimate = 1_000_000_000n;
   let unavailableUntil = 0;
   let missingUntil = 0;
-  const minedByNonce = new Map<number, Hex>();
+  let replacement: Replacement | undefined;
+  const replaced = new Map<Hex, Hex>();
+  const minedByNonce = new Map<number, { hash: Hex; to: Address; input: Hex; value: bigint }>();
   let foreignPendingNonce = 0;
   let safeNonce = 0n;
   let mining = true;
@@ -143,7 +150,7 @@ export function buildScriptedChain(options: {
   let receiptsRefused = false;
   let killed: { readonly method: "send" | "receipt"; readonly lost: boolean } | undefined;
 
-  const pool = new Map<number, ScriptedWrite & { readonly signedSafeNonce: bigint }>();
+  const pool = new Map<number, ScriptedWrite & { readonly signedSafeNonce: bigint; readonly input: Hex }>();
   const writes: ScriptedWrite[] = [];
   const minedHashes: Hex[] = [];
   const receiptsByHash = new Map<Hex, ReceiptLike>();
@@ -163,10 +170,27 @@ export function buildScriptedChain(options: {
       if (success) safeNonce += 1n;
       const logs = success && pendingTaskCreatedId !== undefined ? [buildTaskCreatedLog(pendingTaskCreatedId)] : [];
       if (success) pendingTaskCreatedId = undefined;
-      minedByNonce.set(tx.nonce, tx.hash);
-      minedHashes.push(tx.hash);
-      receiptsByHash.set(tx.hash, {
-        transactionHash: tx.hash, status: success ? "success" : "reverted",
+      let { hash, input, value } = tx;
+      if (replacement !== undefined) {
+        const decoded = decodeFunctionData({ abi: SAFE_ABI, data: input });
+        if (decoded.functionName !== "execTransaction") throw new Error("expected a Safe execution");
+        const args = [...decoded.args] as [...typeof decoded.args];
+        if (replacement === "signature") args[9] = `${args[9].slice(0, -2)}01` as Hex;
+        if (replacement === "other call") args[2] = "0x1234";
+        if (replacement === "outer value") value += 1n;
+        input = replacement === "unknown input" ? "0xabcd"
+          : encodeFunctionData({ abi: SAFE_ABI, functionName: "execTransaction", args });
+        hash = keccak256(serializeTransaction({
+          type: "eip1559", chainId: 84532, to: tx.address, nonce: tx.nonce, value, data: input, gas: tx.gas,
+          maxFeePerGas: tx.maxFeePerGas! * 2n, maxPriorityFeePerGas: tx.maxPriorityFeePerGas! * 2n,
+        }, { r: `0x${"1".repeat(64)}`, s: `0x${"2".repeat(64)}`, yParity: 0 }));
+        replaced.set(tx.hash, hash);
+        replacement = undefined;
+      }
+      minedByNonce.set(tx.nonce, { hash, to: tx.address, input, value });
+      minedHashes.push(hash);
+      receiptsByHash.set(hash, {
+        transactionHash: hash, status: success ? "success" : "reverted",
         blockNumber: 1n, blockHash: `0x${"9".repeat(64)}` as Hex, logs,
       });
     }
@@ -210,8 +234,8 @@ export function buildScriptedChain(options: {
     },
     async getBlockNumber() { return 1n; },
     async getBlock({ blockNumber }: { readonly blockNumber: bigint }) {
-      const transactions = [...minedByNonce].map(([nonce, hash]) => ({ from: FROM, nonce, hash }));
-      return { number: blockNumber, transactions: blockNumber === 1n ? transactions : [] };
+      const transactions = [...minedByNonce].map(([nonce, tx]) => ({ from: FROM, nonce, ...tx }));
+      return { number: blockNumber, hash: `0x${"9".repeat(64)}`, transactions: blockNumber === 1n ? transactions : [] };
     },
     async getTransactionCount({ blockTag, blockNumber }: { blockTag?: "pending" | "latest"; blockNumber?: bigint }) {
       if (blockNumber === 0n) return 0;
@@ -223,7 +247,7 @@ export function buildScriptedChain(options: {
     async waitForTransactionReceipt({ hash }: { readonly hash: Hex }) {
       await answer("receipt");
       for (let waited = 0; waited <= 180; waited += 1) {
-        const receipt = receiptsByHash.get(hash);
+        const receipt = receiptsByHash.get(replaced.get(hash) ?? hash);
         if (receipt !== undefined) return receipt;
         await sleep(1_000);
       }
@@ -274,6 +298,7 @@ export function buildScriptedChain(options: {
       const write = {
         hash: keccak256(serializedTransaction),
         address: tx.to!,
+        input: tx.data!,
         functionName,
         args: args!,
         value: tx.value ?? 0n,
@@ -307,6 +332,7 @@ export function buildScriptedChain(options: {
 
   return {
     from: FROM,
+    replaceNext(kind) { replacement = kind; },
     publicClient,
     walletClient,
     now: () => clockMs,
@@ -338,7 +364,11 @@ export function buildScriptedChain(options: {
     },
     mineForeignUpTo(nonce) {
       for (let n = accountNonce; n < nonce; n++) {
-        minedByNonce.set(n, `0x${(n + 1).toString(16).padStart(64, "0")}`);
+        const hash = `0x${(n + 1).toString(16).padStart(64, "0")}` as Hex;
+        minedByNonce.set(n, { hash, to: FROM, input: "0x", value: 0n });
+        receiptsByHash.set(hash, {
+          transactionHash: hash, status: "success", blockNumber: 1n, blockHash: `0x${"9".repeat(64)}`, logs: [],
+        });
         pool.delete(n);
       }
       accountNonce = Math.max(accountNonce, nonce);

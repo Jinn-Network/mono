@@ -166,6 +166,47 @@ describe("a restart with a transaction in flight", () => {
 const firstRow = () => createSubmissionLedger(state).get({ chainId: CHAIN_ID, from: chain.from, nonce: 0 });
 
 describe("settling a previous attempt", () => {
+  test.for([
+    new Error("All RPC providers in the fallback chain failed", { cause: new Error("transaction underpriced") }),
+    new AggregateError([new Error("request timed out"), new Error("insufficient funds")],
+      "Submission failed", { cause: new Error("insufficient funds") }),
+  ])("a final refusal after a lost reply preserves the accepted verdict ($message)", async (error) => {
+    chain.loseNextAnswerWith(error);
+    const result = await startProcess().execute(VERDICT);
+    expect(chain.minedTxHashes()).toEqual([result.txHash]);
+    expect(result.txHash).toBe(chain.writes()[0]!.hash);
+    expect(chain.writeCount()).toBe(1);
+  });
+
+  test("a fallback refusal after an accepted bump retains both candidates, without a third bid", async () => {
+    await die(VERDICT, "receipt");
+    const refusal = new Error("replacement transaction underpriced");
+    const attempts = new AggregateError([new Error("request timed out"), refusal], "Submission failed", {
+      cause: refusal,
+    });
+    chain.loseNextAnswerWith(new Error("All RPC providers in the fallback chain failed", { cause: attempts }));
+    await expect(startProcess().execute(VERDICT)).rejects.toThrow(SenderBusyError);
+    const [initial, bump] = chain.writes();
+    expect(firstRow()).toMatchObject({ txHash: bump!.hash, priorTxHashes: [initial!.hash], sendFailure: "occupied" });
+    await chain.sleep(STALE_MS);
+    await expect(startProcess().execute(VERDICT)).rejects.toThrow(SenderBusyError);
+    chain.resumeMining();
+    expect((await startProcess().execute(VERDICT)).txHash).toBe(bump!.hash);
+    expect(chain.submittedNonces()).toEqual([0, 0]);
+  });
+
+  test("confirmed refusals on every provider retire the signed transaction", async () => {
+    const refusal = new Error("insufficient funds");
+    const attempts = new AggregateError([new Error("transaction underpriced"), refusal], "Submission failed", {
+      cause: refusal,
+    });
+    chain.failNextWriteWith(new Error("All RPC providers in the fallback chain failed", { cause: attempts }));
+    await expect(startProcess().execute(CLAIM)).rejects.toThrow(/insufficient funds/u);
+    expect(firstRow()?.sendFailure).toBe("rejected");
+    await startProcess().execute(VERDICT);
+    expect(chain.submittedNonces()).toEqual([0, 0]);
+  });
+
   test("a definitive rejection is never sent as a side effect of another operation", async () => {
     chain.failNextWriteWith(new Error("insufficient funds"));
     await expect(startProcess().execute(CLAIM)).rejects.toThrow(/insufficient funds/u);
@@ -290,6 +331,62 @@ describe("settling a previous attempt", () => {
     expect(chain.writes().map(({ hash }) => hash)).toEqual([receipt.txHash, receipt.txHash]);
     expect(chain.minedTxHashes()).toEqual([receipt.txHash]);
   });
+});
+
+describe.for(["live wait", "restart"] as const)("an outside replacement during %s", (path) => {
+  async function replace(kind: Parameters<ScriptedChain["replaceNext"]>[0]) {
+    chain.replaceNext(kind);
+    if (path === "restart") {
+      await die(VERDICT, "receipt");
+      chain.resumeMining();
+    }
+    return startProcess().execute(VERDICT);
+  }
+
+  test.for(["fee", "signature"] as const)("adopts the same verdict with a different %s", async (kind) => {
+    const receipt = await replace(kind);
+    expect(receipt.txHash).not.toBe(chain.writes()[0]!.hash);
+    expect(chain.minedTxHashes()).toEqual([receipt.txHash]);
+    expect(chain.submittedNonces()).toEqual([0]);
+    expect(firstRow()?.resolvedAtMs).toBeDefined();
+    expect(firstRow()?.priorTxHashes).toContain(receipt.txHash);
+  });
+
+  test("a different inner call frees the sender to execute the verdict", async () => {
+    const receipt = await replace("other call");
+    expect(chain.submittedNonces()).toEqual([0, 1]);
+    expect(chain.minedTxHashes()[1]).toBe(receipt.txHash);
+    expect(firstRow()?.resolvedAtMs).toBeDefined();
+  });
+
+  test.for(["unknown input", "outer value"] as const)("an uncertain %s leaves the row open", async (kind) => {
+    await expect(replace(kind)).rejects.toThrow(SenderBusyError);
+    expect(chain.submittedNonces()).toEqual([0]);
+    expect(firstRow()?.resolvedAtMs).toBeUndefined();
+  });
+
+  test("a receipt from another block cannot settle the replacement", async () => {
+    const getBlock = chain.publicClient.getBlock;
+    vi.spyOn(chain.publicClient, "getBlock").mockImplementation(async (args) => ({
+      ...await getBlock(args), hash: `0x${"f".repeat(64)}` as Hex,
+    }));
+    await expect(replace("fee")).rejects.toThrow(SenderBusyError);
+    expect(firstRow()?.resolvedAtMs).toBeUndefined();
+    expect(chain.submittedNonces()).toEqual([0]);
+  });
+});
+
+test("a missing replacement receipt stays open until a later restart can read it", async () => {
+  await die(VERDICT, "receipt");
+  chain.replaceNext("fee");
+  chain.resumeMining();
+  chain.delayReceipts(LEASE_MS + REPLICA_LAG_MS + 5_000);
+  await expect(startProcess().execute(VERDICT)).rejects.toThrow(SenderBusyError);
+  expect(firstRow()?.resolvedAtMs).toBeUndefined();
+  await chain.sleep(5_000);
+  const receipt = await startProcess().execute(VERDICT);
+  expect(chain.minedTxHashes()).toEqual([receipt.txHash]);
+  expect(chain.submittedNonces()).toEqual([0]);
 });
 
 describe("what the ledger and the node cannot settle", () => {
