@@ -27,8 +27,8 @@ import {
 } from '../earning/contracts.js';
 import { stage1MinMasterEth } from '../earning/bootstrap.js';
 import { JINN_STAKING_ABI } from '../earning/stolas-staking.js';
-import { isRequesterPersona, isStakedLikeServiceStep, type FleetState } from '../earning/types.js';
-import { BASE_ONBOARDING_CLOSED } from '../earning/base-onboarding.js';
+import { isRequesterPersona, type FleetState } from '../earning/types.js';
+import { BASE_ONBOARDING_CLOSED, hasSavedBaseStake } from '../earning/base-onboarding.js';
 import { displayFleetServiceIndex } from '../earning/fleet-display-index.js';
 import {
   assembleStatusV1,
@@ -595,11 +595,12 @@ export function baseStakingHints(
   target: number,
   minGas: bigint,
   refusals: Record<number, string>,
+  stakingStates?: Record<number, number>,
 ): Pick<GatheredStatusRaw, 'baseStaking' | 'minMasterEthWei'> {
   const size = fleet?.services.length ?? 0;
   const eligible = size - Object.keys(refusals).length;
   return {
-    baseStaking: { closed: eligible < target || eligible < size, refusals },
+    baseStaking: { closed: eligible < target || eligible < size, refusals, stakingStates },
     minMasterEthWei: eligible ? (minGas * BigInt(Math.min(eligible, target))).toString() : undefined,
   };
 }
@@ -837,7 +838,7 @@ export async function gatherGatheredStatusRaw(
   if (vk === 'base' && !isRequesterPersona(fleet) && !builderOnly) {
     const refusals: Record<number, string> = {};
     for (const service of fleet?.services ?? []) {
-      if (fleet?.chain !== 'base' || service.service_id === null || !isStakedLikeServiceStep(service.step)) {
+      if (!hasSavedBaseStake(service)) {
         refusals[service.index] = BASE_ONBOARDING_CLOSED;
       }
     }
@@ -877,6 +878,27 @@ export async function gatherGatheredStatusRaw(
       ok: false,
       error: errorMessage(e),
     };
+  }
+
+  // CLI status can open an earning directory last used on another network.
+  // Never query or cache that fleet's wallet balances against the wrong chain.
+  const networkName = vk === 'base' ? 'Base mainnet' : 'Base Sepolia';
+  if (fleet && fleet.chain !== vk) {
+    const saved = fleet.chain === 'base' ? 'Base mainnet' : 'Base Sepolia';
+    raw.networkMismatch = {
+      configured: status.network,
+      hint: `The saved fleet uses ${saved}. The configuration selects ${networkName}. Choose a matching configuration or earning directory.`,
+    };
+  } else if (raw.rpc.ok && raw.rpc.chainId !== viemChain.id) {
+    raw.networkMismatch = {
+      configured: status.network,
+      hint: `The RPC returned chain ${raw.rpc.chainId}. Check the RPC for ${networkName} and retry.`,
+    };
+  }
+  if (raw.networkMismatch) {
+    raw.minMasterEthWei = undefined;
+    raw.baseStaking = undefined;
+    return raw;
   }
 
   if (fleet?.master_address) {

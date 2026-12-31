@@ -16,7 +16,7 @@ import type { StatusV1Response } from '../api/status-build.js';
 import { baseStakingHints, gatherGatheredStatusRaw, type StatusGatherConfig } from '../api/gather-status.js';
 import { loadConfig, requireConfigPathFromArgvSources } from '../config.js';
 import { base } from 'viem/chains';
-import { baseServiceRefusal } from '../earning/base-onboarding.js';
+import { inspectBaseService } from '../earning/base-onboarding.js';
 import { getChainConfig } from '../earning/contracts.js';
 import { createJinnPublicClient } from '../earning/viem-clients.js';
 import { Store } from '../store/store.js';
@@ -114,14 +114,18 @@ export async function gatherFleetRaw(opts?: { argv?: string[] }): Promise<Gather
   const client = createJinnPublicClient(config.rpcUrl, 'base');
   const contracts = getChainConfig('base');
   const refusals: Record<number, string> = {};
+  const stakingStates: Record<number, number> = {};
   for (const service of raw.fleet.services) {
-    const reason = service.service_id !== null && !localBase
-      ? 'Could not verify the saved stake. Check the Base mainnet RPC and retry.'
-      : await baseServiceRefusal(service, config.stakingMode, client, contracts);
-    if (reason) refusals[service.index] = reason;
+    if (service.service_id !== null && !localBase) {
+      refusals[service.index] = 'Could not verify the saved stake. Check the Base mainnet RPC and retry.';
+      continue;
+    }
+    const { refusal, stakingState } = await inspectBaseService(service, config.stakingMode, client, contracts);
+    if (refusal) refusals[service.index] = refusal;
+    if (stakingState !== undefined) stakingStates[service.index] = stakingState;
   }
   return {
     ...raw,
-    ...baseStakingHints(raw.fleet, config.targetServices, contracts.minEoaGasEth, refusals),
+    ...baseStakingHints(raw.fleet, config.targetServices, contracts.minEoaGasEth, refusals, stakingStates),
   };
 }

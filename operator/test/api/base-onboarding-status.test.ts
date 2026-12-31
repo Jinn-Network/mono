@@ -17,17 +17,18 @@ import { createDefaultFleetState, createDefaultServiceState, type FleetState } f
 
 const rpc = vi.hoisted(() => ({
   balance: 0n,
-  wrongChain: false,
+  chainId: undefined as number | undefined,
   stake: vi.fn<(id: bigint) => number>(),
 }));
 vi.mock('viem', async (importOriginal) => ({
   ...await importOriginal<typeof import('viem')>(),
   createPublicClient: ({ chain }: { chain: { id: number } }) => ({
     getBlockNumber: async () => 1n,
-    getChainId: async () => rpc.wrongChain ? 1 : chain.id,
+    getChainId: async () => rpc.chainId ?? chain.id,
     getBalance: async () => rpc.balance,
     readContract: async ({ functionName, args }: { functionName: string; args: [bigint] }) =>
-      functionName === 'getStakingState' ? rpc.stake(args[0]) : 0n,
+      functionName === 'getStakingState' ? rpc.stake(args[0]) : functionName === 'getService' ? { state: 4 } : 0n,
+    getCode: async () => '0x',
   }),
 }));
 
@@ -44,7 +45,7 @@ describe('Base onboarding guidance (#5527)', () => {
   beforeEach(() => {
     earningDir = mkdtempSync(join(tmpdir(), 'jinn-status-base-'));
     rpc.balance = 0n;
-    rpc.wrongChain = false;
+    rpc.chainId = undefined;
     rpc.stake.mockReset().mockReturnValue(0);
     vi.stubEnv('JINN_NETWORK', 'mainnet');
     vi.stubEnv('JINN_DB_PATH', ':memory:');
@@ -60,8 +61,11 @@ describe('Base onboarding guidance (#5527)', () => {
     rmSync(earningDir, { recursive: true, force: true });
   });
 
-  async function gather(overrides: Partial<FleetState> | null = {}) {
-    const network = overrides?.chain === 'base-sepolia' ? 'testnet' : 'mainnet';
+  async function gather(
+    overrides: Partial<FleetState> | null = {},
+    network: 'testnet' | 'mainnet' = 'mainnet',
+  ) {
+    vi.stubEnv('JINN_NETWORK', network);
     if (overrides) {
       await new FleetStateStore(earningDir).save({
         ...createDefaultFleetState(), master_address: master, ...overrides,
@@ -95,10 +99,94 @@ describe('Base onboarding guidance (#5527)', () => {
       expect(status.masterGas.minEthWei).toBeUndefined();
       expect(status.masterGas.runwayDaysExcess).toBeUndefined();
       if (state) expect(status.masterGas.balanceWei).toBe('0');
-      if (state?.services) expect(fleet.services[0]?.attention?.hint).toBe(BASE_ONBOARDING_CLOSED);
+      if (state?.services) expect(fleet.services[0]?.attention).toMatchObject({
+        kind: 'reconcile_needed', category: 'base_staking', hint: BASE_ONBOARDING_CLOSED,
+      });
       expect(rpc.stake).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { chain: 'base', network: 'testnet', rpcChain: 84532, savedName: 'Base mainnet', selected: 'Base Sepolia' },
+    { chain: 'base-sepolia', network: 'mainnet', rpcChain: 8453, savedName: 'Base Sepolia', selected: 'Base mainnet' },
+  ] as const)('rejects saved $chain under $network even when RPC matches config', async ({
+    chain, network, rpcChain, savedName, selected,
+  }) => {
+    rpc.chainId = rpcChain;
+    for (const services of [[], [createDefaultServiceState(1, master), saved(2)]]) {
+      const { status, rollup } = await gather({ chain, services }, network);
+      const cli = await fleet();
+      expect(status.rpc.chainId).toBe(rpcChain);
+      expect(JSON.stringify({ status, rollup, cli })).not.toMatch(noFunding);
+      expect(rollup.daemon.network).toBe(network);
+      expect(rollup.exit.blocking).toBe(true);
+      const hint = rollup.exit.hint;
+      expect(hint).toContain(savedName);
+      expect(hint).toContain(selected);
+      expect(hint).toMatch(/earning directory/i);
+      expect(status.nextActions).toEqual([hint]);
+      expect(rollup.detail?.nextActions).toEqual([hint]);
+      expect(status.masterGas.minEthWei).toBeUndefined();
+      expect(status.masterGas.balanceWei).toBeUndefined();
+      expect(status.l1MasterGas).toBeUndefined();
+      expect(cli.raw.join('')).toContain(hint);
+      expect((await fleet(true)).raw.join('')).toContain(hint);
+      if (services.length) {
+        expect(cli.envelopes[0]).toMatchObject({
+          services: services.map(() => ({ attention: { kind: 'reconcile_needed', hint } })),
+        });
+      }
+      const unchanged = await new FleetStateStore(earningDir).tryLoadExisting();
+      expect(unchanged?.chain).toBe(chain);
+      expect(unchanged?.services).toHaveLength(services.length);
+      expect(rpc.stake).not.toHaveBeenCalled();
+    }
+  });
+
+  it('does not suggest Sepolia funding when the RPC answers on Base mainnet', async () => {
+    rpc.chainId = 8453;
+    const { status, rollup } = await gather({ chain: 'base-sepolia', services: [saved(1)] }, 'testnet');
+    expect(status.nextActions.join(' ')).toMatch(/RPC/);
+    expect(rollup.exit.hint).toMatch(/RPC/);
+    expect((await fleet()).raw.join('')).not.toMatch(noFunding);
+    expect(rpc.stake).not.toHaveBeenCalled();
+  });
+
+  it('preserves the matched Sepolia low-gas hint', async () => {
+    rpc.chainId = 84532;
+    await gather({ chain: 'base-sepolia', services: [saved(1)] }, 'testnet');
+    expect((await fleet()).envelopes[0]).toMatchObject({
+      network: 'testnet', services: [{ attention: { kind: 'low_gas' } }],
+    });
+    expect(rpc.stake).not.toHaveBeenCalled();
+  });
+
+  it('reports a partial service without a saved stake as needing reconciliation', async () => {
+    await gather({ services: [createDefaultServiceState(1, master)] });
+    expect((await fleet()).envelopes[0]).toMatchObject({
+      services: [{ attention: { kind: 'reconcile_needed', category: 'base_staking', hint: BASE_ONBOARDING_CLOSED } }],
+    });
+    expect(rpc.stake).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a pending self-bond stake from a lost stake', async () => {
+    vi.stubEnv('JINN_STAKING_MODE', 'self-bond');
+    await gather({ staking_mode: 'self-bond', services: [{ ...saved(1), step: 'service_staked' }] });
+    expect((await fleet()).envelopes[0]).toMatchObject({
+      services: [{ staking: { staked: false }, attention: { kind: 'reconcile_needed', hint: BASE_ONBOARDING_CLOSED } }],
+    });
+    expect(rpc.stake).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a confirmed self-bond stake visible when the Safe is missing', async () => {
+    vi.stubEnv('JINN_STAKING_MODE', 'self-bond');
+    rpc.stake.mockReturnValue(1);
+    await gather({ staking_mode: 'self-bond', services: [{ ...saved(1), safe_address: master }] });
+    expect((await fleet()).envelopes[0]).toMatchObject({
+      services: [{ staking: { staked: true }, attention: { kind: 'reconcile_needed', hint: BASE_ONBOARDING_CLOSED } }],
+    });
+    expect(rpc.stake).toHaveBeenCalledTimes(1);
+  });
 
   it('checks stale completed services only on explicit fleet inspection and keeps the active gas warning', async () => {
     rpc.stake.mockImplementation(id => id === 12n ? 1 : 0);
@@ -139,7 +227,7 @@ describe('Base onboarding guidance (#5527)', () => {
   });
 
   it('does not trust an apparent active stake from the wrong network', async () => {
-    rpc.wrongChain = true;
+    rpc.chainId = 1;
     rpc.stake.mockReturnValue(1);
     await gather({ services: [saved(1)] });
     const output = (await fleet()).raw.join('');
@@ -171,7 +259,7 @@ describe('Base onboarding guidance (#5527)', () => {
     { fleet_stage: 'stage1' as const },
     { chain: 'base-sepolia' as const },
   ])('preserves gas advice outside new Base staking (%j)', async state => {
-    const { status, rollup } = await gather(state);
+    const { status, rollup } = await gather(state, state.chain === 'base-sepolia' ? 'testnet' : 'mainnet');
     expect(status.nextActions.join(' ')).toMatch(/Fund master/);
     expect(rollup.detail?.nextActions.join(' ')).toMatch(/Fund master/);
     expect(rpc.stake).not.toHaveBeenCalled();

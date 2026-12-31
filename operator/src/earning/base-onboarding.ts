@@ -12,6 +12,11 @@ const VERIFY_STAKE = 'Could not verify the existing Base mainnet stake. Check th
 type StakeReader = Pick<PublicClient, 'readContract' | 'getCode'>;
 type StakeContracts = Pick<ChainConfig, 'stakingContract' | 'serviceRegistry'>;
 
+// In self-bond mode service_staked is saved after deployment, before staking.
+export function hasSavedBaseStake(svc: ServiceState): boolean {
+  return svc.service_id !== null && isStakedLikeServiceStep(svc.step) && svc.step !== 'service_staked';
+}
+
 /** Saved steps survive a halt. Check the recorded stake on its own proxy before spending. */
 export async function baseServiceRefusal(
   svc: ServiceState,
@@ -19,13 +24,24 @@ export async function baseServiceRefusal(
   client: StakeReader,
   config: StakeContracts,
 ): Promise<string | null> {
-  if (svc.service_id === null) return BASE_ONBOARDING_CLOSED;
+  return (await inspectBaseService(svc, stakingMode, client, config)).refusal;
+}
+
+/** Admission can also fail after a successful stake read, e.g. for a missing Safe. */
+export async function inspectBaseService(
+  svc: ServiceState,
+  stakingMode: StakingMode,
+  client: StakeReader,
+  config: StakeContracts,
+): Promise<{ refusal: string | null; stakingState?: number }> {
+  if (svc.service_id === null) return { refusal: BASE_ONBOARDING_CLOSED };
 
   // A crash can leave a mined stake at its pre-stake marker in either mode.
   const pending = stakingMode === 'standard' ? 'awaiting_stake' : 'service_staked';
-  const afterStake = isStakedLikeServiceStep(svc.step) && svc.step !== 'service_staked';
-  if (!afterStake && svc.step !== pending) return BASE_ONBOARDING_CLOSED;
+  const afterStake = hasSavedBaseStake(svc);
+  if (!afterStake && svc.step !== pending) return { refusal: BASE_ONBOARDING_CLOSED };
 
+  let stakingState: number | undefined;
   try {
     const status = await client.readContract({
       address: getAddress(svc.staking_address ?? config.stakingContract),
@@ -33,11 +49,12 @@ export async function baseServiceRefusal(
       functionName: 'getStakingState',
       args: [BigInt(svc.service_id)],
     });
+    if (status === 0 || status === 1 || status === 2) stakingState = status;
     // The standard eviction loop recovers an existing stake. Self-bond
     // reconciliation would rewind to a new stake instead.
-    if (status === 2 && stakingMode === 'standard' && afterStake) return null;
-    if (status === 0 || status === 2) return BASE_ONBOARDING_CLOSED;
-    if (status !== 1) return VERIFY_STAKE;
+    if (status === 2 && stakingMode === 'standard' && afterStake) return { refusal: null, stakingState };
+    if (status === 0 || status === 2) return { refusal: BASE_ONBOARDING_CLOSED, stakingState };
+    if (status !== 1) return { refusal: VERIFY_STAKE, stakingState };
 
     // A missing Safe or a pre-deployment registry state would also cause
     // self-bond reconciliation to rewind past the stake.
@@ -48,16 +65,16 @@ export async function baseServiceRefusal(
         functionName: 'getService',
         args: [BigInt(svc.service_id)],
       });
-      if (typeof service.state !== 'number') return VERIFY_STAKE;
-      if (service.state < 4) return BASE_ONBOARDING_CLOSED;
+      if (typeof service.state !== 'number') return { refusal: VERIFY_STAKE, stakingState };
+      if (service.state < 4) return { refusal: BASE_ONBOARDING_CLOSED, stakingState };
       if (svc.safe_address) {
         const code = await client.getCode({ address: getAddress(svc.safe_address) });
-        if (!code || code === '0x') return BASE_ONBOARDING_CLOSED;
+        if (!code || code === '0x') return { refusal: BASE_ONBOARDING_CLOSED, stakingState };
       }
     }
-    return null;
+    return { refusal: null, stakingState };
   } catch {
-    return VERIFY_STAKE;
+    return { refusal: VERIFY_STAKE, stakingState };
   }
 }
 

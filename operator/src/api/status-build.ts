@@ -130,7 +130,13 @@ export interface GatheredStatusRaw {
   masterDailyEstimateWei: string;
   minMasterEthWei?: string;
   /** Base operator guidance, keyed by saved service index. Only jinn fleet verifies stakes. */
-  baseStaking?: { closed: boolean; refusals: Record<number, string> };
+  baseStaking?: {
+    closed: boolean;
+    refusals: Record<number, string>;
+    /** Observed getStakingState values, only on explicit fleet inspection. */
+    stakingStates?: Record<number, number>;
+  };
+  networkMismatch?: { configured: 'mainnet' | 'testnet'; hint: string };
   /** L1 (Ethereum Sepolia) master native balance for the L1 gas-runway warning (#1296). */
   l1Master?: { address: string | null; balanceWei?: string; error?: string };
   /** Minimum L1 master ETH floor (wei string). Absent ⇒ no l1MasterGas runway. */
@@ -283,6 +289,7 @@ function buildEarningsHint(raw: GatheredStatusRaw, fleetSum: StatusV1Response['f
   if (raw.hintsScope === 'sqlite_only') {
     return 'Fleet and on-chain earnings hints omitted in API-only mode.';
   }
+  if (raw.networkMismatch) return raw.networkMismatch.hint;
   if (raw.baseStaking?.closed) return BASE_ONBOARDING_CLOSED;
   if (!fleetSum.loaded || fleetSum.services.length === 0) {
     return 'No fleet services in local state — earnings accrue after staking completes.';
@@ -294,6 +301,7 @@ export const BASE_GAS_WARNING =
   'Master ETH is low for existing services. Run `jinn fleet` to check their stakes. Base mainnet onboarding is closed.';
 
 export function fleetActions(raw: GatheredStatusRaw): string[] {
+  if (raw.networkMismatch) return [raw.networkMismatch.hint];
   const actions: string[] = [];
   const fleet = raw.fleet;
   if (raw.baseStaking?.closed) actions.push(BASE_ONBOARDING_CLOSED);
@@ -359,7 +367,7 @@ function buildNextActions(raw: GatheredStatusRaw, fleetSum: StatusV1Response['fl
     }
   }
 
-  if (raw.rewardClaimIntervalMs > 0 && !raw.lastRewardClaimTickAt && fleetSum.stakedLikeCount > 0) {
+  if (!raw.networkMismatch && raw.rewardClaimIntervalMs > 0 && !raw.lastRewardClaimTickAt && fleetSum.stakedLikeCount > 0) {
     actions.push('Reward claim loop is enabled; last tick time will appear after the first distributor pass.');
   }
 

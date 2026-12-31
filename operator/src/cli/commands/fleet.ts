@@ -17,6 +17,7 @@ const PRODUCTION_DEPS: FleetDeps = {
 };
 
 function humanFleet(payload: FleetV1Response): string {
+  if (payload.networkMismatch) return payload.networkMismatch;
   if (payload.services.length === 0) return 'No fleet services found.';
   const lines = ['#  step           serviceId  agentETH      safeETH       safeOLAS      staked  lastEventAt'];
   for (const s of payload.services) {

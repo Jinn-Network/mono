@@ -106,6 +106,7 @@ function buildExitRollup(
   raw: GatheredStatusRaw,
   needsAttention: number,
 ): { blocking: boolean; hint: string | null } {
+  if (raw.networkMismatch) return { blocking: true, hint: raw.networkMismatch.hint };
   if (!raw.rpc.ok) {
     const hint = friendlyRpcHint(raw.rpc.error);
     return { blocking: true, hint: raw.baseStaking?.closed ? `${hint} ${BASE_ONBOARDING_CLOSED}` : hint };
@@ -269,7 +270,7 @@ export function assembleStatusRollupV1(
   const complete = services.filter(s => isOperationalServiceStep(s.step)).length;
   const needsAttention = services.filter(s => !isOperationalServiceStep(s.step) || s.error).length;
   const network: 'testnet' | 'mainnet' =
-    raw.baseStaking || raw.fleet?.chain === 'base' ? 'mainnet' : 'testnet';
+    raw.networkMismatch?.configured ?? (raw.baseStaking || raw.fleet?.chain === 'base' ? 'mainnet' : 'testnet');
   const phase = network === 'testnet' ? 'phase-1b' : 'phase-2';
 
   const blockStr = raw.rpc.blockNumber ?? '0';
