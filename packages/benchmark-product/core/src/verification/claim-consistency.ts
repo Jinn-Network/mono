@@ -7,6 +7,7 @@ import {
   assertTerminalBench21ComparabilityLimitations,
   deriveClaimTerminalBench21Comparability,
   firstDifference,
+  matchesEarlierDeepSweLimitations,
   type ClaimAnchor,
   type ClaimDisclosureSection,
   type ClaimExternalImportSection,
@@ -207,6 +208,7 @@ export function assertClaimConsistency(input: {
       || binaryLimitations.length > 0
     )
     && !bytesEqual(canonicalJsonBytes(reportLimitations), canonicalJsonBytes(expectedLimitations))
+    && !matchesEarlierDeepSweLimitations(reportLimitations, expectedLimitations)
   ) {
     refuse(
       "record-integrity",

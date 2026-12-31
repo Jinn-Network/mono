@@ -68,7 +68,21 @@ export const APEX_SWE_DEV_NOT_LEADERBOARD_READY_LIMITATION =
   "This run is not an APEX-SWE leaderboard submission: APEX-SWE-dev locks the public 50-task set and cannot wear the 200-task APEX-SWE leaderboard name, even when coverage is full and every cell is accounted.";
 
 export const DEEPSWE_NOT_LEADERBOARD_READY_LIMITATION =
+  "This run is not a DeepSWE v1.1 leaderboard submission because coverage is not the full official dataset, execution was not protocol-conforming, the Matrix does not account for every dataset task × 4 as judged or Pier-error 0, or a judged trial in the retained Pier job is missing an ATIF trajectory or a structured reward.json file.";
+
+// Reports sealed before #5513 can already pin the suite-comparability reader. Keep this
+// wording for verification only. New Reports always use the sentence above.
+const EARLIER_DEEPSWE_LIMITATION =
   "This run is not a DeepSWE v1.1 leaderboard submission: coverage is not the full official dataset, execution was not protocol-conforming, the Matrix does not account every dataset task × 4 as judged or Pier-error 0, or ATIF trajectories are missing from the retained Pier job.";
+
+/** Only the re-derived DeepSWE limitation can occupy this slot. Every other line must match. */
+export function matchesEarlierDeepSweLimitations(actual: readonly string[], expected: readonly string[]): boolean {
+  const slot = expected.indexOf(DEEPSWE_NOT_LEADERBOARD_READY_LIMITATION);
+  return slot !== -1
+    && actual[slot] === EARLIER_DEEPSWE_LIMITATION
+    && actual.length === expected.length
+    && expected.every((line, index) => index === slot || actual[index] === line);
+}
 
 export const INSPECT_EVAL_NOT_LEADERBOARD_READY_LIMITATION =
   "This run is not eval complete for the sealed Inspect eval: coverage is not the full sample catalog, execution was not protocol-conforming, or the Matrix does not account every catalog sample × specified epochs as judged or unscorable. Colophon does not place an Inspect Hub row.";
@@ -79,8 +93,7 @@ export const APEX_AGENTS_NOT_LEADERBOARD_READY_LIMITATION =
 export const INSPECT_EVAL_SUBMIT_CLOSED_SENTENCE =
   "Colophon does not place an Inspect Hub row. An Inspect View bundle is a derived artifact, not the claim of record.";
 
-/** Every sentence `suiteLeaderboardLimitation` can select, so a reader can tell a suite sentence
- * on a Report that declares no suite apart from any other limitation. */
+/** A Report that declares no suite must carry neither current nor earlier suite sentences. */
 export const SUITE_LIMITATION_SENTENCES: readonly string[] = [
   SUITE_NOT_LEADERBOARD_READY_LIMITATION,
   SUITE_NOT_LEADERBOARD_READY_LIMITATION_3_0,
@@ -88,6 +101,7 @@ export const SUITE_LIMITATION_SENTENCES: readonly string[] = [
   APEX_AGENTS_NOT_LEADERBOARD_READY_LIMITATION,
   APEX_SWE_DEV_NOT_LEADERBOARD_READY_LIMITATION,
   DEEPSWE_NOT_LEADERBOARD_READY_LIMITATION,
+  EARLIER_DEEPSWE_LIMITATION,
   INSPECT_EVAL_NOT_LEADERBOARD_READY_LIMITATION,
   INSPECT_EVAL_SUBMIT_CLOSED_SENTENCE,
 ];

@@ -295,6 +295,7 @@ describe("leaderboardSubmitReady is re-derived from carried evidence (#4761, #47
     const run = await launchedHarborSuiteRun("deep-swe-v1.1", root);
     const published = await reportAndPublish(run);
     expect(published.claim.suiteComparability).toEqual({ executionConformance: true, coverage: "one_task", leaderboardSubmitReady: false });
+    expect(published.claim.limitations).toContainEqual(expect.stringContaining("a structured reward.json file"));
     expect(published.suiteEvidence.files).toEqual([]);
     await verifyPublicBundle(published.bundleDir);
   }, 240_000);

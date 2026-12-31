@@ -49,7 +49,7 @@ import { BenchmarkProductError } from "./errors.js";
 import { buildLocalVenueHonesty, localVenueLimitsForRun } from "./run-results.js";
 import { binaryInstrumentReportLimitations, BINARY_INSTRUMENT_REPORT_LIMITATIONS } from "./binary-qualification.js";
 import { PROMPTED_SCREENING_LIMITATIONS, PROMPTED_SCREENING_PROFILE } from "../admission/contracts.js";
-import { SUITE_NOT_LEADERBOARD_READY_LIMITATION_3_0 } from "./suite-comparability.js";
+import { SUITE_NOT_LEADERBOARD_READY_LIMITATION_3_0, suiteLeaderboardLimitation } from "./suite-comparability.js";
 
 const digest = (fill: string) => fill.repeat(64);
 const DRAFT_ID = "draft-1";
@@ -1204,6 +1204,30 @@ describe("the composed claim's suiteComparability section", () => {
     expect(consistency(claim, report, derived(notReady, sentence))).not.toThrow();
   });
 
+  const originalDeepSwe = "This run is not a DeepSWE v1.1 leaderboard submission: coverage is not the full official dataset, execution was not protocol-conforming, the Matrix does not account every dataset task × 4 as judged or Pier-error 0, or ATIF trajectories are missing from the retained Pier job.";
+
+  test("only the unready DeepSWE slot accepts the exact earlier sentence", () => {
+    const limitation = suiteLeaderboardLimitation(notReady, "deep-swe-v1.1")!;
+    const report = reportWith([...venue, originalDeepSwe]);
+    const claim = claimOf(notReady, report);
+    expect(consistency(claim, report, derived(notReady, limitation))).not.toThrow();
+    const rewritten = claimOf(notReady, reportWith([...venue, limitation]));
+    expect(consistency(rewritten, report, derived(notReady, limitation))).toThrow(/claim package limitations/u);
+    expect(consistency(claim, report, derived(notReady, sentence))).toThrow(/Report limitations/u);
+    expect(consistency(claimOf(ready, report), report, derived(ready, undefined))).toThrow(/Report limitations/u);
+
+    for (const lines of [
+      [...venue, originalDeepSwe + " "],
+      [...venue, originalDeepSwe, originalDeepSwe],
+      [...venue, originalDeepSwe, limitation],
+      [...venue.slice(0, -1), "changed venue", originalDeepSwe],
+      [originalDeepSwe, ...venue],
+    ]) {
+      const wrong = reportWith(lines);
+      expect(consistency(claimOf(notReady, wrong), wrong, derived(notReady, limitation))).toThrow(/Report limitations/u);
+    }
+  });
+
   test("a flag, coverage or conformance the carried bytes do not re-derive is refused on that field", () => {
     const report = reportWith([...venue, sentence]);
     for (const [field, claimed] of [
@@ -1246,8 +1270,8 @@ describe("the composed claim's suiteComparability section", () => {
     expect(consistency(plain, report, derived(notReady, sentence))).toThrow(/suiteComparability/u);
   });
 
-  test("a suite sentence on the Report of a bundle that declares no suite is refused", () => {
-    const report = reportWith([...venue, sentence]);
+  test.each([sentence, originalDeepSwe, suiteLeaderboardLimitation(notReady, "deep-swe-v1.1")!])("a suite sentence on the Report of a bundle that declares no suite is refused (%#)", (line) => {
+    const report = reportWith([...venue, line]);
     const plain = buildClaimPackage({
       draftId: DRAFT_ID,
       benchmarkSha256: identities.benchmarkSha256,

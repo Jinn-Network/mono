@@ -12,7 +12,7 @@ import { buildLocalVenueHonesty, localVenueLimitsForRun } from "./run-results.js
 import { previewDisclosureSummaryLine } from "./preview-log.js";
 import { venueIsolationPostureForPolicy } from "./isolation.js";
 import { binaryInstrumentReportLimitations } from "./binary-qualification.js";
-import { SUITE_LIMITATION_SENTENCES, type SuiteComparability } from "./suite-comparability.js";
+import { matchesEarlierDeepSweLimitations, SUITE_LIMITATION_SENTENCES, type SuiteComparability } from "./suite-comparability.js";
 
 /** Mirrors `benchmark-product/core/src/verification/claim-consistency.ts`'s own (unexported)
  * copy of this exact string. Not imported from core: this package cannot take a package edge
@@ -111,6 +111,10 @@ export function assertClaimConsistency(input: { readonly claim: ClaimPackage; re
   // declared states a suite fact nothing checked. With the suite declared, the whole-list compare
   // below runs and holds the re-derived sentence, or its absence, to its slot.
   if (input.suite === undefined && (reportRecord.limitations ?? []).some((line) => SUITE_LIMITATION_SENTENCES.includes(line))) refuse("record-integrity", "claim-consistency", "Report limitations carry an official-suite sentence, but the bundle declares no suite-comparability");
-  if ((posture.inventory.length > 1 || (input.additionalLimitations?.length ?? 0) > 0 || binaryLimitations.length > 0 || input.suite !== undefined) && !equal(canonicalJsonBytes(reportRecord.limitations ?? []), canonicalJsonBytes(expectedLimitations))) refuse("record-integrity", "claim-consistency", "Report limitations are not the exact disclosure derived from the sealed Run and rehearsal history");
+  if (
+    (posture.inventory.length > 1 || (input.additionalLimitations?.length ?? 0) > 0 || binaryLimitations.length > 0 || input.suite !== undefined)
+    && !equal(canonicalJsonBytes(reportRecord.limitations ?? []), canonicalJsonBytes(expectedLimitations))
+    && !matchesEarlierDeepSweLimitations(reportRecord.limitations ?? [], expectedLimitations)
+  ) refuse("record-integrity", "claim-consistency", "Report limitations are not the exact disclosure derived from the sealed Run and rehearsal history");
   if (rehearsalLine === undefined ? (reportRecord.limitations ?? []).some((line) => line.includes("disposable preview rehearsal(s)")) : !(reportRecord.limitations ?? []).includes(rehearsalLine)) refuse("record-integrity", "claim-consistency", "claim rehearsal and verified Report disclosure disagree");
 }
