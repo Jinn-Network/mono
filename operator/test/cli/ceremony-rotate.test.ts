@@ -2822,8 +2822,8 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
   const runReceiptPathOf = (h: Harness) => join(h.dir, 'ceremony', 'receipt.json');
 
   /** A second catalog at another path, sealed by another operator under the same catalog authority. */
-  async function secondCatalog(h: Harness): Promise<Catalog> {
-    const otherDir = join(h.home, '.jinn-operator-b');
+  async function secondCatalog(h: Harness, name = '.jinn-operator-b'): Promise<Catalog> {
+    const otherDir = join(h.home, name);
     mkdirSync(otherDir, { recursive: true });
     const init = await run(h, [
       'init', '--dir', otherDir, '--role-sets', 'requester,admission,solver', '--authority-store', h.authorityStore,
@@ -3581,6 +3581,36 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       expect(revokedIn(h.catalogPath, retiredKeys)).toEqual(all(true));
     }
 
+    it('prints a working revocation after a join into a third catalog without the solver family', async () => {
+      const { h, second, retiredStore, retiredKeys } = await leftByAnEarlierRotation();
+      const third = await secondCatalog(h, '.jinn-operator-c');
+      expect((await run(h, [
+        'join', '--dir', h.dir, '--role-sets', 'requester', '--catalog', third.path, '--genesis', third.genesis,
+        '--authority-store', h.authorityStore, '--execute',
+      ])).kind).toBe('ceremony_join_complete');
+      const currentKeys = await solverKeysIn(config(h).identityStores.solver!);
+
+      const [left] = leftBoundOf(await run(h, requesterArgv(h)));
+      expect(left).toMatchObject({ storePath: retiredStore, step: expect.any(String), noStep: null });
+      expect(await runHuman(h, requesterArgv(h, ['--human']))).toContain(left!.step!);
+      const completion = await run(h, requesterArgv(h, ['--execute']));
+      expect((completion.nextSteps as string[]).join(' ')).toContain(left!.step!);
+
+      const configBytes = readFileSync(h.configPath);
+      const currentCatalog = readFileSync(third.path);
+      const copy = join(h.home, 'unrecorded.json');
+      copyFileSync(second.path, copy);
+      const refuse = await run(h, rotateArgv(h, ['--catalog', copy, '--retiring-store', `solver=${retiredStore}`, '--execute']));
+      expect(refuse.details).toMatchObject({ state: 'genesis-mismatch', sideEffects: false });
+
+      const result = await run(h, stepArgv(left!.step!));
+      expect(result).toMatchObject({ kind: 'ceremony_rotate_complete', rebindAnchor: null, storesCreated: [] });
+      expect(readFileSync(h.configPath)).toEqual(configBytes);
+      expect(readFileSync(third.path)).toEqual(currentCatalog);
+      expect(revokedIn(h.catalogPath, retiredKeys)).toEqual(all(true));
+      expect(revokedIn(second.path, currentKeys)).toEqual(all(false));
+    });
+
     it('names, in the plan of any family, each key a rotation before #5421 left bound, and the step that revokes it', async () => {
       const { h, retiredStore, retiredKeys } = await leftByAnEarlierRotation();
 
@@ -3643,23 +3673,15 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       expect(await runHuman(h, requesterArgv(h, ['--human']))).toContain('No store rotate looked in holds');
       renameSync(aside, retiredStore);
 
-      // The config now names a third catalog, which binds none of the solver keys, so a rotate that
-      // retires the solver store refuses there.
-      const thirdDir = join(h.home, '.jinn-operator-c');
-      mkdirSync(thirdDir);
-      const init = await run(h, [
-        'init', '--dir', thirdDir, '--role-sets', 'requester', '--authority-store', h.authorityStore, '--execute',
-      ]);
-      const third = join(thirdDir, 'trust.json');
-      const joined = await run(h, [
-        'join', '--dir', h.dir, '--role-sets', 'requester', '--catalog', third, '--genesis', String(init.policyGenesisDigest),
-        '--authority-store', h.authorityStore, '--execute',
-      ]);
-      expect(joined.kind).toBe('ceremony_join_complete');
-      const plan = await run(h, requesterArgv(h));
+      // Without the catalog that proves the replacement, the command must still be withheld.
+      const first = JSON.parse(readFileSync(h.catalogPath, 'utf-8'));
+      writeFileSync(h.configPath, JSON.stringify({
+        ...config(h), trustRootsPath: h.catalogPath, trustPolicyGenesisDigest: first.policyGenesisDigest,
+      }));
+      renameSync(second.path, join(h.home, 'missing.json'));
+      const plan = await run(h, admissionArgv(h));
       expect(leftBoundOf(plan)).toMatchObject([{ storePath: retiredStore, step: null }]);
-      expect(await runHuman(h, requesterArgv(h, ['--human']))).toContain(`${third} does not bind that store's keys`);
-      expect(revokedIn(second.path, retiredKeys)).toEqual(all(true));
+      expect(leftBoundOf(plan)[0]!.noStep).toContain('does not bind, unrevoked and later');
     });
 
     /** A rotation of the requester and solver families stopped before its revocation, its rotation.json lost. */
@@ -3714,8 +3736,8 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       expect(refusal.details).toMatchObject({ state: 'another-key-bound' });
     });
 
-    it('prints no step, and says why, when the config\'s store of that family is not bound there or does not open', async () => {
-      const { h, retiredStore } = await leftByAnEarlierRotation();
+    it('resumes revocation using a recorded replacement catalog but refuses if the current store cannot open', async () => {
+      const { h, second, retiredStore, retiredKeys } = await leftByAnEarlierRotation();
       // The config names the first catalog again, which binds the retired solver keys and not the new ones.
       const genesis = (JSON.parse(readFileSync(h.catalogPath, 'utf-8')) as { policyGenesisDigest: string }).policyGenesisDigest;
       writeFileSync(h.configPath, JSON.stringify({ ...config(h), trustRootsPath: h.catalogPath, trustPolicyGenesisDigest: genesis }));
@@ -3723,17 +3745,27 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       const refused = rotateArgv(h, ['--retiring-store', `solver=${retiredStore}`, '--execute']);
 
       const [unbound] = leftBoundOf(await run(h, admissionArgv(h)));
-      expect(unbound).toMatchObject({ storePath: retiredStore, step: null });
-      expect(unbound!.noStep).toContain(`${h.catalogPath} does not bind, unrevoked and later than that store's keys, the keys of the solver store`);
-      expect(await runHuman(h, admissionArgv(h, ['--human']))).toContain(unbound!.noStep!);
+      expect(unbound!.step).toContain(`--catalog ${second.path}`);
       expect((await run(h, refused)).details).toMatchObject({ state: 'retiring-store-mismatch' });
 
+      const backup = readFileSync(newStore);
       writeFileSync(newStore, 'not a store');
       const unopened = leftBoundOf(await run(h, admissionArgv(h))).find(({ storePath }) => storePath === retiredStore);
       expect(unopened).toMatchObject({ step: null });
       expect(unopened!.noStep).toContain('the solver store');
       expect(unopened!.noStep).toContain('could not be opened');
       expect(String((await run(h, refused)).message)).toContain(`the solver store at ${newStore} could not be opened`);
+      writeFileSync(newStore, backup);
+
+      const argv = stepArgv(unbound!.step!);
+      const configBytes = readFileSync(h.configPath);
+      await expect(run(killedInWait(h, 1), argv)).rejects.toThrow('killed during a finality wait');
+      expect(readFileSync(h.configPath)).toEqual(configBytes);
+      const submissions = h.submitted.length;
+      expect(await run(h, argv)).toMatchObject({ kind: 'ceremony_rotate_complete', resumed: true });
+      expect(h.submitted).toHaveLength(submissions);
+      expect(readFileSync(h.configPath)).toEqual(configBytes);
+      expect(revokedIn(h.catalogPath, retiredKeys)).toEqual(all(true));
     });
 
     it('prints no step, and says why, when the agent EOA cannot revoke the same keys in another catalog', async () => {

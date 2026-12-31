@@ -1959,6 +1959,8 @@ function rotationReceiptPath(dir: string): string {
 interface RotationReceipt {
   readonly schemaVersion: 1;
   readonly roleSets: readonly RoleSetName[];
+  /** A --retiring-store run must never rebind or change the config, even after an interruption. */
+  readonly revocationOnly?: boolean;
   /** The new store per family, minted for this rotation. */
   readonly stores: Partial<Record<RoleSetName, string>>;
   /**
@@ -2082,6 +2084,7 @@ function isRotationReceipt(value: unknown): value is RotationReceipt {
   return isObject(value)
     && value.schemaVersion === 1
     && Array.isArray(value.roleSets) && value.roleSets.length > 0 && value.roleSets.every(isFamily)
+    && (value.revocationOnly === undefined || typeof value.revocationOnly === 'boolean')
     && isStorePaths(value.stores)
     && (value.retiring === undefined || isStorePaths(value.retiring))
     && isRecordedAnchor(value.rebindAnchor)
@@ -2310,8 +2313,9 @@ function shellWord(value: string): string {
 }
 
 /** The rotate command that revokes the keys of `stores` in every catalog rotate reads (§4.5). */
-function retireStoresCommand(dir: string, stores: readonly (readonly [RoleSetName, string])[]): string {
+function retireStoresCommand(dir: string, stores: readonly (readonly [RoleSetName, string])[], catalog?: string): string {
   return `jinn ceremony rotate --dir ${shellWord(dir)} --role-sets ${stores.map(([family]) => family).join(',')} `
+    + (catalog === undefined ? '' : `--catalog ${shellWord(catalog)} `)
     + `${stores.map(([family, store]) => `--retiring-store ${family}=${shellWord(store)}`).join(' ')} --execute`;
 }
 
@@ -2345,7 +2349,7 @@ async function leftBoundByStore(input: {
   readonly unheld: readonly { readonly catalogPath: string; readonly digest: `sha256:${string}`; readonly binding: KeyBinding }[];
 }): Promise<readonly LeftBound[]> {
   const { dir, configPath, plan, configuredStores, catalogs } = input;
-  const [rotatedIn] = catalogs;
+  const [primary] = catalogs;
   interface Found {
     readonly family: RoleSetName;
     readonly storePath: string;
@@ -2400,13 +2404,13 @@ async function leftBoundByStore(input: {
     bindingsOfKey(catalog, role, keyId).filter(({ digest }) => !catalog.revoked.has(digest));
   const validFrom = (bindings: ReturnType<typeof bindingsOfKey>): number[] => bindings.map(({ binding }) => Date.parse(binding.validFrom));
   /** Why a run with `--retiring-store` naming this store would refuse it, whatever else it names. */
-  const refusalOf = ({ family, keys }: Found): string | undefined => {
+  const refusalOf = ({ family, keys }: Found, rotatedIn: CatalogRead): string | undefined => {
     if (typeof configuredStores[family] !== 'string') return `${configPath} names no ${family} store, and --retiring-store needs one.`;
     if ([...keys].some(([role, { keyId }]) => bindingsOfKey(rotatedIn, role, keyId).length === 0)) {
       return `${rotatedIn.catalogPath} does not bind that store's keys, and --retiring-store needs it to.`;
     }
     const current = input.currentKeys.get(family);
-    const rotating = input.rotating.includes(family);
+    const rotating = rotatedIn === primary && input.rotating.includes(family);
     // A new rotation's new store is not minted yet, and its keys are bound after every key bound now.
     if (current === undefined) {
       return rotating
@@ -2424,15 +2428,19 @@ async function leftBoundByStore(input: {
       : `${rotatedIn.catalogPath} does not bind, unrevoked and later than that store's keys, the keys of the ${family} store `
         + `${configPath} names, and --retiring-store needs it to.`;
   };
-  const holds = ({ bindings }: Found, digest: string): boolean => bindings.some((entry) =>
-    entry.catalogPath === rotatedIn.catalogPath && entry.bindingDigest === digest);
   const stepFor = async (group: Found): Promise<Pick<LeftBound, 'step' | 'noStep'>> => {
+    // A later join can leave the config pointing to a catalog that never saw this family. Use the
+    // recorded catalog that proves the replacement, without making it the daemon's trust root.
+    const rotatedIn = catalogs.find((catalog) => (catalog === primary || isAbsolute(catalog.catalogPath))
+      && refusalOf(group, catalog) === undefined) ?? primary;
+    const holds = ({ bindings }: Found, digest: string): boolean => bindings.some((entry) =>
+      entry.catalogPath === rotatedIn.catalogPath && entry.bindingDigest === digest);
     const named = [group];
     // The run also refuses (another-key-bound) while the catalog binds, unrevoked, another key for one of
     // its roles that no named or configured store holds. Families share Agents and scopes, so it can have
     // to name the store of another family's key as well.
     for (;;) {
-      const refusal = named.map(refusalOf).find((reason) => reason !== undefined);
+      const refusal = named.map((entry) => refusalOf(entry, rotatedIn)).find((reason) => reason !== undefined);
       if (refusal !== undefined) return { step: null, noStep: refusal };
       const other = input.unheld.find(({ catalogPath, digest, binding }) => catalogPath === rotatedIn.catalogPath
         && named.some(({ keys }) => [...keys.keys()].some((role) => fits(role, binding)))
@@ -2465,7 +2473,7 @@ async function leftBoundByStore(input: {
     }
     // In one order, so that the groups one run revokes carry one command.
     const stores = found.filter((entry) => named.includes(entry)).map(({ family, storePath }) => [family, storePath] as const);
-    return { step: retireStoresCommand(dir, stores), noStep: null };
+    return { step: retireStoresCommand(dir, stores, rotatedIn === primary ? undefined : rotatedIn.catalogPath), noStep: null };
   };
   const groups: LeftBound[] = [];
   for (const group of found) {
@@ -2901,6 +2909,7 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
   // bound, and only the operator can name the store it was retiring. The catalog must bear that out
   // before anything is anchored (below), and this run finishes that rotation rather than starting one.
   const recovering = namedRetiring !== undefined && !resuming;
+  const revocationOnly = recovering || (resuming && prior.revocationOnly === true);
   const refuseRetiringStore = (message: string): never => {
     emitEnvelope({
       code: 'invalid_invocation',
@@ -2916,10 +2925,14 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
     }, { writer: ctx.writer, exit: ctx.exit });
     throw new CeremonyRefusal(message);
   };
-  if (recovering) {
+  if (revocationOnly) {
     for (const family of roleSets) {
-      if (namedRetiring[family] === configuredStores[family]) {
-        refuseRetiringStore(`--retiring-store names ${namedRetiring[family]} for ${family}, the store ${configPath} names. `
+      const path = resuming ? prior.retiring?.[family] : namedRetiring?.[family];
+      if (resuming && (path === undefined || prior.stores[family] !== configuredStores[family])) {
+        refuseRetiringStore(`The stores recorded in ${rotationReceiptPath(dir)} no longer match ${configPath} for ${family}.`);
+      }
+      if (path === configuredStores[family]) {
+        refuseRetiringStore(`--retiring-store names ${path} for ${family}, the store ${configPath} names. `
           + 'After a rotation repoints the config, that store holds the keys it bound, not the ones it was retiring.');
       }
     }
@@ -2940,9 +2953,12 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
 
   // The keys being retired: the ones the retiring stores hold, and their catalog bindings.
   const catalogFile = loadCatalogFile(ctx, catalogPath);
-  // rotate writes this catalog as trustRootsPath and keeps the config's genesis pin, so the two must
-  // agree (#5427): the daemon refuses at boot a catalog of another genesis.
-  if (catalogFile.policyGenesisDigest !== genesisPin) {
+  // A normal rotation writes trustRootsPath, so the genesis must agree (#5427). A --retiring-store
+  // run may instead use a recorded catalog to prove a past rebind. It never writes the config.
+  const recorded = recordedCatalogs(dir);
+  const historical = revocationOnly && !sameCatalogFile(catalogPath, configCatalog ?? join(dir, 'trust.json'))
+    && [...recorded, ...prior?.configCatalogs ?? []].some((path) => sameCatalogFile(path, catalogPath));
+  if (catalogFile.policyGenesisDigest !== genesisPin && !historical) {
     const message = `the catalog at ${catalogPath} has genesis ${catalogFile.policyGenesisDigest}, and ${configPath} pins `
       + `${genesisPin} (trustPolicyGenesisDigest)`;
     emitEnvelope({
@@ -2997,7 +3013,7 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
   // replacement after the key it retires, so this never revokes the keys a rotation just bound.
   const replacementKeys: string[] = [];
   const currentKeys = new Map<RoleSetName, ReadonlyMap<NativeRoleIdentityRole, RoleSigner>>();
-  if (recovering) {
+  if (revocationOnly) {
     const validFromOf = (digests: readonly string[]): number[] => catalog.bindings
       .filter(({ digest }) => digests.includes(digest))
       .map(({ binding }) => Date.parse(binding.validFrom));
@@ -3055,7 +3071,7 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
     // new store above. A resumed rotation's holds the keys its rebind bound, once it is minted.
     const storePath = !roleSets.includes(family)
       ? configuredStores[family]
-      : resuming && existsSync(newStores[family]!) ? newStores[family] : undefined;
+      : resuming && !revocationOnly && existsSync(newStores[family]!) ? newStores[family] : undefined;
     if (typeof storePath !== 'string') continue;
     try {
       // eslint-disable-next-line no-await-in-loop -- bounded (≤4 families).
@@ -3069,6 +3085,14 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
       for (const [role, signer] of keys) held.add(`${agentForRole(plan, role)} ${signer.keyId}`);
     } catch (cause) {
       storesNotOpened.push({ family, storePath, reason: cause instanceof Error ? cause.message : String(cause) });
+    }
+  }
+  if (revocationOnly) {
+    const configured = new Set([...currentKeys.values()].flatMap((keys) => [...keys.values()].map(({ keyId }) => keyId)));
+    const heldKey = retiring.find(({ keyId }) => configured.has(keyId));
+    if (heldKey !== undefined) refuseRetiringStore(`A store in ${configPath} still holds key ${heldKey.keyId}.`);
+    if (storesNotOpened.length > 0) {
+      refuseRetiringStore(`Cannot rule out keys still in use because ${storesNotOpened[0]!.storePath} could not be opened.`);
     }
   }
   if (!resuming) {
@@ -3122,7 +3146,6 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
     ...prior?.configCatalogs ?? [],
     ...(configCatalog === undefined || sameCatalogFile(configCatalog, catalogPath) ? [] : [configCatalog]),
   ])];
-  const recorded = recordedCatalogs(dir);
   const elsewhere = [...recorded, ...configCatalogs].filter((path, index, all) => !sameCatalogFile(path, catalogPath)
     && all.findIndex((other) => sameCatalogFile(other, path)) === index);
   const catalogsNotRead = elsewhere.filter((path) => !existsSync(path));
@@ -3356,7 +3379,9 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
     };
     const mints = roleSets.map((family) => newStores[family]!).filter((storePath) => !existsSync(storePath));
     let rebind: PlannedRotationAct = { anchor: 'fresh', transactionHash: null };
-    if (mints.length === 0) {
+    if (revocationOnly) {
+      rebind = { anchor: 'none', transactionHash: null };
+    } else if (mints.length === 0) {
       const replacements = new Map<NativeRoleIdentityRole, RoleSigner>();
       for (const family of roleSets) {
         let signers: ReadonlyMap<NativeRoleIdentityRole, RoleSigner>;
@@ -3466,7 +3491,9 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
           ? resumedRotationPlanText(rotationReceiptPath(dir), remaining)
           : recovering
             ? [
-              'This run finishes a rotation whose rotation.json was lost after it repointed the config. It mints no store:',
+              historical
+                ? 'This run checks an earlier rotation in the recorded catalog. It leaves the config unchanged and mints no store:'
+                : 'This run finishes a rotation whose rotation.json was lost after it repointed the config. It mints no store:',
               'the new stores are the ones identityStores names, which that rotation bound. Re-run with --execute to',
               `${[...plannedActText('revocation', revocation), ...otherRevocations.flatMap((act) =>
                 plannedActText('revocation', act, act.catalogPath))].join(', then ')}. ${anchorsAndWaitsText(remaining)}`,
@@ -3515,6 +3542,7 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
     let receipt: RotationReceipt = resuming
       ? { ...prior, retiring: prior.retiring ?? retiringStores, catalogPath: prior.catalogPath ?? catalogPath }
       : { schemaVersion: 1, roleSets, stores: newStores, retiring: retiringStores, catalogPath };
+    if (revocationOnly) receipt = { ...receipt, revocationOnly: true };
     if (configCatalogs.length > 0) receipt = { ...receipt, configCatalogs };
     writeRotationReceipt(dir, receipt);
     const replacementSigners = new Map<NativeRoleIdentityRole, RoleSigner>();
@@ -3526,6 +3554,10 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
     // minted a moment ago, whose keys nothing anchored, bound or recorded, and refuses.
     const mintsNewStores = !resuming && !recovering;
     for (const family of roleSets) {
+      if (revocationOnly) {
+        for (const [role, signer] of currentKeys.get(family)!) replacementSigners.set(role, signer);
+        continue;
+      }
       const storePath = newStores[family]!;
       const existed = existsSync(storePath);
       if (mintsNewStores) {
@@ -3658,7 +3690,7 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
 
     // The new keys are bound, so the config moves to them before anything is revoked: no step leaves
     // it naming a store whose bindings the catalog revokes, and a daemon restarted from here boots.
-    const writeResult = writeNativeIdentityConfig({
+    const writeResult = revocationOnly ? null : writeNativeIdentityConfig({
       configPath,
       values: {
         agentIri,
@@ -4081,10 +4113,11 @@ Status:
   receipt is missing, or records an anchor with no catalog path, the plan and the completion say
   that rotate cannot tell whether the keys are bound in a catalog it did not read (catalogsUnknown).
 
-  rotate keeps the config's trustPolicyGenesisDigest, so it refuses (genesis-mismatch), before
-  anything is minted or anchored and in the plan as well, a catalog of another genesis, which the
-  daemon would refuse at boot. rotation.json records the catalog a rotation binds in, and a re-run of
-  an unfinished rotation that names another refuses (rotation-catalog-mismatch).
+  A rotation that binds keys refuses a catalog of another genesis (genesis-mismatch) before
+  anything is minted or anchored. With --retiring-store, --catalog can name an earlier recorded
+  catalog that shows the replacement keys were bound. This only revokes the retired keys and
+  leaves the config and trustPolicyGenesisDigest unchanged. rotation.json records the catalog a
+  rotation uses, and resuming it in another catalog refuses (rotation-catalog-mismatch).
 
   A new rotation without --retiring-store (below) mints each new store at
   <dir>/identity/<family>.rotated-<stamp>.enc.json, <stamp> being the UTC second the run started.
