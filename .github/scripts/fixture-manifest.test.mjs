@@ -148,12 +148,17 @@ test('readFixtureManifest returns null for a package with no fixtures directory'
   }
 });
 
-test('the guarded set is the stack-published packages plus the checker (#5465)', () => {
+test('the guarded set is the stack-published packages plus the checker and the benchmarking packages (#5465, #5490)', () => {
   assert.deepEqual(
     loadFixtureGuardedCatalogPackages(repoRoot).map(({ directory }) => directory),
     [
       ...loadStackPublishedCatalogPackages(repoRoot).map(({ directory }) => directory),
       'packages/benchmark-product/check',
+      'packages/benchmarking/evidence',
+      'packages/benchmarking/interop',
+      'packages/benchmarking/protocol',
+      'packages/benchmarking/records',
+      'packages/benchmarking/testing',
     ],
   );
 });

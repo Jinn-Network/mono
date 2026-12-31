@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { loadStackPublishedCatalogPackages } from './platform-catalog.mjs';
+import { PLATFORM_CATALOG_PATH, loadStackPublishedCatalogPackages } from './platform-catalog.mjs';
 import { FIXTURE_MANIFEST_NAME, loadFixtureGuardedCatalogPackages, readFixtureManifest } from './fixture-manifest.mjs';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/u;
@@ -51,17 +51,36 @@ export function compareFixtureManifests(baseline, candidate, { label }) {
   };
 }
 
+// Returns null only when the ref has no such file. Any other failed read is an error: read as
+// "nothing there", it would skip the comparison and pass (#5488).
+function readFileAtRef(ref, path, exec) {
+  const git = (args) => {
+    const result = exec(args);
+    if (result.status !== 0) throw new Error(`cannot read ${path} at ${ref}: ${result.stderr.trim()}`);
+    return result.stdout;
+  };
+  if (git(['ls-tree', '--full-tree', '--name-only', ref, '--', path]) === '') return null;
+  return git(['show', `${ref}:${path}`]);
+}
+
 export function readManifestAtRef(ref, packageDirectory, { exec = defaultGit } = {}) {
-  const path = `${packageDirectory}/fixtures/${FIXTURE_MANIFEST_NAME}`;
-  const result = exec(['show', `${ref}:${path}`]);
-  if (result.status !== 0) return null;
-  const manifest = JSON.parse(result.stdout);
+  const text = readFileAtRef(ref, `${packageDirectory}/fixtures/${FIXTURE_MANIFEST_NAME}`, exec);
+  if (text === null) return null;
+  const manifest = JSON.parse(text);
   return { version: manifest.version ?? 1, entries: manifest.entries ?? [], errata: manifest.errata ?? [] };
 }
 
+// Where each package lived at the ref, by name, so a package that moved is compared with its
+// own manifest at the old directory.
+function readPackageDirectoriesAtRef(ref, exec = defaultGit) {
+  const text = readFileAtRef(ref, PLATFORM_CATALOG_PATH, exec);
+  return new Map((text === null ? [] : JSON.parse(text).packages).map(({ name, path }) => [name, path]));
+}
+
 function defaultGit(args) {
-  const result = spawnSync('git', args, { encoding: 'utf8' });
-  return { status: result.status ?? 1, stdout: result.stdout ?? '' };
+  // spawnSync's default output limit is 1 MiB, which a large manifest can pass.
+  const result = spawnSync('git', args, { encoding: 'utf8', maxBuffer: Infinity });
+  return { status: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.error?.message ?? result.stderr ?? '' };
 }
 
 function parseSemver(version, label) {
@@ -159,10 +178,11 @@ if (
     } else {
       const base = args[args.indexOf('--base') + 1];
       if (!args.includes('--base') || !base) throw new Error('--base <git-ref> is required');
+      const baseDirectories = readPackageDirectoriesAtRef(base);
       let checked = 0;
       const additions = [];
       for (const pkg of loadFixtureGuardedCatalogPackages(root)) {
-        const baseline = readManifestAtRef(base, pkg.directory);
+        const baseline = readManifestAtRef(base, baseDirectories.get(pkg.name) ?? pkg.directory);
         if (baseline === null) continue;
         // A missing manifest is compared as an empty one, so deleting it removes every entry.
         const candidate = readFixtureManifest(join(root, pkg.directory)) ?? { version: 1, entries: [], errata: [] };

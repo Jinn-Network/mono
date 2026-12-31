@@ -93,10 +93,8 @@ jobs:
             exit 0
           fi
           # Prove the base is actually in this checkout before comparing against it.
-          # fixture-immutability.mjs treats a failed `git show <ref>:<path>` as "no
-          # baseline for this package" and returns null, so an unreachable BASE_REF
-          # does not error — it silently yields "holds across 0 packages" and exits 0.
-          # A vacuous green on an immutability gate is worse than a red, so fail loud.
+          # fixture-immutability.mjs also refuses a base it cannot read (#5488); this
+          # names the cause. A vacuous green on an immutability gate is worse than a red.
           if ! git cat-file -e "${BASE_REF}^{commit}" 2>/dev/null; then
             echo "::error::Base commit ${BASE_REF} is not present in this checkout; the immutability comparison would be vacuous."
             exit 1
