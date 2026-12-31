@@ -203,8 +203,14 @@ describe("the Harbor-family flag is re-derived from each judged trial's files", 
 
   test("deep-swe-v1.1: a judged trial without reward.json is not ready", () => {
     const selected = suite("deep-swe-v1.1", Array.from({ length: 113 }, (_, index) => `t${index}`));
-    const derived = derive(harborSelection(selected), harborJob(selected, (path) => path === "one:trial-7/verifier/reward.json"));
-    expect(derived.comparability.leaderboardSubmitReady).toBe(false);
+    const roots = harborJob(selected);
+    expect(derive(harborSelection(selected), roots).comparability.leaderboardSubmitReady).toBe(true);
+    expect(roots.get("harbor-job/one")!.delete("trial-7/verifier/reward.json")).toBe(true);
+    const derived = derive(harborSelection(selected), roots);
+    expect(derived.comparability).toEqual({ executionConformance: true, coverage: "full", leaderboardSubmitReady: false });
+    expect(derived.limitation).toBe(
+      "This run is not a DeepSWE v1.1 leaderboard submission because coverage is not the full official dataset, execution was not protocol-conforming, the Matrix does not account for every dataset task × 4 as judged or Pier-error 0, or a judged trial in the retained Pier job is missing an ATIF trajectory or a structured reward.json file.",
+    );
   });
 
   test("two trials claiming one task and attempt resolve to none, so the cell has no ATIF", () => {

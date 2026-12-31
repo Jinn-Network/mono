@@ -201,6 +201,7 @@ export {
   APEX_AGENTS_NOT_LEADERBOARD_READY_LIMITATION,
   INSPECT_EVAL_SUBMIT_CLOSED_SENTENCE,
   SUITE_LIMITATION_SENTENCES,
+  matchesEarlierDeepSweLimitations,
   methodLeaderboardEligible,
   deriveSuiteComparability,
   suiteLeaderboardLimitation,
