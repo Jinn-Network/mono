@@ -6,7 +6,7 @@ import { delimiter, join, resolve } from 'node:path';
 import { test } from 'node:test';
 
 import * as fixtureImmutability from './fixture-immutability.mjs';
-import { assertMinorBump, compareFixtureManifests, readManifestAtRef } from './fixture-immutability.mjs';
+import { assertMinorBump, compareFixtureManifests, readManifestAtRef, readManifestFromRegistry } from './fixture-immutability.mjs';
 import { FIXTURE_MANIFEST_NAME, readFixtureManifest } from './fixture-manifest.mjs';
 import { loadLanePublishableCatalogPackages, loadStackPublishedCatalogPackages } from './platform-catalog.mjs';
 
@@ -303,10 +303,59 @@ test('only a manifest absent from the base reads as no baseline (#5488)', () => 
   assert.throws(() => readManifestAtRef('0'.repeat(40), checkerDirectory), /cannot read /u);
 });
 
+// --- The stable lane's registry baseline (#5504) ---
+
+const fixturePackage = '@jinn-network/example';
+const packOk = { status: 0, stdout: JSON.stringify([{ version: '0.1.0', filename: 'example.tgz' }]) };
+
+function readPublishedFixture(unpack) {
+  return readManifestFromRegistry(fixturePackage, {
+    exec: (command, args, cwd) => {
+      if (command === 'npm') {
+        assert.deepEqual(args.slice(0, 3), ['pack', `${fixturePackage}@latest`, '--json']);
+        return packOk;
+      }
+      assert.equal(command, 'tar');
+      const fixtures = join(cwd, 'package', 'fixtures');
+      mkdirSync(fixtures, { recursive: true });
+      return unpack(join(fixtures, FIXTURE_MANIFEST_NAME)) ?? { status: 0 };
+    },
+  });
+}
+
+test('self-test: a registry error mentioning E404 is different from an npm E404 (#5504)', () => {
+  const read = (code, summary) => readManifestFromRegistry(fixturePackage, {
+    exec: () => ({ status: 1, stdout: JSON.stringify({ error: { code, summary } }), stderr: '' }),
+  });
+  assert.equal(read('E404', 'package not found'), null);
+  assert.throws(
+    () => read('E404', '404 Not Found - GET https://registry.example/example/-/example-0.1.0.tgz'),
+    /@jinn-network\/example.*E404/u,
+  );
+  assert.throws(() => read('E503', 'expected E404'), /@jinn-network\/example.*E503/u);
+});
+
+test('a failed unpack stops the registry comparison (#5504)', () => {
+  assert.throws(
+    () => readPublishedFixture(() => ({ status: 2, stderr: 'tar: unexpected end of file' })),
+    /@jinn-network\/example.*tar: unexpected end of file/u,
+  );
+});
+
+test('self-test: only an absent published manifest can be skipped after unpacking (#5504)', () => {
+  assert.equal(readPublishedFixture(() => {}), null);
+  assert.deepEqual(readPublishedFixture((path) => writeFileSync(path, JSON.stringify(baseline))), {
+    version: '0.1.0', manifest: baseline,
+  });
+  assert.throws(() => readPublishedFixture((path) => writeFileSync(path, '{}')), /@jinn-network\/example.*entries/u);
+  assert.throws(() => readPublishedFixture((path) => mkdirSync(path)), /@jinn-network\/example.*EISDIR/u);
+  assert.throws(() => readPublishedFixture((path) => writeFileSync(path, '{')), /@jinn-network\/example.*JSON/u);
+});
+
 // Being guarded is not being published. The checker is on neither lane; the benchmarking
 // packages publish canaries but are never in a stable cut, so neither the stable lane nor the
 // registry baseline it runs may pick any of them up.
-test('guarding a package does not add it to an npm publish lane (#5465, #5490)', () => {
+test('the registry baseline checks only stable packages and stops on a failed lookup (#5465, #5490, #5504)', () => {
   const stackPublished = loadStackPublishedCatalogPackages(repoRoot);
   const groups = (packages) => [...new Set(packages.map(({ catalog }) => catalog.releaseGroup))].sort();
   const stable = ['implementations-v1', 'sealed-platform-v1'];
@@ -319,18 +368,27 @@ test('guarding a package does not add it to an npm publish lane (#5465, #5490)',
     const log = join(dir, 'packed.txt');
     const bin = join(dir, 'bin');
     mkdirSync(bin);
-    writeFileSync(join(bin, 'npm'), '#!/bin/sh\nprintf "%s\\n" "$2" >> "$PACKED_LOG"\nexit 1\n');
+    writeFileSync(join(bin, 'npm'), '#!/bin/sh\nprintf "%s\\n" "$2" >> "$PACKED_LOG"\necho "npm error code $NPM_ERROR" >&2\nexit 1\n');
     chmodSync(join(bin, 'npm'), 0o755);
-    const result = spawnSync(process.execPath, [
+    const run = (code) => spawnSync(process.execPath, [
       immutabilityScript, '--root', repoRoot, '--registry-baseline', '--version', '9.9.9',
-    ], { encoding: 'utf8', env: { ...process.env, PACKED_LOG: log, PATH: `${bin}${delimiter}${process.env.PATH}` } });
+    ], {
+      encoding: 'utf8',
+      env: { ...process.env, PACKED_LOG: log, NPM_ERROR: code, PATH: `${bin}${delimiter}${process.env.PATH}` },
+    });
+    const expected = stackPublished
+      .filter(({ directory }) => readFixtureManifest(join(repoRoot, directory)) !== null)
+      .map(({ name }) => `${name}@latest`);
+    const result = run('E404');
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(
-      readFileSync(log, 'utf8').trim().split('\n'),
-      stackPublished
-        .filter(({ directory }) => readFixtureManifest(join(repoRoot, directory)) !== null)
-        .map(({ name }) => `${name}@latest`),
-    );
+    assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), expected);
+
+    writeFileSync(log, '');
+    const outage = run('ECONNRESET');
+    assert.equal(outage.status, 1, outage.stdout);
+    assert.equal(readFileSync(log, 'utf8').trim(), expected[0]);
+    assert.ok(outage.stderr.includes(expected[0]), outage.stderr);
+    assert.match(outage.stderr, /ECONNRESET/u);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
