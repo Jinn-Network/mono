@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -14,7 +14,8 @@ import {
   rewriteFixtureManifest,
   writeFixtureManifest,
 } from './fixture-manifest.mjs';
-import { loadStackPublishedCatalogPackages } from './platform-catalog.mjs';
+import { fixtureRepo } from './platform-catalog-test-fixture.mjs';
+import { loadCatalogPackages, loadStackPublishedCatalogPackages } from './platform-catalog.mjs';
 
 const repoRoot = resolve(import.meta.dirname, '../..');
 
@@ -162,6 +163,32 @@ test('the guarded set is the stack-published packages plus the checker and the b
       'packages/benchmarking/testing',
     ],
   );
+});
+
+function packagesWithUnguardedManifests(root, guardedPackages) {
+  const guarded = new Set(guardedPackages.map(({ directory }) => directory));
+  return loadCatalogPackages(root)
+    .filter(({ directory }) => !guarded.has(directory))
+    .filter(({ directory }) => existsSync(join(root, directory, 'fixtures', FIXTURE_MANIFEST_NAME)))
+    .map(({ name }) => name);
+}
+
+test('every catalog package with a fixture manifest is in the append-only guard (#5505)', () => {
+  assert.deepEqual(packagesWithUnguardedManifests(repoRoot, loadFixtureGuardedCatalogPackages(repoRoot)), []);
+});
+
+test('self-test: a stack-only guard misses the package with a manifest outside the stack', () => {
+  const root = fixtureRepo();
+  try {
+    for (const directory of ['packages/core', 'packages/fixture/protocol']) {
+      mkdirSync(join(root, directory, 'fixtures'));
+      writeFixtureManifest(join(root, directory), { version: 1, entries: [], errata: [] });
+    }
+    const guarded = loadStackPublishedCatalogPackages(root);
+    assert.deepEqual(packagesWithUnguardedManifests(root, guarded), ['@jinn-network/core']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('every fixture-bearing guarded package has a current manifest on disk', () => {
