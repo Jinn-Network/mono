@@ -7,6 +7,13 @@ import { KNOWN_INNER_ERRORS, SafeInnerRevertError } from "@jinn-network/marketpl
 
 export type VenueRevertClassification = "permanent" | "retryable" | "already-settled";
 
+/** The sender still has a transaction in flight that could not be settled within the bound. */
+export class SenderBusyError extends Error {
+  override readonly name = "SenderBusyError";
+}
+
+export class CostCapError extends Error {}
+
 export const BROADCAST_DEFAULTS = {
   maxAttempts: 6,
   baseDelayMs: 400,
@@ -115,6 +122,15 @@ export function isReplacementRefused(error: unknown): boolean {
   return lower.includes("replacement transaction underpriced") || lower.includes("replacement fee too low");
 }
 
+/** Unlike the retry policy, an unfamiliar error cannot prove that the send failed. */
+export function isDefiniteRejection(error: unknown): boolean {
+  const lower = flattenError(error).toLowerCase();
+  return PERMANENT_SUBSTRINGS.some((substring) => lower.includes(substring))
+    || lower.includes("transaction underpriced")
+    || lower.includes("fee cap less than block base fee")
+    || lower.includes("max fee per gas less than block base fee");
+}
+
 function classifyInnerRevert(error: SafeInnerRevertError): VenueRevertClassification {
   const { decodedName } = error;
   if (decodedName !== null) {
@@ -132,6 +148,8 @@ function classifyInnerRevert(error: SafeInnerRevertError): VenueRevertClassifica
 
 export function classifyBroadcastError(error: unknown): VenueRevertClassification {
   if (error instanceof SafeInnerRevertError) return classifyInnerRevert(error);
+  if (error instanceof SenderBusyError) return "retryable";
+  if (error instanceof CostCapError) return "permanent";
   const lower = flattenError(error).toLowerCase();
   for (const substring of PERMANENT_SUBSTRINGS) {
     if (lower.includes(substring)) return "permanent";

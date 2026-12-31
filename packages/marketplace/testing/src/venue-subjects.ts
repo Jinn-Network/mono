@@ -121,7 +121,16 @@ function buildBroadcastSubject(): { subject: BroadcastConformanceSubject; chain:
     async estimateFeesPerGas() {
       return { maxFeePerGas: 1_000_000_000n, maxPriorityFeePerGas: 100_000_000n };
     },
-    async getTransactionCount({ blockTag }: { readonly blockTag: "pending" | "latest" }) {
+    async getTransaction({ hash }: { readonly hash: Hex }) {
+      if (orphan?.txHash !== hash) throw new Error("not pending");
+      return { from: FROM, hash, nonce: orphan.nonce, blockNumber: null };
+    },
+    async getBlockNumber() { return 1n; },
+    async getBlock() {
+      return { number: 1n, transactions: [{ from: FROM, nonce: latestCounter - 1, hash: `0x${"f".repeat(64)}` }] };
+    },
+    async getTransactionCount({ blockTag, blockNumber }: { blockTag?: "pending" | "latest"; blockNumber?: bigint }) {
+      if (blockNumber === 0n) return 0;
       if (pendingOverride !== undefined) return pendingOverride;
       return blockTag === "pending" ? pendingCounter : latestCounter;
     },

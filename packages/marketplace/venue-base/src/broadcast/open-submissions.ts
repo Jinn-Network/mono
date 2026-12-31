@@ -10,9 +10,8 @@
 //   2. While any earlier transaction of the sender is open, nothing new is signed. Only the
 //      ledger can be trusted to know about those: a public Base endpoint answers `pending` from the
 //      block being built, so a transaction that is queued but not yet in a block is often missing.
-//   3. A transaction open for longer than the stale window is sent again with a higher fee and
-//      otherwise unchanged. It keeps its account nonce, so only one of the two can be mined, and
-//      no operation is ever displaced by a different one.
+//   3. Replay signed bytes at the same nonce. Raise fees only for a pending transaction the
+//      node identifies as ours, and only up to the original operation's cap.
 //   4. Every wait is bounded. When one runs out the call fails without having sent anything new,
 //      and the caller's own retry starts over from the chain.
 import {
@@ -25,19 +24,16 @@ import {
   type TransactionReceipt,
   type WalletClient,
 } from "viem";
-import { flattenError } from "./classify.js";
+import { CostCapError, SenderBusyError, flattenError, isDefiniteRejection, isReplacementRefused } from "./classify.js";
 import { bumpFees, type FeeSnapshot } from "./fees.js";
 import type { SubmissionLedger, SubmissionRecord } from "./ledger.js";
 
 /** How often a sender's open transactions are looked up again. */
 const POLL_MS = 1_000;
-/** How long one endpoint may lag behind another before its answer is taken at face value. */
+/** How long to poll for a delayed receipt before checking for positive evidence of displacement. */
 export const REPLICA_LAG_MS = 30_000;
 
-/** The sender still has a transaction in flight that could not be settled within the bound. */
-export class SenderBusyError extends Error {
-  override readonly name = "SenderBusyError";
-}
+export { SenderBusyError };
 
 export interface OutgoingTransaction {
   readonly to: Address;
@@ -53,9 +49,11 @@ export interface OpenSubmissionsInput {
   readonly walletClient: WalletClient;
   readonly ledger: SubmissionLedger;
   /** True for a row that carries the exact call about to be sent. */
-  readonly isSameCall: (row: SubmissionRecord) => boolean;
+  readonly isSameCall: (row: SubmissionRecord) => Promise<boolean>;
+  /** A send in this execution just lost its response. Retry that hash without another stale window. */
+  readonly retryHash?: Hex;
   /** Throws when `transaction` would cost more than its operation is allowed to. */
-  readonly assertWithinCost: (transaction: OutgoingTransaction, fees: FeeSnapshot) => void;
+  readonly assertWithinCost: (transaction: OutgoingTransaction, fees: FeeSnapshot, logicalTx: string) => void;
   readonly staleAfterMs: number;
   /** Waiting left for the whole operation, across every time it settles the sender. */
   readonly budget: { remainingMs: number };
@@ -90,6 +88,7 @@ export async function recordAndSend(
   row: Omit<SubmissionRecord, "txHash" | "rawTransaction">,
 ): Promise<Hex> {
   const txHash = keccak256(rawTransaction);
+  const previous = input.ledger.get(row);
   input.ledger.record({
     ...row,
     txHash,
@@ -99,7 +98,22 @@ export async function recordAndSend(
   try {
     await input.walletClient.sendRawTransaction({ serializedTransaction: rawTransaction });
   } catch (error) {
-    if (!isAlreadyKnown(error)) throw error;
+    if (isAlreadyKnown(error)) return txHash;
+    const occupied = isReplacementRefused(error);
+    if (occupied || isDefiniteRejection(error)) {
+      // The refusal applies only to this send. Even an identical earlier send could have made
+      // it to another node. Keep every earlier candidate, including its original signed bytes.
+      if (previous !== undefined && previous.resolvedAtMs === undefined) {
+        input.ledger.record(occupied ? { ...previous, sendFailure: "occupied" } : previous);
+      } else {
+        const { chainId, from, nonce, submittedAtMs } = row;
+        input.ledger.record({
+          chainId, from, nonce, submittedAtMs, fees: {},
+          ...(occupied ? { sendFailure: "occupied" } : { sendFailure: "rejected", resolvedAtMs: submittedAtMs }),
+        });
+      }
+    }
+    throw error;
   }
   return txHash;
 }
@@ -108,36 +122,85 @@ export async function recordAndSend(
 export async function lookUpReceipt(
   publicClient: PublicClient,
   row: SubmissionRecord,
-): Promise<TransactionReceipt | "absent" | "unreadable"> {
-  let unreadable = false;
+): Promise<TransactionReceipt | undefined> {
   for (const hash of hashesOf(row)) {
     try {
-      return await publicClient.getTransactionReceipt({ hash });
-    } catch (error) {
-      // Some public endpoints answer an unknown hash with an error of their own rather than with
-      // nothing. That is not evidence that the transaction does not exist.
-      if ((error as Error | undefined)?.name !== "TransactionReceiptNotFoundError") unreadable = true;
+      const receipt = await publicClient.getTransactionReceipt({ hash });
+      if (receipt?.transactionHash === hash) return receipt;
+    } catch {
+      // Neither a failed read nor a missing receipt establishes who used this nonce.
     }
   }
-  return unreadable ? "unreadable" : "absent";
+  return undefined;
 }
 
-/** Sends an open transaction again: same nonce, same call, same gas, higher fee. */
+/** Signing proves neither delivery nor ownership of a slot in the node's pool. */
+async function pendingAtNode(client: PublicClient, row: SubmissionRecord): Promise<boolean> {
+  if (!row.txHash) return false;
+  try {
+    const tx = await client.getTransaction({ hash: row.txHash });
+    return tx.hash === row.txHash && tx.from.toLowerCase() === row.from.toLowerCase()
+      && tx.nonce === row.nonce && tx.blockNumber === null;
+  } catch {
+    return false;
+  }
+}
+
+/** Find the first canonical block in which this nonce was used. A missing receipt is never proof. */
+async function displaced(client: PublicClient, row: SubmissionRecord): Promise<boolean> {
+  try {
+    let high = await client.getBlockNumber();
+    let low = 0n;
+    while (low < high) {
+      const middle = (low + high) / 2n;
+      const count = await client.getTransactionCount({ address: row.from, blockNumber: middle });
+      if (count > row.nonce) high = middle;
+      else low = middle + 1n;
+    }
+    const block = await client.getBlock({ blockNumber: high, includeTransactions: true });
+    const mined = block.transactions.find((tx) =>
+      tx.from.toLowerCase() === row.from.toLowerCase() && tx.nonce === row.nonce);
+    return block.number === high && mined?.hash !== undefined
+      && !hashesOf(row).some((hash) => hash.toLowerCase() === mined.hash.toLowerCase());
+  } catch {
+    // Historical state may not be available on this endpoint.
+    return false;
+  }
+}
+
+/** Resend the original bytes unless the node confirms our pending hash and the cap allows a bump. */
 async function resend(input: OpenSubmissionsInput, row: SubmissionRecord): Promise<void> {
-  const sent = parseTransaction(row.rawTransaction!);
-  if (sent.to === undefined || sent.to === null || sent.gas === undefined) {
+  const { rawTransaction, logicalTx } = row;
+  if (!rawTransaction || logicalTx === undefined || keccak256(rawTransaction) !== row.txHash) {
+    throw new Error(`the ledger cannot identify its transaction at nonce ${row.nonce}`);
+  }
+  const sent = parseTransaction(rawTransaction);
+  if (!sent.to || sent.gas === undefined || sent.nonce !== row.nonce) {
     throw new Error(`the ledger's transaction at nonce ${row.nonce} cannot be read back`);
   }
+  const transaction = { to: sent.to, value: sent.value ?? 0n, data: sent.data ?? "0x" as Hex, gas: sent.gas };
+  const original = sent.gasPrice !== undefined ? { gasPrice: sent.gasPrice }
+    : { maxFeePerGas: sent.maxFeePerGas, maxPriorityFeePerGas: sent.maxPriorityFeePerGas };
+  const replay = async (): Promise<void> => {
+    input.assertWithinCost(transaction, original, logicalTx);
+    await recordAndSend(input, rawTransaction, { ...row, fees: original, submittedAtMs: input.now() });
+  };
+  if (!(await pendingAtNode(input.publicClient, row))) return replay();
+
   const estimate = await input.publicClient.estimateFeesPerGas();
   const fees = bumpFees(
-    row.fees.gasPrice === undefined
+    sent.gasPrice === undefined
       ? { maxFeePerGas: estimate.maxFeePerGas, maxPriorityFeePerGas: estimate.maxPriorityFeePerGas }
       : { gasPrice: estimate.maxFeePerGas },
-    row.fees,
+    original,
     0,
   );
-  const transaction = { to: sent.to, value: sent.value ?? 0n, data: sent.data ?? "0x" as Hex, gas: sent.gas };
-  input.assertWithinCost(transaction, fees);
+  try {
+    input.assertWithinCost(transaction, fees, logicalTx);
+  } catch (error) {
+    if (error instanceof CostCapError) return replay();
+    throw error;
+  }
   // `fees` carries the legacy or the EIP-1559 fields, never both, which its type cannot say.
   const raw = await input.walletClient.signTransaction({
     ...transaction, ...fees, account: input.signer, chain: input.walletClient.chain ?? null, nonce: row.nonce,
@@ -171,11 +234,11 @@ export async function settleOpenSubmissions(input: OpenSubmissionsInput): Promis
   for (;;) {
     // Receipts first: a transaction mined between the two reads then shows up as a used nonce
     // without a receipt, which waits, and never as a clear sender.
-    let sameCallUnseen: { readonly row: SubmissionRecord; readonly found: "absent" | "unreadable" }[] = [];
+    const sameCallUnseen: SubmissionRecord[] = [];
     for (const row of ledger.unresolvedBetween(chainId, from, 0, Number.MAX_SAFE_INTEGER)) {
-      if (!input.isSameCall(row)) continue;
+      if (!(await input.isSameCall(row))) continue;
       const found = await lookUpReceipt(publicClient, row);
-      if (typeof found === "string") { sameCallUnseen.push({ row, found }); continue; }
+      if (found === undefined) { sameCallUnseen.push(row); continue; }
       ledger.markResolved({ chainId, from, nonce: row.nonce }, input.now());
       if (found.status === "success") return { kind: "mined", receipt: found };
       // It was mined and reverted, so the call has not happened and may be signed again.
@@ -187,30 +250,34 @@ export async function settleOpenSubmissions(input: OpenSubmissionsInput): Promis
     ]);
 
     // This call's nonce has been used, but the node does not show our transaction there.
-    const used = sameCallUnseen.find(({ row }) => row.nonce < latest);
+    const used = sameCallUnseen.find((row) => row.nonce < latest);
     if (used !== undefined) {
-      const key = `used:${used.row.nonce}`;
+      const key = `used:${used.nonce}`;
       if (!waitedOut(key, REPLICA_LAG_MS)) { await wait(key); continue; }
-      if (used.found === "unreadable") {
+      if (!(await displaced(publicClient, used))) {
         throw new SenderBusyError(
-          `account nonce ${used.row.nonce} is used, and no endpoint could say whether by `
-          + `${hashesOf(used.row).join(" or ")}; nothing was sent`,
+          `account nonce ${used.nonce} is used, and no endpoint could say whether by `
+          + `${hashesOf(used).join(" or ")}; nothing was sent`,
         );
       }
       // Something else took the nonce, so none of our transactions can be mined any more.
-      ledger.markResolved({ chainId, from, nonce: used.row.nonce }, input.now());
+      ledger.markResolved({ chainId, from, nonce: used.nonce }, input.now());
       continue;
     }
 
     const open = ledger.unresolvedBetween(chainId, from, latest, Number.MAX_SAFE_INTEGER)[0];
+    if (open?.nonce === latest && open.sendFailure === "occupied") {
+      throw new SenderBusyError(`account nonce ${latest} is occupied by an unknown transaction; nothing was sent`);
+    }
     if (open?.nonce === latest && open.rawTransaction !== undefined) {
       const key = `open:${latest}`;
-      const stale = input.now() - open.submittedAtMs >= staleAfterMs || waitedOut(key, staleAfterMs);
+      const stale = (!resent && input.retryHash !== undefined && input.retryHash === open.txHash)
+        || input.now() - open.submittedAtMs >= staleAfterMs || waitedOut(key, staleAfterMs);
       if (!stale) { await wait(key); continue; }
       if (resent) {
         throw new SenderBusyError(
-          `the transaction at account nonce ${latest} (${hashesOf(open).join(", ")}) was sent again `
-          + "with a higher fee and is still not mined; nothing else was sent",
+          `the transaction at account nonce ${latest} (${hashesOf(open).join(", ")}) is still unconfirmed; `
+          + "nothing else was sent",
           resendFailure === undefined ? undefined : { cause: resendFailure },
         );
       }
@@ -221,7 +288,8 @@ export async function settleOpenSubmissions(input: OpenSubmissionsInput): Promis
       } catch (error) {
         // Whatever the node made of it, one of the row's hashes may still be mined.
         resendFailure = error;
-        ledger.record({ ...ledger.get(open)!, submittedAtMs: input.now() });
+        // Preserve the timestamp and bytes of any predecessor restored after a definite refusal.
+        if (error instanceof CostCapError) throw new SenderBusyError(error.message, { cause: error });
       }
       continue;
     }
@@ -236,13 +304,15 @@ export async function settleOpenSubmissions(input: OpenSubmissionsInput): Promis
         + "this ledger; they were left alone and nothing was sent",
       );
     }
-    if (open?.nonce === latest && input.now() - open.submittedAtMs < staleAfterMs) {
+    if (open?.nonce === latest) {
       const key = `unreadable:${latest}`;
       if (!waitedOut(key, staleAfterMs)) { await wait(key); continue; }
+      throw new SenderBusyError(`account nonce ${latest} has no signed transaction to replay; nothing was sent`);
     }
 
     // The ledger saw this nonce mined: the node is behind the one that said so.
-    if (ledger.get({ chainId, from, nonce: latest })?.resolvedAtMs !== undefined) {
+    const known = ledger.get({ chainId, from, nonce: latest });
+    if (known?.resolvedAtMs !== undefined && known.sendFailure !== "rejected") {
       const key = `behind:${latest}`;
       if (!waitedOut(key, REPLICA_LAG_MS)) { await wait(key); continue; }
     }

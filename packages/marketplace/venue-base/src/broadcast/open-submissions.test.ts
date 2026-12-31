@@ -6,8 +6,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import type { Address, Hex } from "viem";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { parseTransaction, type Address, type Hex, type Transaction } from "viem";
 import { openVenueState, type VenueStateDatabase } from "../state/database.js";
 import { BROADCAST_DEFAULTS } from "./classify.js";
 import { createSubmissionLedger } from "./ledger.js";
@@ -243,7 +243,10 @@ describe("settling a previous attempt", () => {
   test("an occupied nonce stays blocked after restart even when estimates rise and the pool is hidden", async () => {
     chain.hidePool();
     chain.failNextWriteWith(new Error("replacement transaction underpriced"));
-    await expect(startProcess().execute(CLAIM)).rejects.toThrow(SenderBusyError);
+    const broadcaster = startProcess();
+    const failure = await broadcaster.execute(CLAIM).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(SenderBusyError);
+    expect(broadcaster.classify(failure)).toBe("retryable");
     chain.setFeeEstimate(5_000_000_000n);
     state.close();
     state = openVenueState(join(root, "venue.db"));
@@ -300,6 +303,19 @@ describe("what the ledger and the node cannot settle", () => {
     expect(chain.writeCount()).toBe(2);
   });
 
+  test("a legacy hash can be adopted after verifying its transaction on the node", async () => {
+    await die(CLAIM, "receipt");
+    const { rawTransaction, ...legacy } = firstRow()!;
+    const parsed = parseTransaction(rawTransaction!);
+    createSubmissionLedger(state).record(legacy);
+    chain.resumeMining();
+    vi.spyOn(chain.publicClient, "getTransaction").mockResolvedValue({
+      from: chain.from, hash: legacy.txHash, nonce: legacy.nonce, to: SAFE, input: parsed.data,
+    } as Transaction);
+    expect((await startProcess().execute(CLAIM)).txHash).toBe(legacy.txHash);
+    expect(chain.writeCount()).toBe(1);
+  });
+
   test("a legacy receipt without the full call identity cannot be adopted or repeated", async () => {
     record({ txHash: NEWER });
     chain.seedMinedTx(NEWER);
@@ -323,6 +339,16 @@ describe("what the ledger and the node cannot settle", () => {
     chain.refuseReceipts();
     await expect(startProcess().execute(CLAIM)).rejects.toThrow(/no endpoint could say/u);
     expect(chain.writeCount()).toBe(1);
+  });
+
+  test("a used nonce without a readable block or receipt stays unresolved", async () => {
+    await die(CLAIM, "send", "lost");
+    chain.mineForeignUpTo(1);
+    chain.resumeMining();
+    vi.spyOn(chain.publicClient, "getBlock").mockRejectedValue(new Error("historical state unavailable"));
+    await expect(startProcess().execute(CLAIM)).rejects.toThrow(SenderBusyError);
+    expect(firstRow()?.resolvedAtMs).toBeUndefined();
+    expect(chain.writeCount()).toBe(0);
   });
 
   test("a nonce that something else used frees the call to be sent again", async () => {

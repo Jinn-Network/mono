@@ -21,6 +21,8 @@ export interface SubmissionRecord extends SubmissionKey {
   readonly priorTxHashes?: readonly Hex[];
   /** The signed transaction behind `txHash`, so that it can be sent again unchanged. */
   readonly rawTransaction?: Hex;
+  /** A rejected send can be retired. An occupied nonce must wait for chain evidence. */
+  readonly sendFailure?: "occupied" | "rejected";
   readonly logicalTx?: string;
   readonly to?: Address;
   readonly value?: bigint;
@@ -49,6 +51,7 @@ interface SubmissionRow {
   tx_hash: string | null;
   prior_tx_hashes: string | null;
   raw_transaction: string | null;
+  send_failure: SubmissionRecord["sendFailure"] | null;
   logical_tx: string | null;
   to_address: string | null;
   value_wei: string | null;
@@ -74,6 +77,7 @@ function toRecord(row: SubmissionRow): SubmissionRecord {
     nonce: row.nonce,
     ...(row.tx_hash !== null ? { txHash: row.tx_hash as Hex } : {}),
     ...(row.prior_tx_hashes !== null ? { priorTxHashes: row.prior_tx_hashes.split(" ") as Hex[] } : {}),
+    ...(row.send_failure !== null ? { sendFailure: row.send_failure } : {}),
     ...(row.raw_transaction !== null ? { rawTransaction: row.raw_transaction as Hex } : {}),
     ...(row.logical_tx !== null ? { logicalTx: row.logical_tx } : {}),
     ...(row.to_address !== null ? { to: row.to_address as Address } : {}),
@@ -89,17 +93,17 @@ export function createSubmissionLedger(state: VenueStateDatabase): SubmissionLed
   const getStmt = state.db.prepare(
     "SELECT chain_id, from_address, nonce, tx_hash, logical_tx, to_address, value_wei, data,"
     + " max_fee_per_gas, max_priority_fee_per_gas, gas_price, submitted_at_ms, resolved_at_ms,"
-    + " prior_tx_hashes, raw_transaction"
+    + " prior_tx_hashes, raw_transaction, send_failure"
     + " FROM tx_submissions WHERE chain_id = @chainId AND from_address = @from AND nonce = @nonce",
   );
   const upsertStmt = state.db.prepare(
     "INSERT INTO tx_submissions"
     + " (chain_id, from_address, nonce, tx_hash, logical_tx, to_address, value_wei, data,"
     + "  max_fee_per_gas, max_priority_fee_per_gas, gas_price, submitted_at_ms, resolved_at_ms,"
-    + "  prior_tx_hashes, raw_transaction)"
+    + "  prior_tx_hashes, raw_transaction, send_failure)"
     + " VALUES (@chainId, @from, @nonce, @txHash, @logicalTx, @to, @value, @data,"
     + "  @maxFeePerGas, @maxPriorityFeePerGas, @gasPrice, @submittedAtMs, @resolvedAtMs,"
-    + "  @priorTxHashes, @rawTransaction)"
+    + "  @priorTxHashes, @rawTransaction, @sendFailure)"
     + " ON CONFLICT (chain_id, from_address, nonce) DO UPDATE SET"
     + "   tx_hash = excluded.tx_hash,"
     + "   logical_tx = excluded.logical_tx,"
@@ -112,7 +116,8 @@ export function createSubmissionLedger(state: VenueStateDatabase): SubmissionLed
     + "   submitted_at_ms = excluded.submitted_at_ms,"
     + "   resolved_at_ms = excluded.resolved_at_ms,"
     + "   prior_tx_hashes = excluded.prior_tx_hashes,"
-    + "   raw_transaction = excluded.raw_transaction",
+    + "   raw_transaction = excluded.raw_transaction,"
+    + "   send_failure = excluded.send_failure",
   );
   const markResolvedStmt = state.db.prepare(
     "UPDATE tx_submissions SET resolved_at_ms = @resolvedAtMs"
@@ -121,7 +126,7 @@ export function createSubmissionLedger(state: VenueStateDatabase): SubmissionLed
   const unresolvedBetweenStmt = state.db.prepare(
     "SELECT chain_id, from_address, nonce, tx_hash, logical_tx, to_address, value_wei, data,"
     + " max_fee_per_gas, max_priority_fee_per_gas, gas_price, submitted_at_ms, resolved_at_ms,"
-    + " prior_tx_hashes, raw_transaction"
+    + " prior_tx_hashes, raw_transaction, send_failure"
     + " FROM tx_submissions"
     + " WHERE chain_id = @chainId AND from_address = @from"
     + "   AND nonce >= @fromNonce AND nonce < @toNonce"
@@ -148,6 +153,7 @@ export function createSubmissionLedger(state: VenueStateDatabase): SubmissionLed
           ? null
           : entry.priorTxHashes.join(" "),
         rawTransaction: entry.rawTransaction ?? null,
+        sendFailure: entry.sendFailure ?? null,
         logicalTx: entry.logicalTx ?? null,
         to: entry.to === undefined ? null : entry.to.toLowerCase(),
         value: entry.value === undefined ? null : entry.value.toString(),

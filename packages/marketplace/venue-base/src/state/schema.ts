@@ -10,7 +10,12 @@
 // recorded Delivery bytes. Version 4 adds scanned block-number/hash history so reorg handling
 // can enumerate every displaced block, including blocks with no marketplace logs. Version 6 keeps
 // each submission's signed transaction and earlier hashes, so a restart can recognize it.
-export const VENUE_STATE_SCHEMA_VERSION = 6 as const;
+// Version 7 distinguishes a refused send from a nonce occupied by a transaction we cannot identify.
+export const VENUE_STATE_SCHEMA_VERSION = 7 as const;
+
+export const VENUE_STATE_V7_MIGRATION_SQL = `
+ALTER TABLE tx_submissions ADD COLUMN send_failure TEXT CHECK (send_failure IN ('occupied', 'rejected'));
+`;
 
 /** Additive v3 -> v4 migration; old venue state must retain every existing cursor/outbox row. */
 export const VENUE_STATE_V4_MIGRATION_SQL = `
@@ -64,7 +69,7 @@ CREATE TABLE venue_state_metadata (
 
 -- The persistent submission ledger of the relayer profile (design §7 ruling 1), keyed exactly
 -- (chainId, from, nonce). One row per EOA nonce; \`tx_hash\` is the latest submission at that
--- nonce (a fee-bumped replacement overwrites it), \`resolved_at_ms\` marks it mined.
+-- nonce (a fee-bumped replacement overwrites it), \`resolved_at_ms\` marks the end of reconciliation.
 CREATE TABLE tx_submissions (
   chain_id INTEGER NOT NULL,
   from_address TEXT NOT NULL,
@@ -81,6 +86,7 @@ CREATE TABLE tx_submissions (
   resolved_at_ms INTEGER,
   prior_tx_hashes TEXT,
   raw_transaction TEXT,
+  send_failure TEXT CHECK (send_failure IN ('occupied', 'rejected')),
   PRIMARY KEY (chain_id, from_address, nonce)
 );
 

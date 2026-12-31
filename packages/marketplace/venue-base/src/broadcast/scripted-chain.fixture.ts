@@ -134,7 +134,7 @@ export function buildScriptedChain(options: {
   let feeEstimate = 1_000_000_000n;
   let unavailableUntil = 0;
   let missingUntil = 0;
-  const foreign = new Map<number, Hex>();
+  const minedByNonce = new Map<number, Hex>();
   let foreignPendingNonce = 0;
   let safeNonce = 0n;
   let mining = true;
@@ -163,6 +163,7 @@ export function buildScriptedChain(options: {
       if (success) safeNonce += 1n;
       const logs = success && pendingTaskCreatedId !== undefined ? [buildTaskCreatedLog(pendingTaskCreatedId)] : [];
       if (success) pendingTaskCreatedId = undefined;
+      minedByNonce.set(tx.nonce, tx.hash);
       minedHashes.push(tx.hash);
       receiptsByHash.set(tx.hash, {
         transactionHash: tx.hash, status: success ? "success" : "reverted",
@@ -207,12 +208,14 @@ export function buildScriptedChain(options: {
       if (tx === undefined || poolHidden) throw new Error("transaction unavailable");
       return { from: FROM, hash, nonce: tx.nonce, blockNumber: null };
     },
-    async getBlock() {
-      const transactions = [...foreign].map(([nonce, hash]) => ({ from: FROM, nonce, hash }));
-      return { number: 1n, transactions };
+    async getBlockNumber() { return 1n; },
+    async getBlock({ blockNumber }: { readonly blockNumber: bigint }) {
+      const transactions = [...minedByNonce].map(([nonce, hash]) => ({ from: FROM, nonce, hash }));
+      return { number: blockNumber, transactions: blockNumber === 1n ? transactions : [] };
     },
-    async getTransactionCount({ blockTag }: { readonly blockTag: "pending" | "latest" }) {
-      if (blockTag === "latest") return accountNonce;
+    async getTransactionCount({ blockTag, blockNumber }: { blockTag?: "pending" | "latest"; blockNumber?: bigint }) {
+      if (blockNumber === 0n) return 0;
+      if (blockTag !== "pending") return accountNonce;
       let next = Math.max(accountNonce, foreignPendingNonce);
       while (!poolHidden && pool.has(next)) next += 1;
       return next;
@@ -335,7 +338,7 @@ export function buildScriptedChain(options: {
     },
     mineForeignUpTo(nonce) {
       for (let n = accountNonce; n < nonce; n++) {
-        foreign.set(n, `0x${(n + 1).toString(16).padStart(64, "0")}`);
+        minedByNonce.set(n, `0x${(n + 1).toString(16).padStart(64, "0")}`);
         pool.delete(n);
       }
       accountNonce = Math.max(accountNonce, nonce);
