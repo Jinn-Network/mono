@@ -112,21 +112,22 @@ describe("Safe broadcaster (design §6.1 Safe broadcast, §7 ruling 1)", () => {
 
   test("nonce too low refreshes the pinned nonce and re-signs at the fresh value", async () => {
     const chain = buildScriptedChain();
-    chain.failNextWriteWith(new Error("nonce too low"));
-    chain.setPendingNonce(4);
-    await broadcaster(chain).execute({ to: TO, value: 0n, data: DATA, logicalTx: "claim" });
-    expect(chain.submittedNonces().at(-1)).toBe(4);
+    await broadcaster(chain).execute({
+      to: TO, value: 0n, data: DATA, logicalTx: "claim",
+      beforeSign: async () => chain.mineForeignUpTo(4),
+    });
+    expect(chain.submittedNonces()).toEqual([0, 4]);
   });
 
-  test("nonce too low reconciles against this call's own mined ledger tx instead of re-signing", async () => {
+  test("nonce too low from a node behind the ledger adopts this call's own mined tx instead of re-signing", async () => {
     const chain = buildScriptedChain();
     const ledger = createSubmissionLedger(state);
     const priorHash = `0x${"c".repeat(64)}` as Hex;
-    chain.seedMinedTx(priorHash, 0);
+    chain.seedMinedTx(priorHash);
     ledger.record({
       chainId: 84532, from: chain.from, nonce: 0, txHash: priorHash,
       logicalTx: "settle", to: SAFE.toLowerCase() as Address, value: 0n, data: DATA,
-      fees: { maxFeePerGas: 100n, maxPriorityFeePerGas: 10n }, submittedAtMs: 1,
+      fees: { maxFeePerGas: 100n, maxPriorityFeePerGas: 10n }, submittedAtMs: 1, resolvedAtMs: 2,
     });
     chain.failNextWriteWith(new Error("nonce too low"));
     const receipt = await broadcaster(chain).execute({ to: TO, value: 0n, data: DATA, logicalTx: "settle" });
@@ -138,24 +139,26 @@ describe("Safe broadcaster (design §6.1 Safe broadcast, §7 ruling 1)", () => {
     const chain = buildScriptedChain();
     const ledger = createSubmissionLedger(state);
     const foreignHash = `0x${"d".repeat(64)}` as Hex;
-    chain.seedMinedTx(foreignHash, 0);
+    chain.seedMinedTx(foreignHash);
     ledger.record({
       chainId: 84532, from: chain.from, nonce: 0, txHash: foreignHash,
       logicalTx: "identity.setMetadata", to: SAFE.toLowerCase() as Address, value: 0n,
       data: "0xfeedface" as Hex, fees: {}, submittedAtMs: 1,
     });
-    chain.failNextWriteWith(new Error("nonce too low"));
-    chain.setPendingNonce(1);
+    chain.mineForeignUpTo(1);
     const receipt = await broadcaster(chain).execute({ to: TO, value: 0n, data: DATA, logicalTx: "settle" });
     expect(receipt.txHash).not.toBe(foreignHash);
   });
 
-  test("replacement underpriced re-submits at the same nonce with at least a 15% bump", async () => {
+  test("a send whose answer was lost is retried at the same nonce with at least a 15% bump", async () => {
     const chain = buildScriptedChain();
-    chain.failNextWriteWith(new Error("replacement transaction underpriced"));
+    chain.holdMining();
+    chain.loseNextAnswerWith(new Error("socket hang up"));
+    chain.resumeMining(1_000);
     await broadcaster(chain).execute({ to: TO, value: 0n, data: DATA, logicalTx: "claim" });
     const fees = chain.submittedFees();
-    expect(fees).toHaveLength(2);
+    expect(chain.submittedNonces()).toEqual([0, 0]);
+    expect(chain.minedTxHashes()).toHaveLength(1);
     expect(fees[1]!.maxFeePerGas! * 10_000n).toBeGreaterThanOrEqual(fees[0]!.maxFeePerGas! * 11_500n);
   });
 

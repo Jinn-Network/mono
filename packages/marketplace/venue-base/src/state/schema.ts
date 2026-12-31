@@ -8,8 +8,9 @@
 // `submission_scopes` and `attempt_deliveries` (schema version 3): the durable half of the
 // projector-backed `MarketplaceObservePort` -- linearizable requester-scope ownership and
 // recorded Delivery bytes. Version 4 adds scanned block-number/hash history so reorg handling
-// can enumerate every displaced block, including blocks with no marketplace logs.
-export const VENUE_STATE_SCHEMA_VERSION = 5 as const;
+// can enumerate every displaced block, including blocks with no marketplace logs. Version 6 keeps
+// each submission's signed transaction and earlier hashes, so a restart can recognize it.
+export const VENUE_STATE_SCHEMA_VERSION = 6 as const;
 
 /** Additive v3 -> v4 migration; old venue state must retain every existing cursor/outbox row. */
 export const VENUE_STATE_V4_MIGRATION_SQL = `
@@ -24,6 +25,12 @@ CREATE TABLE scanned_block_hashes (
 CREATE INDEX scanned_block_hashes_active_range
   ON scanned_block_hashes (stream, block_number)
   WHERE orphaned_at_ms IS NULL;
+`;
+
+/** Additive v5 -> v6 migration. Older rows simply have no signed transaction to send again. */
+export const VENUE_STATE_V6_MIGRATION_SQL = `
+ALTER TABLE tx_submissions ADD COLUMN prior_tx_hashes TEXT;
+ALTER TABLE tx_submissions ADD COLUMN raw_transaction TEXT;
 `;
 
 /** Additive v4 -> v5 migration. Unresolved legacy scopes are retained but fail closed. */
@@ -72,6 +79,8 @@ CREATE TABLE tx_submissions (
   gas_price TEXT,
   submitted_at_ms INTEGER NOT NULL,
   resolved_at_ms INTEGER,
+  prior_tx_hashes TEXT,
+  raw_transaction TEXT,
   PRIMARY KEY (chain_id, from_address, nonce)
 );
 

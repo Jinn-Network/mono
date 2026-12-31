@@ -57,7 +57,7 @@ export function buildReferenceBroadcaster(options: {
   let cursor = 0;
   let confirmedNonce = 0;
   let simClockMs = 0;
-  let pinnedSince = 0;
+  let stuck: { readonly row: MutableEntry; readonly sinceMs: number } | undefined;
   let txCounter = 0;
 
   const failQueue: unknown[] = [];
@@ -136,7 +136,6 @@ export function buildReferenceBroadcaster(options: {
   ): Promise<Hex> {
     let nonce = cursor;
     cursor += 1;
-    pinnedSince = simClockMs;
     let fees = initialFees();
     let row = pushRow({ nonce, to, data, value, logicalTx, fees });
 
@@ -152,7 +151,6 @@ export function buildReferenceBroadcaster(options: {
         if (lower.includes("nonce too low")) {
           nonce = confirmedNonce;
           if (cursor <= nonce) cursor = nonce + 1;
-          pinnedSince = simClockMs;
           row = pushRow({ nonce, to, data, value, logicalTx, fees });
           continue;
         }
@@ -169,11 +167,15 @@ export function buildReferenceBroadcaster(options: {
     throw new Error("retry budget exhausted");
   }
 
-  /** Before pinning a nonce for real work, evict a nonce that has sat reserved-but-unused past
-   * the stale window with a zero-value self-send (design §7 ruling 1's stuck-nonce eviction). */
-  async function maybeEvictStuckNonce(): Promise<void> {
-    if (simClockMs - pinnedSince < STALE_WINDOW_MS) return;
-    await broadcast("stuck-nonce-recovery", from, "0x" as Hex, 0n);
+  /** Before pinning a nonce for real work, send a transaction that has been pending past the
+   * stale window again: the same call at the same nonce, with a higher fee. */
+  async function resendStuckTransaction(): Promise<void> {
+    if (stuck === undefined || simClockMs - stuck.sinceMs < STALE_WINDOW_MS) return;
+    const { nonce, to, data, value, logicalTx, fees } = stuck.row;
+    stuck = undefined;
+    const row = pushRow({ nonce, to, data, value, logicalTx, fees: bumpFees(fees) });
+    row.txHash = await chainSubmit(nonce);
+    row.resolvedAtMs = Date.now();
   }
 
   const subject: BroadcastConformanceSubject = {
@@ -181,7 +183,7 @@ export function buildReferenceBroadcaster(options: {
       return ledger.map((entry) => ({ ...entry }));
     },
     async execute(request) {
-      await maybeEvictStuckNonce();
+      await resendStuckTransaction();
       const existing = findResolved(request);
       if (existing) return { txHash: existing.txHash! };
       const txHash = await broadcast(request.logicalTx, request.to, request.data, request.value);
@@ -192,6 +194,15 @@ export function buildReferenceBroadcaster(options: {
 
   const chain: BroadcastScenarioChain = {
     failNextSubmissionWith(error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes("socket hang up")) {
+        const row = pushRow({
+          nonce: cursor, to: from, data: "0x01" as Hex, value: 0n, logicalTx: "unacknowledged", fees: initialFees(),
+        });
+        cursor += 1;
+        stuck = { row, sinceMs: simClockMs };
+        return;
+      }
       failQueue.push(error);
     },
     pendingNonce() {

@@ -2,7 +2,7 @@
 
 // The named Defender-relayer profile as executable obligations (design §7 ruling 1): per-sender
 // serialized nonce assignment, a persistent (chainId, from, nonce) submission ledger,
-// fee-bumped replacement, stuck-nonce eviction, reconcile-on-nonce-too-low. Every scenario is
+// fee-bumped replacement, resending a stuck transaction, reconcile-on-nonce-too-low. Every scenario is
 // derived from the legacy oracles `operator/src/tx-retry.ts` and
 // `operator/src/adapters/mech/safe.ts` -- as cases, never as ported code (design §6.6).
 import { describe, expect, test } from "vitest";
@@ -17,7 +17,7 @@ export interface BroadcastLedgerEntry {
   readonly logicalTx?: string;
   readonly to?: Address;
   readonly data?: Hex;
-  /** Native value carried by the submission. Populated by the stuck-nonce self-send eviction case. */
+  /** Native value carried by the submission. */
   readonly value?: bigint;
   readonly submittedAtMs: number;
   readonly resolvedAtMs?: number;
@@ -40,6 +40,10 @@ export interface BroadcastConformanceSubject {
 }
 
 export interface BroadcastScenarioChain {
+  /**
+   * A network-transient error stands for a submission that the node did accept, by an operation
+   * that never learned of it: it stays pending until it is sent again.
+   */
   failNextSubmissionWith(error: unknown): void;
   pendingNonce(): number;
   latestNonce(): number;
@@ -96,9 +100,9 @@ export function describeBroadcastProfileConformance(
       expect(chain.minedTxHashes().filter((hash) => hash === first.txHash)).toHaveLength(1);
     });
 
-    test("`replacement transaction underpriced` re-submits at the same nonce with a bumped fee", async () => {
+    test("`transaction underpriced` re-submits at the same nonce with a bumped fee", async () => {
       const { subject, chain } = await build();
-      chain.failNextSubmissionWith(new Error("replacement transaction underpriced"));
+      chain.failNextSubmissionWith(new Error("transaction underpriced"));
       await subject.execute({ to: TO, value: 0n, data: DATA, logicalTx: "claim" });
       const entries = await subject.submissions();
       const nonce = entries[0]!.nonce;
@@ -109,17 +113,20 @@ export function describeBroadcastProfileConformance(
       expect(bumped * 10000n).toBeGreaterThanOrEqual(original * 11500n);
     });
 
-    test("a stuck nonce older than the stale window is evicted by a self-send before the next assignment", async () => {
+    test("a transaction stuck past the stale window is sent again, changed only in its fee, before the next assignment", async () => {
       const { subject, chain } = await build();
       chain.failNextSubmissionWith(new Error("socket hang up"));
       chain.advanceClock(130_000);
       await subject.execute({ to: TO, value: 0n, data: DATA, logicalTx: "claim" });
-      const recovery = (await subject.submissions()).find(
-        (entry) => entry.logicalTx === "stuck-nonce-recovery",
-      );
-      expect(recovery).toBeDefined();
-      expect(recovery!.value ?? 0n).toBe(0n);
-      expect(recovery!.resolvedAtMs).toBeGreaterThan(0);
+      const entries = await subject.submissions();
+      const claim = entries.find((entry) => entry.logicalTx === "claim")!;
+      const [stuck, resent] = entries.filter((entry) => entry.logicalTx !== "claim");
+      expect(resent).toMatchObject({
+        nonce: stuck!.nonce, logicalTx: stuck!.logicalTx, to: stuck!.to, data: stuck!.data, value: stuck!.value,
+      });
+      expect(resent!.fees.maxFeePerGas! * 10000n).toBeGreaterThanOrEqual(stuck!.fees.maxFeePerGas! * 11500n);
+      expect(resent!.resolvedAtMs).toBeGreaterThan(0);
+      expect(claim.nonce).toBeGreaterThan(stuck!.nonce);
       expect(chain.pendingNonce()).toBe(chain.latestNonce());
     });
 

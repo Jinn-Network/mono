@@ -17,6 +17,10 @@ export const BROADCAST_DEFAULTS = {
   replacementBumpBps: 1500,
   stuckNonceAfterMs: 120_000,
   lockLeaseMs: 60_000,
+  /** How often a sender's open transactions are looked up again. */
+  openSubmissionPollMs: 1_000,
+  /** How long one endpoint may lag behind another before its answer is taken at face value. */
+  replicaLagMs: 30_000,
 } as const;
 
 /**
@@ -107,6 +111,12 @@ export function isReplacementUnderpriced(error: unknown): boolean {
   return lower.includes("replacement transaction underpriced")
     || lower.includes("replacement fee too low")
     || lower.includes("transaction underpriced");
+}
+
+/** The node holds another transaction at this nonce, and the new one does not outbid it. */
+export function isReplacementRefused(error: unknown): boolean {
+  const lower = flattenError(error).toLowerCase();
+  return lower.includes("replacement transaction underpriced") || lower.includes("replacement fee too low");
 }
 
 function classifyInnerRevert(error: SafeInnerRevertError): VenueRevertClassification {

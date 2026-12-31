@@ -136,13 +136,14 @@ export function createClaimWriter(
       return { ok: true };
     },
 
-    async claimTask({ taskId, priorityMech, operationId }) {
+    async claimTask({ taskId, priorityMech, operationId, beforeSign }) {
       const data = encodeClaimTaskCalldata(input.chain, taskId, priorityMech);
       const receipt = await input.broadcaster.execute({
         to: input.chain.jinnRouter,
         value: 0n,
         data,
         logicalTx: operationId ?? `claim.claimTask:${taskId}`,
+        ...(beforeSign === undefined ? {} : { beforeSign }),
       });
       const attempt = receipt.alreadySettled
         ? await readSettledAttemptFromChain(input, taskId)

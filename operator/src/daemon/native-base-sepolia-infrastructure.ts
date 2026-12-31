@@ -1877,6 +1877,7 @@ export async function createNativeInfrastructure(
                   taskId: request.taskId,
                   priorityMech: request.priorityMech,
                   operationId: request.operationId,
+                  beforeSign: request.beforeSign,
                 });
               },
             },

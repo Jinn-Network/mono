@@ -17,6 +17,10 @@ export interface SubmissionKey {
 
 export interface SubmissionRecord extends SubmissionKey {
   readonly txHash?: Hex;
+  /** Hashes of the same call sent earlier at this nonce with a lower fee; one of them may mine. */
+  readonly priorTxHashes?: readonly Hex[];
+  /** The signed transaction behind `txHash`, so that it can be sent again unchanged. */
+  readonly rawTransaction?: Hex;
   readonly logicalTx?: string;
   readonly to?: Address;
   readonly value?: bigint;
@@ -43,6 +47,8 @@ interface SubmissionRow {
   from_address: string;
   nonce: number;
   tx_hash: string | null;
+  prior_tx_hashes: string | null;
+  raw_transaction: string | null;
   logical_tx: string | null;
   to_address: string | null;
   value_wei: string | null;
@@ -67,6 +73,8 @@ function toRecord(row: SubmissionRow): SubmissionRecord {
     from: row.from_address as Address,
     nonce: row.nonce,
     ...(row.tx_hash !== null ? { txHash: row.tx_hash as Hex } : {}),
+    ...(row.prior_tx_hashes !== null ? { priorTxHashes: row.prior_tx_hashes.split(" ") as Hex[] } : {}),
+    ...(row.raw_transaction !== null ? { rawTransaction: row.raw_transaction as Hex } : {}),
     ...(row.logical_tx !== null ? { logicalTx: row.logical_tx } : {}),
     ...(row.to_address !== null ? { to: row.to_address as Address } : {}),
     ...(row.value_wei !== null ? { value: BigInt(row.value_wei) } : {}),
@@ -80,15 +88,18 @@ function toRecord(row: SubmissionRow): SubmissionRecord {
 export function createSubmissionLedger(state: VenueStateDatabase): SubmissionLedger {
   const getStmt = state.db.prepare(
     "SELECT chain_id, from_address, nonce, tx_hash, logical_tx, to_address, value_wei, data,"
-    + " max_fee_per_gas, max_priority_fee_per_gas, gas_price, submitted_at_ms, resolved_at_ms"
+    + " max_fee_per_gas, max_priority_fee_per_gas, gas_price, submitted_at_ms, resolved_at_ms,"
+    + " prior_tx_hashes, raw_transaction"
     + " FROM tx_submissions WHERE chain_id = @chainId AND from_address = @from AND nonce = @nonce",
   );
   const upsertStmt = state.db.prepare(
     "INSERT INTO tx_submissions"
     + " (chain_id, from_address, nonce, tx_hash, logical_tx, to_address, value_wei, data,"
-    + "  max_fee_per_gas, max_priority_fee_per_gas, gas_price, submitted_at_ms, resolved_at_ms)"
+    + "  max_fee_per_gas, max_priority_fee_per_gas, gas_price, submitted_at_ms, resolved_at_ms,"
+    + "  prior_tx_hashes, raw_transaction)"
     + " VALUES (@chainId, @from, @nonce, @txHash, @logicalTx, @to, @value, @data,"
-    + "  @maxFeePerGas, @maxPriorityFeePerGas, @gasPrice, @submittedAtMs, @resolvedAtMs)"
+    + "  @maxFeePerGas, @maxPriorityFeePerGas, @gasPrice, @submittedAtMs, @resolvedAtMs,"
+    + "  @priorTxHashes, @rawTransaction)"
     + " ON CONFLICT (chain_id, from_address, nonce) DO UPDATE SET"
     + "   tx_hash = excluded.tx_hash,"
     + "   logical_tx = excluded.logical_tx,"
@@ -99,7 +110,9 @@ export function createSubmissionLedger(state: VenueStateDatabase): SubmissionLed
     + "   max_priority_fee_per_gas = excluded.max_priority_fee_per_gas,"
     + "   gas_price = excluded.gas_price,"
     + "   submitted_at_ms = excluded.submitted_at_ms,"
-    + "   resolved_at_ms = excluded.resolved_at_ms",
+    + "   resolved_at_ms = excluded.resolved_at_ms,"
+    + "   prior_tx_hashes = excluded.prior_tx_hashes,"
+    + "   raw_transaction = excluded.raw_transaction",
   );
   const markResolvedStmt = state.db.prepare(
     "UPDATE tx_submissions SET resolved_at_ms = @resolvedAtMs"
@@ -107,7 +120,8 @@ export function createSubmissionLedger(state: VenueStateDatabase): SubmissionLed
   );
   const unresolvedBetweenStmt = state.db.prepare(
     "SELECT chain_id, from_address, nonce, tx_hash, logical_tx, to_address, value_wei, data,"
-    + " max_fee_per_gas, max_priority_fee_per_gas, gas_price, submitted_at_ms, resolved_at_ms"
+    + " max_fee_per_gas, max_priority_fee_per_gas, gas_price, submitted_at_ms, resolved_at_ms,"
+    + " prior_tx_hashes, raw_transaction"
     + " FROM tx_submissions"
     + " WHERE chain_id = @chainId AND from_address = @from"
     + "   AND nonce >= @fromNonce AND nonce < @toNonce"
@@ -130,6 +144,10 @@ export function createSubmissionLedger(state: VenueStateDatabase): SubmissionLed
         from: entry.from.toLowerCase(),
         nonce: entry.nonce,
         txHash: entry.txHash ?? null,
+        priorTxHashes: entry.priorTxHashes === undefined || entry.priorTxHashes.length === 0
+          ? null
+          : entry.priorTxHashes.join(" "),
+        rawTransaction: entry.rawTransaction ?? null,
         logicalTx: entry.logicalTx ?? null,
         to: entry.to === undefined ? null : entry.to.toLowerCase(),
         value: entry.value === undefined ? null : entry.value.toString(),

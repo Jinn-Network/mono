@@ -19,6 +19,8 @@ export interface ClaimPorts {
     priorityMech: Address;
     /** Durable product operation identity. Native callers always provide this value. */
     operationId?: string;
+    /** Runs immediately before a claim is signed; throwing sends nothing. */
+    beforeSign?: () => Promise<void>;
   }) => Promise<{
     attemptIndex: number;
     requestId?: Hex;

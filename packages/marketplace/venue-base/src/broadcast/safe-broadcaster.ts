@@ -15,11 +15,14 @@ import {
 } from "@jinn-network/marketplace-binding";
 import {
   decodeEventLog,
+  decodeFunctionData,
+  encodeFunctionData,
   type Account,
   type Address,
   type Hex,
   type Log,
   type PublicClient,
+  type TransactionReceipt,
   type WalletClient,
 } from "viem";
 import {
@@ -27,13 +30,19 @@ import {
   classifyBroadcastError,
   flattenError,
   isNonceTooLow,
-  isReplacementUnderpriced,
+  isReplacementRefused,
   type VenueRevertClassification,
 } from "./classify.js";
 import { bumpFees, type FeeSnapshot } from "./fees.js";
 import type { BroadcastLock } from "./lock.js";
-import type { SubmissionLedger } from "./ledger.js";
-import { evictStuckNonce } from "./stuck-nonce.js";
+import type { SubmissionLedger, SubmissionRecord } from "./ledger.js";
+import {
+  hashesOf,
+  lookUpReceipt,
+  recordAndSend,
+  settleOpenSubmissions,
+  type OutgoingTransaction,
+} from "./open-submissions.js";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as Address;
 
@@ -50,6 +59,13 @@ export interface SafeBroadcastRequest {
    * A single-target call always uses `0`.
    */
   readonly operation?: 0 | 1;
+  /**
+   * Runs under the sender lock, after every earlier transaction of this sender is settled and
+   * immediately before a new one is signed. Waiting for the lock can take as long as the previous
+   * holder's lease, so a caller that decided to send from a chain read makes that read again here
+   * and throws to send nothing.
+   */
+  readonly beforeSign?: () => Promise<void>;
 }
 
 export interface SafeBroadcastReceipt {
@@ -100,6 +116,11 @@ function toSafeEthSignSignature(signature: Hex): Hex {
   }
   bytes[64] = bytes[64]! + 4;
   return `0x${bytes.toString("hex")}` as Hex;
+}
+
+function minedReceipt(receipt: TransactionReceipt): SafeBroadcastReceipt {
+  const { transactionHash: txHash, blockNumber, blockHash, logs } = receipt;
+  return { txHash, blockNumber, blockHash, logs, alreadySettled: false };
 }
 
 export function createSafeBroadcaster(input: {
@@ -185,36 +206,67 @@ export function createSafeBroadcaster(input: {
   /** The reconcile step: adopt the ledger's tx at this nonce only when it is provably ours. */
   async function reconcile(nonce: number, request: SafeBroadcastRequest): Promise<SafeBroadcastReceipt | undefined> {
     const existing = input.ledger.get({ chainId: input.chainId, from, nonce });
-    if (existing?.txHash === undefined) return undefined;
-    const ours = existing.logicalTx === request.logicalTx
-      && existing.to?.toLowerCase() === input.safeAddress.toLowerCase()
-      && existing.data?.toLowerCase() === request.data.toLowerCase();
-    if (!ours) return undefined;
-    try {
-      const receipt = await input.publicClient.getTransactionReceipt({ hash: existing.txHash });
-      if (receipt.status !== "success") return undefined;
-      input.ledger.markResolved({ chainId: input.chainId, from, nonce }, now());
-      return {
-        txHash: existing.txHash, blockNumber: receipt.blockNumber, blockHash: receipt.blockHash,
-        logs: receipt.logs, alreadySettled: false,
-      };
-    } catch {
-      return undefined;
+    if (existing === undefined || !isSameCall(existing, request)) return undefined;
+    const receipt = await lookUpReceipt(input.publicClient, existing);
+    if (typeof receipt === "string" || receipt.status !== "success") return undefined;
+    input.ledger.markResolved({ chainId: input.chainId, from, nonce }, now());
+    return minedReceipt(receipt);
+  }
+
+  function isSameCall(row: SubmissionRecord, request: SafeBroadcastRequest): boolean {
+    return row.logicalTx === request.logicalTx
+      && row.to?.toLowerCase() === input.safeAddress.toLowerCase()
+      && row.value === request.value
+      && row.data?.toLowerCase() === request.data.toLowerCase();
+  }
+
+  function assertWithinCost(request: SafeBroadcastRequest, gas: bigint, fees: FeeSnapshot): void {
+    if (options.maxCostWei === undefined) return;
+    const feePerGas = fees.maxFeePerGas ?? fees.gasPrice;
+    if (feePerGas === undefined) throw new Error("Safe broadcast fee estimate is unavailable");
+    const exactMaximumWei = gas * feePerGas;
+    const cap = options.maxCostWei(request);
+    if (cap <= 0n || exactMaximumWei > cap) {
+      throw new Error(`Safe broadcast exact gas maximum ${exactMaximumWei} exceeds configured cap ${cap}`);
     }
   }
 
+  /** The cost cap of a transaction read back from the ledger, which belongs to any operation. */
+  function assertResendWithinCost(transaction: OutgoingTransaction, fees: FeeSnapshot): void {
+    const { functionName, args } = decodeFunctionData({ abi: SAFE_ABI, data: transaction.data });
+    if (functionName !== "execTransaction") throw new Error(`the ledger holds a Safe ${functionName} call`);
+    const [to, value, data, operation] = args;
+    assertWithinCost(
+      { to, value, data, operation: operation === 1 ? 1 : 0, logicalTx: "" }, transaction.gas, fees,
+    );
+  }
+
   async function executeInner(request: SafeBroadcastRequest): Promise<SafeBroadcastReceipt> {
-    await evictStuckNonce({
-      chainId: input.chainId, from, publicClient: input.publicClient,
-      walletClient: input.walletClient, ledger: input.ledger,
-      staleAfterMs: stuckNonceAfterMs, nowMs: now(),
-    });
-    let pinnedNonce = await input.publicClient.getTransactionCount({ address: from, blockTag: "pending" });
+    /** Undefined whenever this sender's open transactions have to be settled (again) first. */
+    let pinnedNonce: number | undefined;
+    // One stale window to wait for a transaction, one after it was sent again, one to spare.
+    const budget = { remainingMs: stuckNonceAfterMs * 3 };
     let lastError: unknown;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      const previous = input.ledger.get({ chainId: input.chainId, from, nonce: pinnedNonce });
-      const fees = await estimateFees(previous?.resolvedAtMs === undefined ? previous?.fees : undefined, attempt);
+      if (pinnedNonce === undefined) {
+        const settled = await settleOpenSubmissions({
+          chainId: input.chainId, signer, publicClient: input.publicClient,
+          walletClient: input.walletClient, ledger: input.ledger,
+          isSameCall: (row) => isSameCall(row, request), assertWithinCost: assertResendWithinCost,
+          staleAfterMs: stuckNonceAfterMs, budget, now, sleep,
+        });
+        if (settled.kind === "mined") return minedReceipt(settled.receipt);
+        pinnedNonce = settled.nonce;
+      }
+      await request.beforeSign?.();
+
+      const row = input.ledger.get({ chainId: input.chainId, from, nonce: pinnedNonce });
+      // Only a transaction of this same call may be outbid, and only one the ledger can account
+      // for. Anything else at this nonce is left to the node, which refuses a cheaper replacement.
+      const previous = row?.resolvedAtMs === undefined && row?.rawTransaction !== undefined
+        && isSameCall(row, request) ? row : undefined;
+      const fees = await estimateFees(previous?.fees, previous === undefined ? 0 : attempt);
       const safeNonce = await input.publicClient.readContract({
         address: input.safeAddress, abi: SAFE_ABI, functionName: "nonce",
       });
@@ -230,8 +282,6 @@ export function createSafeBroadcaster(input: {
       );
 
       if (options.maxCostWei !== undefined) {
-        const feePerGas = fees.maxFeePerGas ?? fees.gasPrice;
-        if (feePerGas === undefined) throw new Error("Safe broadcast fee estimate is unavailable");
         const gas = await input.publicClient.estimateContractGas({
           address: input.safeAddress,
           abi: SAFE_ABI,
@@ -243,27 +293,35 @@ export function createSafeBroadcaster(input: {
           account: from,
           value: request.value,
         });
-        const exactMaximumWei = gas * feePerGas;
-        const cap = options.maxCostWei(request);
-        if (cap <= 0n || exactMaximumWei > cap) {
-          throw new Error(`Safe broadcast exact gas maximum ${exactMaximumWei} exceeds configured cap ${cap}`);
-        }
+        assertWithinCost(request, gas, fees);
       }
 
       let txHash: Hex;
       try {
         // `fees` is a `FeeSnapshot` (`{maxFeePerGas?, maxPriorityFeePerGas?, gasPrice?}`);
         // `estimateFees` only ever actually populates the legacy OR EIP-1559 shape, never both,
-        // but `WriteContractParameters` is a discriminated union over exactly that split, which
-        // the spread's wider static type can't satisfy without this assertion.
-        txHash = await input.walletClient.writeContract({
-          address: input.safeAddress, abi: SAFE_ABI, functionName: "execTransaction",
-          args: [
-            request.to, request.value, request.data, request.operation ?? 0,
-            0n, 0n, 0n, ZERO_ADDRESS, ZERO_ADDRESS, signature,
-          ],
-          account: signer, chain: input.walletClient.chain, value: request.value, nonce: pinnedNonce, ...fees,
-        } as unknown as Parameters<typeof input.walletClient.writeContract>[0]);
+        // but viem's parameters are a discriminated union over exactly that split, which the
+        // spread's wider static type can't satisfy without this assertion.
+        const prepared = await input.walletClient.prepareTransactionRequest({
+          account: signer, chain: input.walletClient.chain, to: input.safeAddress,
+          data: encodeFunctionData({
+            abi: SAFE_ABI, functionName: "execTransaction",
+            args: [
+              request.to, request.value, request.data, request.operation ?? 0,
+              0n, 0n, 0n, ZERO_ADDRESS, ZERO_ADDRESS, signature,
+            ],
+          }),
+          value: request.value, nonce: pinnedNonce, ...fees,
+        } as unknown as Parameters<typeof input.walletClient.prepareTransactionRequest>[0]);
+        const raw = await input.walletClient.signTransaction(
+          prepared as unknown as Parameters<typeof input.walletClient.signTransaction>[0],
+        ) as Hex;
+        // Recorded before it is sent, so a process that dies in between leaves its hash behind.
+        txHash = await recordAndSend(input, raw, {
+          chainId: input.chainId, from, nonce: pinnedNonce, logicalTx: request.logicalTx,
+          to: input.safeAddress, value: request.value, data: request.data, fees, submittedAtMs: now(),
+          priorTxHashes: row !== undefined && isSameCall(row, request) ? hashesOf(row) : [],
+        });
       } catch (writeError) {
         lastError = writeError;
         const message = flattenError(writeError);
@@ -277,38 +335,45 @@ export function createSafeBroadcaster(input: {
             throw inner;
           }
         }
-        if (isNonceTooLow(writeError) || isReplacementUnderpriced(writeError)) {
-          // The ledger lookup MUST use the ORIGINAL pinned nonce, before it is refreshed: the
-          // tx already submitted at that nonce may have mined mid-retry, and re-signing a NEW
-          // Safe execTransaction at the advanced Safe nonce is NOT idempotent.
+        if (isNonceTooLow(writeError)) {
+          // A transaction of this call may be the one that used the nonce, and re-signing a NEW
+          // Safe execTransaction at the advanced Safe nonce is NOT idempotent. `reconcile` also
+          // covers a row that is already resolved, when the node was behind the ledger; the rest
+          // is settled at the top of the loop.
           const reconciled = await reconcile(pinnedNonce, request);
           if (reconciled !== undefined) return reconciled;
-          pinnedNonce = await input.publicClient.getTransactionCount({ address: from, blockTag: "pending" });
+          pinnedNonce = undefined;
+        } else if (isReplacementRefused(writeError) && previous === undefined) {
+          // The nonce holds a pending transaction this ledger did not send. Without its signed
+          // form the row is never sent again with a higher fee, so that one is never outbid.
+          const { rawTransaction: _refused, ...occupied } = input.ledger.get({
+            chainId: input.chainId, from, nonce: pinnedNonce,
+          })!;
+          input.ledger.record(occupied);
+          pinnedNonce = undefined;
         }
         if (classifyBroadcastError(writeError) !== "retryable" || attempt === maxAttempts - 1) throw writeError;
         await sleep(Math.min(maxDelayMs, baseDelayMs * 2 ** attempt));
         continue;
       }
 
-      input.ledger.record({
-        chainId: input.chainId, from, nonce: pinnedNonce, txHash, logicalTx: request.logicalTx,
-        to: input.safeAddress, value: request.value, data: request.data, fees, submittedAtMs: now(),
-      });
-
       const receipt = await input.publicClient.waitForTransactionReceipt({ hash: txHash });
-      if (receipt.status === "success") {
-        input.ledger.markResolved({ chainId: input.chainId, from, nonce: pinnedNonce }, now());
-        return {
-          txHash, blockNumber: receipt.blockNumber, blockHash: receipt.blockHash,
-          logs: receipt.logs, alreadySettled: false,
-        };
+      // The wait follows a nonce, not a hash, so it can end with a different transaction. One that
+      // carried this call at a lower fee is as good; anything else means the call never happened.
+      const sent = input.ledger.get({ chainId: input.chainId, from, nonce: pinnedNonce });
+      if (sent === undefined || !hashesOf(sent).includes(receipt.transactionHash)) {
+        lastError = new Error(`account nonce ${pinnedNonce} was used by ${receipt.transactionHash}, not by ${txHash}`);
+        pinnedNonce = undefined;
+        continue;
       }
+      txHash = receipt.transactionHash;
+      input.ledger.markResolved({ chainId: input.chainId, from, nonce: pinnedNonce }, now());
+      if (receipt.status === "success") return minedReceipt(receipt);
 
       await assertSignerIsOwner();
       const inner = await decodeInner(request, txHash);
       if (inner !== undefined) {
         if (classifyBroadcastError(inner) === "already-settled") {
-          input.ledger.markResolved({ chainId: input.chainId, from, nonce: pinnedNonce }, now());
           return {
             txHash, blockNumber: receipt.blockNumber, blockHash: receipt.blockHash,
             logs: receipt.logs, alreadySettled: true,
@@ -320,7 +385,7 @@ export function createSafeBroadcaster(input: {
       // re-sign inside the retry loop; it self-heals.
       lastError = new Error(`Safe execTransaction reverted with no inner revert (txHash=${txHash})`);
       if (attempt === maxAttempts - 1) throw lastError;
-      pinnedNonce = await input.publicClient.getTransactionCount({ address: from, blockTag: "pending" });
+      pinnedNonce = undefined;
       await sleep(Math.min(maxDelayMs, baseDelayMs * 2 ** attempt));
     }
     throw lastError instanceof Error ? lastError : new Error(String(lastError));
