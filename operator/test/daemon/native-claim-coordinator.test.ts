@@ -208,6 +208,32 @@ describe('NativeClaimCoordinator', () => {
     expect(subject.state.listOperations()[0]).toMatchObject({ status: 'finalized' });
   });
 
+  it.each(['observed-safe', 'finalized'] as const)(
+    'reads the chain again before signing and adopts a claim that is %s by then',
+    async (kind) => {
+      const claim = { txHash: TX, blockHash: BLOCK, blockNumber: 11n, attemptIndex: 0, requestId: REQUEST };
+      const facts: Array<Awaited<ReturnType<NativeClaimCanonicalReader['read']>>> = [
+        { kind: 'absent', checkedAtBlock: 10n },
+        { kind, ...claim },
+        { kind: 'finalized', ...claim },
+      ];
+      const signed = vi.fn();
+      const subject = setup({
+        read: async () => facts.shift()!,
+        broadcast: async ({ beforeSign }) => {
+          await beforeSign();
+          signed();
+          return claim;
+        },
+      });
+      await expect(subject.coordinator.process(subject.item, { taskBytes: new Uint8Array([1]), submissionBytes: new Uint8Array([2]) }))
+        .resolves.toMatchObject({ kind: kind === 'finalized' ? 'claim-finalized' : 'claim-pending' });
+      await subject.coordinator.reconcileStartup();
+      expect(signed).not.toHaveBeenCalled();
+      expect(subject.state.listOperations()).toMatchObject([{ status: 'finalized', txHash: TX }]);
+    },
+  );
+
   it('reconciles replacement, orphan, and race loss without creating another operation identity', async () => {
     const facts: Array<Awaited<ReturnType<NativeClaimCanonicalReader['read']>>> = [
       { kind: 'absent', checkedAtBlock: 9n },

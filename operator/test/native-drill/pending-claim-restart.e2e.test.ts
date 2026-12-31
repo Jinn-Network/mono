@@ -1,5 +1,5 @@
 /**
- * A restart while the claim transaction is sent, unmined and unrecorded (#5466).
+ * A restart while the claim transaction is sent and not mined yet (#5466, #5501).
  *
  * The six checkpoints in `restart-drill.e2e.test.ts` kill a process whose transaction is already in
  * a block, and they replace the broadcast port. This case stops the node from mining, kills the
@@ -22,7 +22,7 @@ import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { JINN_ROUTER_V3_ABI } from '@jinn-network/marketplace-binding';
-import { BROADCAST_DEFAULTS } from '@jinn-network/marketplace-venue-base';
+import Database from 'better-sqlite3';
 import {
   createPublicClient,
   createWalletClient,
@@ -69,9 +69,11 @@ const MECH_OPERATOR_SLOT = 2;
 /**
  * How long the claim stays unmined after the recovery first looks for it. The killed process still
  * holds the venue's sender lock, so a recovery that broadcasts has to wait out that lease first.
+ * The lease is cut from a minute to `LEASE_LEFT_MS` at that first look, to keep the wait short.
  */
+const LEASE_LEFT_MS = 8_000;
 const MINED_DURING_LEASE_MS = 2_000;
-const MINED_AFTER_LEASE_MS = BROADCAST_DEFAULTS.lockLeaseMs + 10_000;
+const MINED_AFTER_LEASE_MS = LEASE_LEFT_MS + 5_000;
 
 /** Undone in reverse order when the case ends, whether it passed or not. */
 type OnFinished = (cleanup: () => Promise<void> | void) => void;
@@ -190,7 +192,7 @@ type HeldAnswer = 'eth_sendRawTransaction' | 'eth_getTransactionReceipt';
  * A pass-through in front of the node. It lets the parent stop the solver at an exact point
  * without touching the solver's code: the request reaches the node, its answer never comes back.
  */
-async function startProxy(node: string, onFinished: OnFinished) {
+async function startProxy(node: string, poolHidden: boolean, onFinished: OnFinished) {
   const seen: string[] = [];
   const sent: Hex[] = [];
   const control: { hold?: HeldAnswer; held: boolean } = { held: false };
@@ -214,6 +216,11 @@ async function startProxy(node: string, onFinished: OnFinished) {
       }
       if (method === 'eth_estimateGas' && call.params?.length === 1) {
         raw = JSON.stringify({ ...call, params: [...call.params, 'latest'] });
+      }
+      // Public Base endpoints answer `pending` from the block being built, which a transaction
+      // that is still queued is not in.
+      if (poolHidden && method === 'eth_getTransactionCount') {
+        raw = JSON.stringify({ ...call, params: [call.params![0], 'latest'] });
       }
       const answer = await (await fetch(node, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: raw,
@@ -254,12 +261,19 @@ function startHost(workspace: string, spec: PendingClaimHostSpec, onFinished: On
 
 describe('a solver restarted while its claim transaction is still pending', () => {
   // Concurrent because each case spends most of its time waiting out the sender lock's lease.
-  it.concurrent.for<{ readonly killed: string; readonly hold: HeldAnswer; readonly mined: string; readonly pendingMs: number }>([
-    { killed: 'before the hash is recorded', hold: 'eth_sendRawTransaction', mined: 'during', pendingMs: MINED_DURING_LEASE_MS },
-    { killed: 'before the hash is recorded', hold: 'eth_sendRawTransaction', mined: 'after', pendingMs: MINED_AFTER_LEASE_MS },
-    { killed: 'after the venue ledger records it', hold: 'eth_getTransactionReceipt', mined: 'during', pendingMs: MINED_DURING_LEASE_MS },
-    { killed: 'after the venue ledger records it', hold: 'eth_getTransactionReceipt', mined: 'after', pendingMs: MINED_AFTER_LEASE_MS },
-  ])('puts one claim on chain: killed $killed, mined $mined the lock lease', { timeout: 240_000 }, async ({ hold, pendingMs }, { onTestFinished }) => {
+  it.concurrent.for<{
+    readonly killed: string; readonly hold: HeldAnswer; readonly mined: string; readonly pendingMs: number;
+    readonly poolHidden?: true; readonly unrecorded?: true;
+  }>([
+    { killed: 'while sending', hold: 'eth_sendRawTransaction', mined: 'during', pendingMs: MINED_DURING_LEASE_MS },
+    { killed: 'while sending', hold: 'eth_sendRawTransaction', mined: 'after', pendingMs: MINED_AFTER_LEASE_MS },
+    // The ledger alone knows of the claim.
+    { killed: 'while awaiting the receipt', hold: 'eth_getTransactionReceipt', mined: 'during', pendingMs: MINED_DURING_LEASE_MS, poolHidden: true },
+    { killed: 'while awaiting the receipt', hold: 'eth_getTransactionReceipt', mined: 'after', pendingMs: MINED_AFTER_LEASE_MS, poolHidden: true },
+    // The chain alone knows of it, as when an older version died before it wrote the hash down.
+    { killed: 'without a ledger row', hold: 'eth_sendRawTransaction', mined: 'during', pendingMs: MINED_DURING_LEASE_MS, unrecorded: true },
+    { killed: 'without a ledger row', hold: 'eth_sendRawTransaction', mined: 'after', pendingMs: MINED_AFTER_LEASE_MS, unrecorded: true },
+  ])('puts one claim on chain: killed $killed, mined $mined the lock lease', { timeout: 240_000 }, async ({ hold, pendingMs, poolHidden, unrecorded }, { onTestFinished }) => {
     const workspace = mkdtempSync(join(tmpdir(), 'jinn-pending-claim-'));
     const stateDir = join(workspace, 'state');
     mkdirSync(stateDir);
@@ -269,7 +283,7 @@ describe('a solver restarted while its claim transaction is still pending', () =
 
     const node = await startAnvil(onTestFinished);
     const { addresses, publicClient, safe, taskId } = await deployMarketplace(node, owner);
-    const proxy = await startProxy(node, onTestFinished);
+    const proxy = await startProxy(node, poolHidden === true, onTestFinished);
     const minedFromOwner = (): Promise<number> => (
       publicClient.getTransactionCount({ address: owner, blockTag: 'latest' })
     );
@@ -322,6 +336,9 @@ describe('a solver restarted while its claim transaction is still pending', () =
     const [claim] = proxy.sent;
     expect(proxy.sent).toHaveLength(1);
     expect(await rpc(node, 'txpool_status')).toMatchObject({ pending: '0x1' });
+    const venueState = new Database(join(stateDir, 'venue.sqlite'), { timeout: 5_000 });
+    onTestFinished(() => { venueState.close(); });
+    if (unrecorded === true) expect(venueState.prepare('DELETE FROM tx_submissions').run().changes).toBe(1);
 
     proxy.control.hold = undefined;
     proxy.seen.length = 0;
@@ -330,6 +347,8 @@ describe('a solver restarted while its claim transaction is still pending', () =
       if (!recovery.running()) throw new Error(`the recovery ended early:\n${recovery.output.text}`);
       return proxy.seen.includes('eth_getLogs');
     });
+    expect(venueState.prepare('UPDATE broadcast_locks SET expires_at_ms = ?').run(Date.now() + LEASE_LEFT_MS).changes)
+      .toBe(1);
     await sleep(pendingMs);
     expect(await minedFromOwner(), 'the claim must still be unmined here').toBe(0);
 

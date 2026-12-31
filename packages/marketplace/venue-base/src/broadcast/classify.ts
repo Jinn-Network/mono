@@ -17,10 +17,6 @@ export const BROADCAST_DEFAULTS = {
   replacementBumpBps: 1500,
   stuckNonceAfterMs: 120_000,
   lockLeaseMs: 60_000,
-  /** How often a sender's open transactions are looked up again. */
-  openSubmissionPollMs: 1_000,
-  /** How long one endpoint may lag behind another before its answer is taken at face value. */
-  replicaLagMs: 30_000,
 } as const;
 
 /**

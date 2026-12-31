@@ -245,6 +245,8 @@ export class NativeClaimCoordinator {
         this.input.state.recordClaimReplacement(id, fact.priorTxHash, fact.txHash);
         return { kind: 'claim-pending', operationId: id, reason: 'replaced' };
       case 'observed-safe':
+        // A claim sent by a process that died before it noted the hash is found here first.
+        if (this.current(id).operation.status === 'intent') this.input.state.recordClaimBroadcast(id, fact.txHash);
         this.input.state.recordClaimObservedSafe(id, fact);
         return { kind: 'claim-pending', operationId: id, reason: 'observed-safe' };
       case 'finalized': {

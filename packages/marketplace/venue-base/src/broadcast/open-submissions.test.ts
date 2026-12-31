@@ -12,7 +12,7 @@ import { openVenueState, type VenueStateDatabase } from "../state/database.js";
 import { BROADCAST_DEFAULTS } from "./classify.js";
 import { createSubmissionLedger } from "./ledger.js";
 import { createBroadcastLock } from "./lock.js";
-import { SenderBusyError } from "./open-submissions.js";
+import { REPLICA_LAG_MS, SenderBusyError } from "./open-submissions.js";
 import { createSafeBroadcaster, type SafeBroadcastRequest } from "./safe-broadcaster.js";
 import { buildScriptedChain, type ScriptedChain } from "./scripted-chain.fixture.js";
 
@@ -193,7 +193,7 @@ describe("what the ledger and the node cannot settle", () => {
     const startedAt = chain.now();
     await startProcess().execute(CLAIM);
     expect(chain.submittedNonces()).toEqual([1]);
-    expect(chain.now() - startedAt).toBeGreaterThanOrEqual(BROADCAST_DEFAULTS.replicaLagMs);
+    expect(chain.now() - startedAt).toBeGreaterThanOrEqual(REPLICA_LAG_MS);
   });
 
   test("pending transactions the ledger does not know are left alone", async () => {

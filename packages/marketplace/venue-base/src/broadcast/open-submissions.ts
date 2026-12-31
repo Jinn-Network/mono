@@ -25,9 +25,14 @@ import {
   type TransactionReceipt,
   type WalletClient,
 } from "viem";
-import { BROADCAST_DEFAULTS, flattenError } from "./classify.js";
+import { flattenError } from "./classify.js";
 import { bumpFees, type FeeSnapshot } from "./fees.js";
 import type { SubmissionLedger, SubmissionRecord } from "./ledger.js";
+
+/** How often a sender's open transactions are looked up again. */
+const POLL_MS = 1_000;
+/** How long one endpoint may lag behind another before its answer is taken at face value. */
+export const REPLICA_LAG_MS = 30_000;
 
 /** The sender still has a transaction in flight that could not be settled within the bound. */
 export class SenderBusyError extends Error {
@@ -135,7 +140,7 @@ async function resend(input: OpenSubmissionsInput, row: SubmissionRecord): Promi
   input.assertWithinCost(transaction, fees);
   // `fees` carries the legacy or the EIP-1559 fields, never both, which its type cannot say.
   const raw = await input.walletClient.signTransaction({
-    ...transaction, ...fees, account: input.signer, chain: input.walletClient.chain, nonce: row.nonce,
+    ...transaction, ...fees, account: input.signer, chain: input.walletClient.chain ?? null, nonce: row.nonce,
   } as unknown as Parameters<typeof input.walletClient.signTransaction>[0]) as Hex;
   await recordAndSend(input, raw, {
     ...row, fees, priorTxHashes: hashesOf(row), submittedAtMs: input.now(),
@@ -145,8 +150,6 @@ async function resend(input: OpenSubmissionsInput, row: SubmissionRecord): Promi
 export async function settleOpenSubmissions(input: OpenSubmissionsInput): Promise<OpenSubmissionsOutcome> {
   const { chainId, ledger, publicClient, staleAfterMs } = input;
   const from = input.signer.address;
-  const pollMs = BROADCAST_DEFAULTS.openSubmissionPollMs;
-  const replicaLagMs = BROADCAST_DEFAULTS.replicaLagMs;
   /** Time spent in the present state; a state the chain has moved on from starts a new count. */
   let waitedMs = 0;
   let state = "";
@@ -159,9 +162,9 @@ export async function settleOpenSubmissions(input: OpenSubmissionsInput): Promis
       throw new SenderBusyError(`the open transactions of ${from} did not settle in time; nothing new was sent`);
     }
     if (next !== state) { state = next; waitedMs = 0; }
-    await input.sleep(pollMs);
-    waitedMs += pollMs;
-    input.budget.remainingMs -= pollMs;
+    await input.sleep(POLL_MS);
+    waitedMs += POLL_MS;
+    input.budget.remainingMs -= POLL_MS;
   };
   const waitedOut = (next: string, limitMs: number): boolean => next === state && waitedMs >= limitMs;
 
@@ -187,7 +190,7 @@ export async function settleOpenSubmissions(input: OpenSubmissionsInput): Promis
     const used = sameCallUnseen.find(({ row }) => row.nonce < latest);
     if (used !== undefined) {
       const key = `used:${used.row.nonce}`;
-      if (!waitedOut(key, replicaLagMs)) { await wait(key); continue; }
+      if (!waitedOut(key, REPLICA_LAG_MS)) { await wait(key); continue; }
       if (used.found === "unreadable") {
         throw new SenderBusyError(
           `account nonce ${used.row.nonce} is used, and no endpoint could say whether by `
@@ -241,7 +244,7 @@ export async function settleOpenSubmissions(input: OpenSubmissionsInput): Promis
     // The ledger saw this nonce mined: the node is behind the one that said so.
     if (ledger.get({ chainId, from, nonce: latest })?.resolvedAtMs !== undefined) {
       const key = `behind:${latest}`;
-      if (!waitedOut(key, replicaLagMs)) { await wait(key); continue; }
+      if (!waitedOut(key, REPLICA_LAG_MS)) { await wait(key); continue; }
     }
     return { kind: "clear", nonce: latest };
   }

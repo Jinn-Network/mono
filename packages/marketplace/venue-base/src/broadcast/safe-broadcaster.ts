@@ -313,9 +313,9 @@ export function createSafeBroadcaster(input: {
           }),
           value: request.value, nonce: pinnedNonce, ...fees,
         } as unknown as Parameters<typeof input.walletClient.prepareTransactionRequest>[0]);
-        const raw = await input.walletClient.signTransaction(
-          prepared as unknown as Parameters<typeof input.walletClient.signTransaction>[0],
-        ) as Hex;
+        const raw = await input.walletClient.signTransaction({
+          ...prepared, chain: input.walletClient.chain ?? null,
+        } as unknown as Parameters<typeof input.walletClient.signTransaction>[0]) as Hex;
         // Recorded before it is sent, so a process that dies in between leaves its hash behind.
         txHash = await recordAndSend(input, raw, {
           chainId: input.chainId, from, nonce: pinnedNonce, logicalTx: request.logicalTx,
