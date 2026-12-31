@@ -136,7 +136,7 @@ describe("Harbor 0.21 trial identity", () => {
     expect(mappingDocs(root)).toHaveLength(1);
   });
 
-  test("maps one dispatch when Harbor finishes writing config.json between stat and read", async () => {
+  test.each(["first", "final"])("maps one dispatch when Harbor finishes writing config.json between stat and read on the %s poll", async (poll) => {
     root = mkdtempSync(join(tmpdir(), "harbor-arm-write-"));
     const jobRoot = join(root, "job");
     const dir = "adaptive-rejection-sampler__write1";
@@ -149,6 +149,10 @@ describe("Harbor 0.21 trial identity", () => {
     writeFileSync(join(jobRoot, "result.json"), JSON.stringify({ finished_at: "2026-01-01T00:00:01Z", stats: { n_retries: 0 } }));
 
     const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    if (poll === "final") {
+      // The config is not visible until the observer's last pass after job completion.
+      vi.mocked(statSync).mockImplementationOnce(() => { throw Object.assign(new Error("config.json"), { code: "ENOENT" }); });
+    }
     vi.mocked(statSync).mockImplementationOnce((path) => {
       const stats = fs.statSync(path);
       if (path === configPath) fs.appendFileSync(configPath, "}");
