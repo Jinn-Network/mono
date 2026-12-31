@@ -302,7 +302,7 @@ export interface ScriptedTrial {
  * given, and never the order a directory listing happens to return. */
 function scriptedHarbor(root: string, planned: readonly ScriptedTrial[], followUp: ScriptedTrial | undefined): string {
   return executable(join(root, "harbor"), `#!/usr/bin/env node
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const args = process.argv.slice(2);
 if (args[0] === "--version" && args.length === 1) { process.stdout.write("harbor 0.21.4\\n"); process.exit(0); }
@@ -316,6 +316,9 @@ const job = join(config.jobs_dir, config.job_name);
 mkdirSync(job, { recursive: true });
 writeFileSync(join(job, "config.json"), JSON.stringify(config));
 const sleep = (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+// The observer reads these files as they appear. It takes one that changes between two looks for a
+// trial Harbor wiped and wrote again, so each is renamed into place whole.
+const writeWhole = (path, text) => { writeFileSync(path + ".tmp", text); renameSync(path + ".tmp", path); };
 const mappings = join(config.jobs_dir, "..", "..", "mappings", "by-dispatch");
 const mapped = (trialName) => existsSync(mappings) && readdirSync(mappings).some((name) => {
   const text = readFileSync(join(mappings, name), "utf8");
@@ -332,7 +335,7 @@ for (const trial of trials) {
   writeFileSync(join(directory, "artifacts", "prediction.json"), JSON.stringify({
     probabilityYes: "0.5", submittedAt: "2026-01-01T00:00:00Z", outcome: trial.outcome,
   }));
-  writeFileSync(join(directory, "config.json"), JSON.stringify({
+  writeWhole(join(directory, "config.json"), JSON.stringify({
     task: { path: join(process.cwd(), config.datasets[0].path, taskName), source: "local" },
     trial_name: trialName,
     trials_dir: job,
@@ -346,13 +349,13 @@ for (const trial of trials) {
       sleep(10);
     }
   }
-  writeFileSync(join(directory, "result.json"), JSON.stringify({
+  writeWhole(join(directory, "result.json"), JSON.stringify({
     id: trialName,
     exception_info: trial.outcome === "timeout" ? { exception_type: "AgentTimeoutError", exception_message: "timed out" } : null,
     finished_at: new Date().toISOString(),
   }));
 }
-writeFileSync(join(job, "result.json"), JSON.stringify({
+writeWhole(join(job, "result.json"), JSON.stringify({
   id: config.job_name, finished_at: new Date().toISOString(), n_total_trials: trials.length, stats: { n_retries: 0 },
 }));
 `);
