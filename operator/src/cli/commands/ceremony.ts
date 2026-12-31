@@ -3743,6 +3743,18 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
 
     writeRotationReceipt(dir, { ...receipt, completedAt: new Date().toISOString() });
 
+    // Cleanup can use one catalog as proof and write only to others with different genesis pins.
+    const revokedIn = new Set([
+      ...(revocation === undefined ? [] : [catalogPath]),
+      ...otherRevocations.map(({ catalogPath: path }) => path),
+    ]);
+    const copySteps = revocationOnly
+      ? [...revokedIn].map((path) => `Copy ${path} only to operators who already use that catalog. Keep their existing genesis pin.`)
+      : [
+        `Copy ${catalogPath} to every other operator's trustRootsPath; the genesis digest did not move, so their configs need no edit.`,
+        ...[...revokedIn].filter((path) => path !== catalogPath).map((path) => `Copy ${path} to the trustRootsPath of every operator that holds it: it `
+          + `now revokes the retired keys too. rotate bound their replacements in ${catalogPath} only.`),
+      ];
     emitResult(
       {
         schemaVersion: 1,
@@ -3774,9 +3786,7 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
         warnings: password.warnings,
         restartRequired: true,
         nextSteps: [
-          `Copy ${catalogPath} to every other operator's trustRootsPath; the genesis digest did not move, so their configs need no edit.`,
-          ...[...new Set(otherRevocations.map(({ catalogPath: path }) => path))].filter((path) => path !== catalogPath).map((path) => `Copy ${path} to the trustRootsPath of every operator that holds it: it `
-            + `now revokes the retired keys too. rotate bound their replacements in ${catalogPath} only.`),
+          ...copySteps,
           ...catalogsNotRead.map((path) => `${notReadText(path)}, so rotate revoked nothing there: a copy of it that binds `
             + `the retired keys keeps them bound. To revoke them there, ${putBackText(path)} and ${revokeOnceBack}`),
           ...catalogsUnknown,
@@ -3808,8 +3818,7 @@ async function runRotate(ctx: CommandContext, parsed: Parsed, deps: CeremonyComm
           ...v.bindings.map(({ role, keyId }) => `  ${role.padEnd(24)} ${keyId}`),
           '',
           'next',
-          `  - Copy ${catalogPath} to every other operator's trustRootsPath.`,
-          ...v.nextSteps.slice(1, -1).map((step) => `  - ${step}`),
+          ...v.nextSteps.slice(0, -1).map((step) => `  - ${step}`),
           '  - Restart every daemon.',
         ].join('\n');
       },

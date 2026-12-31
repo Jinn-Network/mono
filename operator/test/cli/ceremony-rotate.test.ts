@@ -3736,6 +3736,17 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       expect(String(refusal.message)).toContain(broken);
     });
 
+    it('directs the human cleanup only to holders of the catalog that changed', async () => {
+      const { h, second, retiredStore } = await leftByAnEarlierRotation();
+      const third = await joinRequesterOnly(h);
+      const text = await runHuman(h, rotateArgv(h, [
+        '--catalog', second.path, '--retiring-store', `solver=${retiredStore}`, '--execute', '--human',
+      ]));
+      expect(text).toContain(`Copy ${h.catalogPath} only to operators who already use that catalog. Keep their existing genesis pin.`);
+      expect(text).not.toContain(`Copy ${second.path}`);
+      expect(text).not.toContain(`Copy ${third.path}`);
+    });
+
     it('prints a working revocation after a join into a third catalog without the solver family', async () => {
       const { h, second, retiredStore, retiredKeys } = await leftByAnEarlierRotation();
       const third = await joinRequesterOnly(h);
@@ -3760,6 +3771,9 @@ describe('ceremony rotate of an operator whose keys are bound in more than one c
       expect(readFileSync(third.path)).toEqual(currentCatalog);
       expect(revokedIn(h.catalogPath, retiredKeys)).toEqual(all(true));
       expect(revokedIn(second.path, currentKeys)).toEqual(all(false));
+      expect((result.nextSteps as string[]).filter((entry) => entry.startsWith('Copy '))).toEqual([
+        `Copy ${h.catalogPath} only to operators who already use that catalog. Keep their existing genesis pin.`,
+      ]);
     });
 
     it('names, in the plan of any family, each key a rotation before #5421 left bound, and the step that revokes it', async () => {
