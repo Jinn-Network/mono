@@ -231,12 +231,12 @@
     "@jinn-network/trust-core": "portal:../packages/trust/core",
     "@jinn-network/trust-observation": "portal:../packages/trust/observation",
     "@jinn-network/trust-resolve": "portal:../packages/trust/resolve",
-    "ajv": "8.20.0",
+    "ajv": "8.21.0",
     "axios": "^1.15.2",
     "better-sqlite3": "13.0.1",
     "fast-uri": "^3.1.2",
     "protobufjs": "^8.0.3",
-    "viem": "2.58.15"
+    "viem": "2.58.16"
   },
   "dependencies": {
     "@ethereumjs/wallet": "^10.0.0",
