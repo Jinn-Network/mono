@@ -23,7 +23,7 @@
   "devDependencies": {
     "@playwright/test": "^1.65.2",
     "@testing-library/dom": "^10",
-    "@testing-library/jest-dom": "^7",
+    "@testing-library/jest-dom": "^8",
     "@testing-library/react": "^16",
     "@types/node": "^22.0.0",
     "@types/react": "^19.3.3",
