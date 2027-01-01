@@ -296,7 +296,7 @@
     "@opentelemetry/sdk-trace": "^3.0.0",
     "@safe-global/protocol-kit": "^8.0.3",
     "@safe-global/safe-deployments": "^1.37.56",
-    "@safe-global/types-kit": "^4.0.1",
+    "@safe-global/types-kit": "^5.0.0",
     "@scure/bip32": "^2.2.0",
     "@scure/bip39": "^2.2.0",
     "@secretlint/core": "^13.0.2",
