@@ -294,7 +294,7 @@
     "@opentelemetry/resources": "^3.0.0",
     "@opentelemetry/sdk-node": "^0.303.0",
     "@opentelemetry/sdk-trace": "^3.0.0",
-    "@safe-global/protocol-kit": "^8.0.3",
+    "@safe-global/protocol-kit": "^9.0.0",
     "@safe-global/safe-deployments": "^1.37.56",
     "@safe-global/types-kit": "^4.0.1",
     "@scure/bip32": "^2.2.0",
